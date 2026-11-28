@@ -10,8 +10,8 @@ holt:
 calibration:
   ridge_lambda_cpu: 1.0
   ridge_lambda_mem: 1.0
-  epsilon_cpu: 0.01
-  # epsilon_mem is deferred to Sprint 5 (Q-32)
+  epsilon_cpu: 1.0e-5
+  epsilon_mem: 64.0
   cpu_throttle_threshold: 0.05
   cpu_latency_multiplier: 2.0
   memory_request_headroom: 1.15

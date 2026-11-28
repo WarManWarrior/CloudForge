@@ -3,6 +3,7 @@
 from cloudforge.contracts.models import (
     AstDiffResult,
     CalibrationBounds,
+    CalibrationResult,
     CapacityProbePoint,
     CompiledArtifacts,
     CompilerConfig,
@@ -26,6 +27,7 @@ from cloudforge.contracts.models import (
 __all__ = [
     "AstDiffResult",
     "CalibrationBounds",
+    "CalibrationResult",
     "CapacityProbePoint",
     "CompiledArtifacts",
     "CompilerConfig",
