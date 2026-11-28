@@ -136,3 +136,52 @@ class Sprint1GateResult(BaseModel):
     p_value_mem_diag: float
     per_framework_diagnostics: list[FrameworkMetricSummary]
     evaluated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class HelperSubtreeRecord(BaseModel):
+    """Normalized AST record for a local or cross-file helper function."""
+
+    model_config = ConfigDict(frozen=True)
+
+    symbol_id: str = Field(..., description="Canonical 'rel_path:func_name'")
+    symbol_name: str
+    source_file: str
+    ast_hash: str = Field(..., min_length=64, max_length=64)
+    called_symbols: list[str] = Field(default_factory=list)
+
+
+class RepositoryAnalysisResult(BaseModel):
+    """Full Stage 1 repository analysis output owned by repository-intelligence."""
+
+    model_config = ConfigDict(frozen=True)
+
+    commit_sha: str | None = None
+    frameworks: list[str] = Field(default_factory=list)
+    routes: list[RouteRecord] = Field(default_factory=list)
+    helpers: dict[str, HelperSubtreeRecord] = Field(default_factory=dict)
+    route_call_graphs: dict[str, list[str]] = Field(default_factory=dict)
+    env_keys: list[str] = Field(default_factory=list)
+
+
+class RouteDiffEntry(BaseModel):
+    """Single route-level diff entry between two commits."""
+
+    model_config = ConfigDict(frozen=True)
+
+    route_id: str
+    change_type: Literal["added", "modified", "deleted", "downstream_changed"]
+    old_hash: str | None = None
+    new_hash: str | None = None
+    changed_helpers: list[str] = Field(default_factory=list)
+
+
+class AstDiffResult(BaseModel):
+    """Commit-aware AST diff result driving selective re-profiling (Q-11)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    base_commit: str | None = None
+    target_commit: str | None = None
+    entries: list[RouteDiffEntry] = Field(default_factory=list)
+    reprofile_route_ids: list[str] = Field(default_factory=list)
+    unchanged_route_ids: list[str] = Field(default_factory=list)
