@@ -325,3 +325,27 @@ class SandboxCalibrationDataset(BaseModel):
     windows: list[ObservationWindow]
     capacity_probes: list[CapacityProbePoint]
     egress_isolation_verified: bool = False
+
+
+class CalibrationResult(BaseModel):
+    """Immutable Stage 3b calibration output solely produced by ml-calibration."""
+
+    model_config = ConfigDict(frozen=True)
+
+    producer: Literal["ml-calibration"] = "ml-calibration"
+    app_name: str
+    framework: Literal["fastapi", "flask", "express"]
+    delta_t_boot_seconds: float = Field(ge=0.0)
+    route_ids: list[str]
+    w_cpu_cal: dict[str, float]
+    w_mem_cal: dict[str, float]
+    c_max_cpu_cores: float = Field(gt=0.0)
+    c_max_mem_bytes: int = Field(gt=0)
+    m_idle_bytes: int = Field(ge=0)
+    m_peak_bytes: int = Field(gt=0)
+    bounds: CalibrationBounds
+    used_fallback_priors: bool = False
+    ridge_lambda_cpu: float = Field(ge=0.0)
+    ridge_lambda_mem: float = Field(ge=0.0)
+    cpu_r2_diag: float
+    mem_r2_diag: float

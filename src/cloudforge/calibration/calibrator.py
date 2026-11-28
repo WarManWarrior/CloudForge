@@ -1,0 +1,157 @@
+"""Stage 3b Prior-Centered Residual Ridge Calibrator (ml-calibration ownership)."""
+
+from __future__ import annotations
+
+import math
+import warnings
+
+import numpy as np
+from sklearn.linear_model import Ridge
+
+from cloudforge.contracts.models import (
+    CalibrationBounds,
+    CalibrationResult,
+    CapacityProbePoint,
+    RouteRecord,
+    SandboxCalibrationDataset,
+)
+from cloudforge.sandbox.schedule import check_matrix_identifiability
+
+
+def _solve_residual_ridge(
+    x_mat: np.ndarray,
+    y_vec: np.ndarray,
+    w_prior: np.ndarray,
+    ridge_lambda: float,
+    epsilon: float,
+) -> tuple[np.ndarray, float]:
+    """Solve Δw* = argmin ||X(w_static + Δw) - y||_2^2 + λ||Δw||_2^2, return (w_cal, r2)."""
+    residual = y_vec - (x_mat @ w_prior)
+    model = Ridge(alpha=ridge_lambda, fit_intercept=False, solver="auto")
+    model.fit(x_mat, residual)
+    delta_w = np.asarray(model.coef_, dtype=float)
+    w_cal = np.maximum(epsilon, w_prior + delta_w)
+
+    y_pred = x_mat @ w_cal
+    ss_res = float(np.sum((y_vec - y_pred) ** 2))
+    ss_tot = float(np.sum((y_vec - np.mean(y_vec)) ** 2))
+    r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 0.0 else 1.0
+    return w_cal, r2
+
+
+def derive_c_max_cpu(
+    probes: list[CapacityProbePoint],
+    throttle_threshold: float = 0.05,
+    latency_multiplier: float = 2.0,
+) -> float:
+    """Derive C_max,cpu from CFS-quota capacity probes (ALGORITHM_SPECIFICATION §7)."""
+    if not probes:
+        raise ValueError("Cannot derive C_max,cpu from empty capacity_probes")
+
+    ordered = sorted(probes, key=lambda p: p.concurrency_vus)
+    safe_rates = [
+        p.observed_cpu_cores
+        for p in ordered
+        if p.throttle_ratio <= throttle_threshold
+        and p.p95_latency_ms <= latency_multiplier * max(p.baseline_p95_ms, 1e-6)
+    ]
+    c_max = max(safe_rates) if safe_rates else ordered[0].observed_cpu_cores
+    if c_max <= 0.0:
+        raise ValueError(f"Derived non-positive C_max,cpu={c_max}; calibration rejected")
+    return float(c_max)
+
+
+def calibrate_from_sandbox(
+    dataset: SandboxCalibrationDataset,
+    routes: list[RouteRecord],
+    *,
+    used_fallback_priors: bool = False,
+    w_cpu_uniform: float = 0.001,
+    w_mem_uniform: float = 1024.0,
+    ridge_lambda_cpu: float = 1.0,
+    ridge_lambda_mem: float = 1.0,
+    epsilon_cpu: float = 1e-5,
+    epsilon_mem: float = 64.0,
+    theta_safety: float = 0.75,
+    throttle_threshold: float = 0.05,
+    latency_multiplier: float = 2.0,
+) -> CalibrationResult:
+    """Run Prior-Centered Residual Ridge Regression and derive Kubernetes bounds."""
+    route_by_id = {r.route_id: r for r in routes}
+    missing = [rid for rid in dataset.route_ids if rid not in route_by_id]
+    if missing and not used_fallback_priors:
+        raise ValueError(f"Missing RouteRecord priors for route_ids: {missing}")
+
+    if used_fallback_priors:
+        w_cpu_prior = np.full(len(dataset.route_ids), w_cpu_uniform, dtype=float)
+        w_mem_prior = np.full(len(dataset.route_ids), w_mem_uniform, dtype=float)
+    else:
+        # Explicitly use unit-aligned priors (CPU-s/req and byte-s/req), never raw scores.
+        w_cpu_prior = np.array(
+            [route_by_id[rid].w_cpu_static for rid in dataset.route_ids], dtype=float
+        )
+        w_mem_prior = np.array(
+            [route_by_id[rid].w_mem_static for rid in dataset.route_ids], dtype=float
+        )
+
+    x_cpu = np.asarray(dataset.X_cpu_rates, dtype=float)
+    y_cpu = np.asarray(dataset.y_cpu_cores, dtype=float)
+    x_mem = np.asarray(dataset.X_mem_counts, dtype=float)
+    y_mem = np.asarray(dataset.y_mem_byte_seconds, dtype=float)
+
+    rank_cpu, cond_cpu, ok_cpu = check_matrix_identifiability(dataset.X_cpu_rates)
+    if not ok_cpu:
+        warnings.warn(
+            f"Ill-conditioned X_cpu_rates (rank={rank_cpu}, cond={cond_cpu:.2f}); "
+            "residual ridge will shrink toward static priors.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+    w_cpu_cal_arr, cpu_r2 = _solve_residual_ridge(
+        x_cpu, y_cpu, w_cpu_prior, ridge_lambda_cpu, epsilon_cpu
+    )
+    w_mem_cal_arr, mem_r2 = _solve_residual_ridge(
+        x_mem, y_mem, w_mem_prior, ridge_lambda_mem, epsilon_mem
+    )
+
+    c_max_cpu = derive_c_max_cpu(
+        dataset.capacity_probes,
+        throttle_threshold=throttle_threshold,
+        latency_multiplier=latency_multiplier,
+    )
+
+    m_idle = dataset.m_idle_bytes
+    m_peak = max(dataset.m_peak_bytes, m_idle + 1)
+    c_max_mem = max(1, math.ceil(1.15 * (m_peak - m_idle)))
+
+    bounds = CalibrationBounds(
+        c_max_cpu_cores=c_max_cpu,
+        m_idle_bytes=m_idle,
+        m_peak_bytes=m_peak,
+        c_max_mem_bytes=c_max_mem,
+        theta_safety=theta_safety,
+    )
+
+    return CalibrationResult(
+        app_name=dataset.app_name,
+        framework=dataset.framework,
+        delta_t_boot_seconds=dataset.delta_t_boot_seconds,
+        route_ids=list(dataset.route_ids),
+        w_cpu_cal={
+            rid: float(val) for rid, val in zip(dataset.route_ids, w_cpu_cal_arr, strict=True)
+        },
+        w_mem_cal={
+            rid: float(val) for rid, val in zip(dataset.route_ids, w_mem_cal_arr, strict=True)
+        },
+        c_max_cpu_cores=c_max_cpu,
+        c_max_mem_bytes=c_max_mem,
+        m_idle_bytes=m_idle,
+        m_peak_bytes=m_peak,
+        bounds=bounds,
+        used_fallback_priors=used_fallback_priors,
+        ridge_lambda_cpu=ridge_lambda_cpu,
+        ridge_lambda_mem=ridge_lambda_mem,
+        cpu_r2_diag=cpu_r2,
+        mem_r2_diag=mem_r2,
+    )
