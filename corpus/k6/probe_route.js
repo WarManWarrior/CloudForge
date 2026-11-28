@@ -3,7 +3,10 @@ import { check } from "k6";
 
 const targetUrl = __ENV.TARGET_URL;
 const method = (__ENV.HTTP_METHOD || "GET").toUpperCase();
-const payloadJson = __ENV.PAYLOAD_JSON || '{"message":"cloudforge","count":3}';
+const defaultPayload = targetUrl.endsWith("/user-normalize")
+  ? '{"username":"cloudforge","role":"viewer"}'
+  : '{"message":"cloudforge","count":3}';
+const payloadJson = __ENV.PAYLOAD_JSON || defaultPayload;
 const vus = Number(__ENV.K6_VUS || 4);
 const duration = __ENV.K6_DURATION || "10s";
 
