@@ -1,0 +1,9 @@
+{
+  "name": "cloudforge-sprint1-express-corpus",
+  "version": "1.0.0",
+  "private": true,
+  "main": "app.js",
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

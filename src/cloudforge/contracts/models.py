@@ -1,0 +1,135 @@
+"""Core Pydantic v2 contracts for Layer 0 (Sprint 1) and Stage 1."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class FeatureTrace(BaseModel):
+    """Extracted AST features used to compute static resource priors."""
+
+    model_config = ConfigDict(frozen=True)
+
+    loop_depth_weights: float = Field(ge=0.0, description="Sum of depth-weighted loop constructs")
+    crypto_calls: int = Field(ge=0, description="Count of cryptographic/hashing calls")
+    sync_serialization_calls: int = Field(
+        ge=0, description="Count of synchronous JSON/model serialization calls"
+    )
+    collection_allocations: int = Field(
+        ge=0, description="Count of explicit collection/buffer allocations"
+    )
+    file_buffer_reads: int = Field(ge=0, description="Count of file or buffer read operations")
+    orm_materializations: int = Field(
+        ge=0, description="Count of ORM query materializations"
+    )
+    call_graph_depth: int = Field(ge=0, description="Max local helper call depth traversed")
+
+
+class RouteRecord(BaseModel):
+    """Static route intelligence record owned by repository-intelligence."""
+
+    model_config = ConfigDict(frozen=True)
+
+    route_id: str = Field(..., description="Canonical identifier, e.g. 'fastapi:GET:/health'")
+    framework: Literal["fastapi", "flask", "express"]
+    method: str
+    path: str
+    handler_name: str
+    source_file: str
+    ast_hash: str = Field(..., min_length=64, max_length=64, description="Normalized SHA-256 hex")
+    env_keys: list[str] = Field(default_factory=list)
+    static_cpu_score: float = Field(ge=0.0)
+    static_mem_score: float = Field(ge=0.0)
+    w_cpu_static: float = Field(ge=0.0)
+    w_mem_static: float = Field(ge=0.0)
+    feature_trace: FeatureTrace
+
+
+class CorpusRouteSpec(BaseModel):
+    """Frozen specification entry for one route in the 20-route Sprint 1 corpus."""
+
+    model_config = ConfigDict(frozen=True)
+
+    route_id: str
+    framework: Literal["fastapi", "express"]
+    method: str
+    path: str
+    complexity_tier: Literal["trivial", "light", "medium", "heavy_cpu", "heavy_mem"]
+    description: str
+
+
+class GateManifest(BaseModel):
+    """Frozen Sprint 1 gate-input manifest owned by research-validation (Q-30)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    manifest_version: str = "1.0.0"
+    protocol_version: str = "sprint1-layer0-v1"
+    spearman_alternative: Literal["two-sided"] = "two-sided"
+    spearman_rho_threshold: float = 0.60
+    p_value_threshold: float = 0.05
+    n_routes: int = 20
+    routes: list[CorpusRouteSpec]
+
+
+class RawMeasurementRecord(BaseModel):
+    """Empirical per-route cgroup v2 + k6 measurement owned by sandbox-profiler."""
+
+    model_config = ConfigDict(frozen=True)
+
+    route_id: str
+    framework: Literal["fastapi", "express"]
+    method: str
+    path: str
+    container_id: str
+    cgroup_controllers: list[str]
+    duration_seconds: float = Field(gt=0.0)
+    total_requests: int = Field(gt=0)
+    http_error_count: int = Field(ge=0)
+    usage_usec_delta: int = Field(ge=0)
+    cpu_seconds_per_request: float = Field(ge=0.0)
+    nr_throttled_delta: int = Field(ge=0)
+    nr_periods_delta: int = Field(ge=0)
+    m_idle_bytes: int = Field(ge=0)
+    m_peak_bytes: int = Field(ge=0)
+    mem_delta_peak_bytes: int = Field(ge=0)
+    mem_byte_seconds_per_request: float = Field(ge=0.0)
+    p95_latency_ms: float = Field(ge=0.0)
+    measured_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class FrameworkMetricSummary(BaseModel):
+    """Diagnostic per-framework correlation summary."""
+
+    model_config = ConfigDict(frozen=True)
+
+    framework: Literal["fastapi", "express"]
+    n_routes: int
+    spearman_rho_cpu: float
+    p_value_cpu: float
+    spearman_rho_mem_diag: float
+    p_value_mem_diag: float
+
+
+class Sprint1GateResult(BaseModel):
+    """Immutable Sprint 1 gate verdict solely produced by ml-calibration."""
+
+    model_config = ConfigDict(frozen=True)
+
+    producer: Literal["ml-calibration"] = "ml-calibration"
+    protocol_version: str
+    corpus_hash: str = Field(..., min_length=64, max_length=64)
+    n_routes: int = Field(ge=2)
+    spearman_rho_cpu: float
+    p_value_cpu: float
+    rho_threshold: float = 0.60
+    p_threshold: float = 0.05
+    passed: bool
+    fallback_required: bool
+    spearman_rho_mem_diag: float
+    p_value_mem_diag: float
+    per_framework_diagnostics: list[FrameworkMetricSummary]
+    evaluated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
