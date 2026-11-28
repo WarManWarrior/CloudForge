@@ -1,0 +1,421 @@
+"""Stage 3a isolated sandbox runner (sandbox-profiler ownership)."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Literal
+
+from cloudforge.contracts.models import (
+    CapacityProbePoint,
+    ObservationWindow,
+    OrthogonalStep,
+    RouteRecord,
+    SandboxCalibrationDataset,
+)
+from cloudforge.sandbox.cgroups import (
+    compute_integrated_memory_byte_seconds,
+    read_container_cpu_stat,
+    read_container_mem_bytes,
+    verify_container_cgroup_v2,
+)
+from cloudforge.sandbox.isolation import ensure_isolated_docker_network
+from cloudforge.sandbox.schedule import generate_orthogonal_schedule
+
+
+def _docker_env() -> dict[str, str]:
+    env = os.environ.copy()
+    user_profile = env.get("USERPROFILE", "")
+    if user_profile and "DOCKER_CONFIG" not in env:
+        env["DOCKER_CONFIG"] = str(Path(user_profile) / ".docker-cloudforge")
+    return env
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_for_probe_sibling(
+    container_name: str,
+    container_port: int,
+    probe_path: str,
+    network_name: str,
+    t_create: float,
+    env: dict[str, str],
+    timeout_s: float = 20.0,
+) -> float:
+    """Poll container readiness from inside the isolated network via sibling alpine."""
+    url = f"http://{container_name}:{container_port}{probe_path}"
+    deadline = t_create + timeout_s
+    while time.monotonic() < deadline:
+        proc = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                network_name,
+                "alpine",
+                "wget",
+                "-q",
+                "-T",
+                "1",
+                "--spider",
+                url,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            return max(0.0, time.monotonic() - t_create)
+        time.sleep(0.2)
+    raise TimeoutError(f"Sandbox container failed sibling readiness probe at {url}")
+
+
+def _start_isolated_container(
+    image_tag: str,
+    container_name: str,
+    network_name: str,
+    host_port: int,
+    container_port: int,
+    cpus: float,
+    memory_limit: str,
+    env: dict[str, str],
+) -> str:
+    proc = subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            container_name,
+            "--network",
+            network_name,
+            "--cgroupns=private",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            f"--cpus={cpus}",
+            f"--memory={memory_limit}",
+            "-p",
+            f"127.0.0.1:{host_port}:{container_port}",
+            image_tag,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _measure_m_idle(cid: str, env: dict[str, str], seconds: int = 3) -> int:
+    samples: list[int] = []
+    for _ in range(max(1, seconds)):
+        samples.append(read_container_mem_bytes(cid, "memory.current", env))
+        time.sleep(1.0)
+    return int(sum(samples) / len(samples))
+
+
+def _run_k6_window(
+    cid: str,
+    routes: list[RouteRecord],
+    route_payloads: dict[str, str],
+    step: OrthogonalStep,
+    base_url: str,
+    k6_script: Path,
+    m_idle: int,
+    env: dict[str, str],
+    use_sibling_k6: bool,
+    network_name: str,
+) -> ObservationWindow:
+    route_objs = [
+        {
+            "route_id": r.route_id,
+            "method": r.method,
+            "url": f"{base_url}{r.path}",
+            "payload": route_payloads.get(r.route_id, "{}"),
+        }
+        for r in routes
+    ]
+    target_idx = next(
+        i for i, r in enumerate(routes) if r.route_id == step.target_route_id
+    )
+
+    cpu_start = read_container_cpu_stat(cid, env)
+    mem_samples: list[int] = []
+    stop_event = threading.Event()
+
+    def sample_memory() -> None:
+        while not stop_event.is_set():
+            try:
+                mem_samples.append(read_container_mem_bytes(cid, "memory.current", env))
+            except Exception:
+                break
+            stop_event.wait(1.0)
+
+    sampler = threading.Thread(target=sample_memory, daemon=True)
+    sampler.start()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        summary_path = tmp_path / "summary.json"
+        if use_sibling_k6:
+            script_copy = tmp_path / "orthogonal_probe.js"
+            script_copy.write_text(k6_script.read_text(encoding="utf-8"), encoding="utf-8")
+            cmd = [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                network_name,
+                "-v",
+                f"{tmp_path}:/scripts",
+                "-e",
+                f"ROUTES_JSON={json.dumps(route_objs)}",
+                "-e",
+                f"TARGET_INDEX={target_idx}",
+                "-e",
+                f"TARGET_VUS={step.target_vus}",
+                "-e",
+                f"BASELINE_VUS={step.baseline_vus}",
+                "-e",
+                f"K6_DURATION={int(step.duration_seconds)}s",
+                "grafana/k6",
+                "run",
+                "--quiet",
+                "--summary-export",
+                "/scripts/summary.json",
+                "/scripts/orthogonal_probe.js",
+            ]
+            run_env = env
+        else:
+            run_env = env.copy()
+            run_env["ROUTES_JSON"] = json.dumps(route_objs)
+            run_env["TARGET_INDEX"] = str(target_idx)
+            run_env["TARGET_VUS"] = str(step.target_vus)
+            run_env["BASELINE_VUS"] = str(step.baseline_vus)
+            run_env["K6_DURATION"] = f"{int(step.duration_seconds)}s"
+            cmd = [
+                "k6",
+                "run",
+                "--quiet",
+                "--summary-export",
+                str(summary_path),
+                str(k6_script),
+            ]
+
+        t0 = time.monotonic()
+        subprocess.run(cmd, env=run_env, capture_output=True, text=True, check=True)
+        elapsed = time.monotonic() - t0
+        stop_event.set()
+        sampler.join(timeout=3.0)
+
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+
+    cpu_end = read_container_cpu_stat(cid, env)
+    m_peak = read_container_mem_bytes(cid, "memory.peak", env)
+    metrics = summary.get("metrics", {})
+
+    counts: dict[str, int] = {}
+    rates: dict[str, float] = {}
+    for idx, r in enumerate(routes):
+        cnt = int(metrics.get(f"route_reqs_{idx}", {}).get("count", 0))
+        counts[r.route_id] = cnt
+        rates[r.route_id] = cnt / elapsed if elapsed > 0 else 0.0
+
+    usage_delta = max(0, cpu_end.get("usage_usec", 0) - cpu_start.get("usage_usec", 0))
+    nr_throttled_delta = max(
+        0, cpu_end.get("nr_throttled", 0) - cpu_start.get("nr_throttled", 0)
+    )
+    nr_periods_delta = max(0, cpu_end.get("nr_periods", 0) - cpu_start.get("nr_periods", 0))
+    throttle_ratio = (nr_throttled_delta / nr_periods_delta) if nr_periods_delta > 0 else 0.0
+    cpu_cores = (usage_delta / 1_000_000.0) / elapsed if elapsed > 0 else 0.0
+    y_mem = compute_integrated_memory_byte_seconds(mem_samples, m_idle, elapsed)
+
+    return ObservationWindow(
+        step_index=step.step_index,
+        route_rates_rps=rates,
+        route_request_counts=counts,
+        duration_seconds=round(elapsed, 3),
+        usage_usec_delta=usage_delta,
+        cpu_cores_observed=cpu_cores,
+        nr_throttled_delta=nr_throttled_delta,
+        nr_periods_delta=nr_periods_delta,
+        throttle_ratio=throttle_ratio,
+        m_idle_bytes=m_idle,
+        mem_samples_bytes=mem_samples,
+        m_peak_bytes=m_peak,
+        y_mem_byte_seconds=y_mem,
+        p95_latency_ms=float(metrics.get("http_req_duration", {}).get("p(95)", 0.0)),
+        http_error_count=int(metrics.get("http_req_failed", {}).get("passes", 0)),
+    )
+
+
+def run_sandbox_profiling(
+    image_tag: str,
+    app_name: str,
+    framework: Literal["fastapi", "flask", "express"],
+    routes: list[RouteRecord],
+    probe_path: str,
+    k6_script: Path,
+    container_port: int = 8000,
+    route_payloads: dict[str, str] | None = None,
+    concurrency_levels: list[int] | None = None,
+    baseline_vus: int = 1,
+    window_duration_seconds: float = 5.0,
+    capacity_cfs_quota_cores: float = 0.5,
+    capacity_vus_levels: list[int] | None = None,
+    network_name: str = "cloudforge-sandbox-isolated",
+) -> SandboxCalibrationDataset:
+    """Execute Stage 3a isolated sandbox profiling and return SandboxCalibrationDataset."""
+    env = _docker_env()
+    isolation_ok = ensure_isolated_docker_network(network_name, env=env)
+    payloads = route_payloads or {}
+    schedule = generate_orthogonal_schedule(
+        [r.route_id for r in routes],
+        concurrency_levels=concurrency_levels or [2, 6],
+        baseline_vus=baseline_vus,
+        duration_seconds=window_duration_seconds,
+    )
+
+    # Container 1: Cold-start timer, M_idle, and orthogonal probing (clean M_peak).
+    port = _free_port()
+    cname = f"cf-sbx-{uuid.uuid4().hex[:8]}"
+    t_create = time.monotonic()
+    cid = _start_isolated_container(
+        image_tag=image_tag,
+        container_name=cname,
+        network_name=network_name,
+        host_port=port,
+        container_port=container_port,
+        cpus=2.0,
+        memory_limit="512m",
+        env=env,
+    )
+    use_sibling_k6 = True
+    try:
+        verify_container_cgroup_v2(cid, env)
+        delta_t_boot = _wait_for_probe_sibling(
+            cname, container_port, probe_path, network_name, t_create, env, timeout_s=25.0
+        )
+        base_url = f"http://{cname}:{container_port}"
+
+        m_idle = _measure_m_idle(cid, env, seconds=3)
+        windows: list[ObservationWindow] = []
+        for step in schedule:
+            win = _run_k6_window(
+                cid=cid,
+                routes=routes,
+                route_payloads=payloads,
+                step=step,
+                base_url=base_url,
+                k6_script=k6_script,
+                m_idle=m_idle,
+                env=env,
+                use_sibling_k6=use_sibling_k6,
+                network_name=network_name,
+            )
+            windows.append(win)
+        m_peak_orthogonal = read_container_mem_bytes(cid, "memory.peak", env)
+    finally:
+        subprocess.run(["docker", "rm", "-f", cid], env=env, capture_output=True)
+
+    # Container 2: Separate fresh container for CFS-quota capacity sweep (Q-05).
+    cap_probes: list[CapacityProbePoint] = []
+    cap_vus = capacity_vus_levels or [1, 4, 8]
+    heavy_route = max(routes, key=lambda r: r.static_cpu_score)
+    cap_port = _free_port()
+    cap_cname = f"cf-cap-{uuid.uuid4().hex[:8]}"
+    cap_cid = _start_isolated_container(
+        image_tag=image_tag,
+        container_name=cap_cname,
+        network_name=network_name,
+        host_port=cap_port,
+        container_port=container_port,
+        cpus=capacity_cfs_quota_cores,
+        memory_limit="512m",
+        env=env,
+    )
+    try:
+        verify_container_cgroup_v2(cap_cid, env)
+        _wait_for_probe_sibling(
+            cap_cname,
+            container_port,
+            probe_path,
+            network_name,
+            time.monotonic(),
+            env,
+            timeout_s=20.0,
+        )
+        cap_base_url = f"http://{cap_cname}:{container_port}"
+
+        cap_idle = _measure_m_idle(cap_cid, env, seconds=2)
+        baseline_p95: float | None = None
+        for idx, vus in enumerate(cap_vus):
+            win = _run_k6_window(
+                cid=cap_cid,
+                routes=[heavy_route],
+                route_payloads=payloads,
+                step=OrthogonalStep(
+                    step_index=idx,
+                    target_route_id=heavy_route.route_id,
+                    target_vus=vus,
+                    baseline_vus=0,
+                    duration_seconds=4.0,
+                ),
+                base_url=cap_base_url,
+                k6_script=k6_script,
+                m_idle=cap_idle,
+                env=env,
+                use_sibling_k6=use_sibling_k6,
+                network_name=network_name,
+            )
+            if baseline_p95 is None:
+                baseline_p95 = max(0.01, win.p95_latency_ms)
+            cap_probes.append(
+                CapacityProbePoint(
+                    cfs_cpu_quota_cores=capacity_cfs_quota_cores,
+                    concurrency_vus=vus,
+                    observed_cpu_cores=win.cpu_cores_observed,
+                    throttle_ratio=win.throttle_ratio,
+                    p95_latency_ms=win.p95_latency_ms,
+                    baseline_p95_ms=baseline_p95,
+                    m_peak_bytes=win.m_peak_bytes,
+                )
+            )
+    finally:
+        subprocess.run(["docker", "rm", "-f", cap_cid], env=env, capture_output=True)
+
+    ordered_ids = [r.route_id for r in routes]
+    x_cpu = [[w.route_rates_rps[rid] for rid in ordered_ids] for w in windows]
+    x_mem = [[w.route_request_counts[rid] for rid in ordered_ids] for w in windows]
+    y_cpu = [w.cpu_cores_observed for w in windows]
+    y_mem = [w.y_mem_byte_seconds for w in windows]
+
+    return SandboxCalibrationDataset(
+        app_name=app_name,
+        framework=framework,
+        probe_path=probe_path,
+        delta_t_boot_seconds=delta_t_boot,
+        route_ids=ordered_ids,
+        X_cpu_rates=x_cpu,
+        X_mem_counts=x_mem,
+        y_cpu_cores=y_cpu,
+        y_mem_byte_seconds=y_mem,
+        m_idle_bytes=m_idle,
+        m_peak_bytes=m_peak_orthogonal,
+        windows=windows,
+        capacity_probes=cap_probes,
+        egress_isolation_verified=isolation_ok,
+    )
