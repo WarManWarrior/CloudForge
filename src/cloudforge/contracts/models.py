@@ -185,3 +185,74 @@ class AstDiffResult(BaseModel):
     entries: list[RouteDiffEntry] = Field(default_factory=list)
     reprofile_route_ids: list[str] = Field(default_factory=list)
     unchanged_route_ids: list[str] = Field(default_factory=list)
+
+
+class CompilerConfig(BaseModel):
+    """Configuration for Stage 2 artifact synthesis."""
+
+    model_config = ConfigDict(frozen=True)
+
+    app_name: str
+    framework: Literal["fastapi", "flask", "express"]
+    image_repo: str = "cloudforge/workload"
+    image_tag: str = "latest"
+    entrypoint: str = "app:app"
+    port: int = 8000
+    namespace: str = "default"
+    secret_name: str | None = None
+    replicas: int = 1
+    read_only_root_fs: bool = True
+
+
+class CalibrationBounds(BaseModel):
+    """Stage 3 calibration bounds consumed by Phase 2 artifact synthesis."""
+
+    model_config = ConfigDict(frozen=True)
+
+    c_max_cpu_cores: float = Field(gt=0.0)
+    m_idle_bytes: int = Field(ge=0)
+    m_peak_bytes: int = Field(gt=0)
+    c_max_mem_bytes: int = Field(gt=0)
+    theta_safety: float = Field(default=0.75, gt=0.0, le=1.0)
+
+
+class ResourceSpec(BaseModel):
+    """Kubernetes container resource requests/limits (Shetty et al. CPU sizing)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    cpu_request: str
+    memory_request: str
+    memory_limit: str
+    cpu_limit: None = None
+
+
+class Phase1Artifacts(BaseModel):
+    """Phase 1 pre-calibration artifacts (Dockerfile + CI workflow)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    framework: Literal["fastapi", "flask", "express"]
+    dockerfile: str
+    ci_workflow: str
+    probe_path: str
+    probe_warning: str | None = None
+    env_keys: list[str] = Field(default_factory=list)
+
+
+class CompiledArtifacts(BaseModel):
+    """Full Phase 2 artifact bundle owned by artifact-compiler."""
+
+    model_config = ConfigDict(frozen=True)
+
+    framework: Literal["fastapi", "flask", "express"]
+    dockerfile: str
+    ci_workflow: str
+    k8s_deployment: str
+    k8s_service: str
+    resources: ResourceSpec
+    probe_path: str
+    probe_warning: str | None = None
+    env_keys: list[str] = Field(default_factory=list)
+    hadolint_passed: bool = False
+    kubeconform_passed: bool = False
