@@ -26,6 +26,9 @@ class FeatureTrace(BaseModel):
         ge=0, description="Count of ORM query materializations"
     )
     call_graph_depth: int = Field(ge=0, description="Max local helper call depth traversed")
+    zero_fill_allocations: int = Field(
+        default=0, ge=0, description="Count of synchronous zero-filled buffer allocations"
+    )
 
 
 class RouteRecord(BaseModel):

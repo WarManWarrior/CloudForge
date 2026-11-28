@@ -103,8 +103,8 @@ def _walk_js_features(
     source_bytes: bytes,
     local_funcs: dict[str, Node],
     visited: set[str],
-) -> tuple[float, int, int, int, int, int, int]:
-    """Return (loop_w, crypto, serial, alloc, reads, orm, max_call_depth)."""
+) -> tuple[float, int, int, int, int, int, int, int]:
+    """Return (loop_w, crypto, serial, alloc, reads, orm, max_call_depth, zero_fill)."""
     loop_w = 0.0
     crypto = 0
     serial = 0
@@ -112,9 +112,10 @@ def _walk_js_features(
     reads = 0
     orm = 0
     max_depth = 0
+    zero_fill = 0
 
     def visit(cur: Node, loop_depth: int) -> None:
-        nonlocal loop_w, crypto, serial, alloc, reads, orm, max_depth
+        nonlocal loop_w, crypto, serial, alloc, reads, orm, max_depth, zero_fill
         is_loop = cur.type in _LOOP_TYPES
         if cur.type == "call_expression":
             cname = _callee_name(cur, source_bytes)
@@ -137,6 +138,8 @@ def _walk_js_features(
                 serial += 1
             if cname in _ALLOC_CALLEES:
                 alloc += 1
+                if cname == "alloc":
+                    zero_fill += 1
             if cname in _READ_CALLEES:
                 reads += 1
             if cname and cname in local_funcs and cname not in visited:
@@ -149,12 +152,13 @@ def _walk_js_features(
                 reads += sub[4]
                 orm += sub[5]
                 max_depth = max(max_depth, 1 + sub[6])
+                zero_fill += sub[7]
 
         for child in cur.children:
             visit(child, next_depth)
 
     visit(node, 0)
-    return loop_w, crypto, serial, alloc, reads, orm, max_depth
+    return loop_w, crypto, serial, alloc, reads, orm, max_depth, zero_fill
 
 
 def analyze_express_file(file_path: Path, root: Path) -> list[RouteRecord]:
@@ -195,8 +199,11 @@ def analyze_express_file(file_path: Path, root: Path) -> list[RouteRecord]:
                                 file_buffer_reads=feats[4],
                                 orm_materializations=feats[5],
                                 call_graph_depth=feats[6],
+                                zero_fill_allocations=feats[7],
                             )
-                            cpu_score, mem_score, w_cpu, w_mem = compute_static_scores(trace)
+                            cpu_score, mem_score, w_cpu, w_mem = compute_static_scores(
+                                trace, framework="express"
+                            )
                             method_upper = method_name.upper()
                             slug = route_path.strip("/").replace("/", "_") or "root"
                             routes.append(

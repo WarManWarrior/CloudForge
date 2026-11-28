@@ -98,12 +98,17 @@ def _read_mem_bytes(cid: str, filename: str, env: dict[str, str]) -> int:
     return int(raw.strip())
 
 
-def build_corpus_images(corpus_root: Path) -> None:
-    """Build FastAPI and Express corpus Docker images."""
+def build_corpus_images(corpus_root: Path, image_tag_suffix: str = "sprint1") -> dict[str, str]:
+    """Build FastAPI and Express corpus Docker images and return tag map."""
     env = _docker_env()
+    tags = {
+        "fastapi": f"cloudforge-corpus-fastapi:{image_tag_suffix}",
+        "express": f"cloudforge-corpus-express:{image_tag_suffix}",
+    }
     for fw, subdir in (("fastapi", "fastapi_app"), ("express", "express_app")):
         app_dir = corpus_root / subdir
-        _run(["docker", "build", "-t", _IMAGE_TAGS[fw], str(app_dir)], env=env)
+        _run(["docker", "build", "-t", tags[fw], str(app_dir)], env=env)
+    return tags
 
 
 def profile_single_route(
@@ -111,11 +116,13 @@ def profile_single_route(
     k6_script: Path,
     duration_seconds: int = 10,
     vus: int = 4,
+    image_tags: dict[str, str] | None = None,
 ) -> RawMeasurementRecord:
     """Launch a fresh container for `spec`, measure M_idle, run k6, and collect cgroup v2 stats."""
     env = _docker_env()
     port = _free_port()
     cport = _CONTAINER_PORTS[spec.framework]
+    tags = image_tags or _IMAGE_TAGS
     cid = _run(
         [
             "docker",
@@ -127,7 +134,7 @@ def profile_single_route(
             "--memory=512m",
             "-p",
             f"127.0.0.1:{port}:{cport}",
-            _IMAGE_TAGS[spec.framework],
+            tags[spec.framework],
         ],
         env=env,
     )
@@ -234,14 +241,22 @@ def profile_corpus(
     corpus_root: Path,
     duration_seconds: int = 10,
     vus: int = 4,
+    k6_script: Path | None = None,
+    image_tag_suffix: str = "sprint1",
 ) -> list[RawMeasurementRecord]:
     """Build corpus images and profile each route in a fresh container."""
-    build_corpus_images(corpus_root)
-    k6_script = corpus_root / "k6" / "probe_route.js"
+    tags = build_corpus_images(corpus_root, image_tag_suffix=image_tag_suffix)
+    script = k6_script or (corpus_root / "k6" / "probe_route.js")
     results: list[RawMeasurementRecord] = []
     for idx, spec in enumerate(manifest.routes, start=1):
         print(f"[{idx}/{len(manifest.routes)}] Profiling {spec.route_id} ...", flush=True)
-        rec = profile_single_route(spec, k6_script, duration_seconds=duration_seconds, vus=vus)
+        rec = profile_single_route(
+            spec,
+            script,
+            duration_seconds=duration_seconds,
+            vus=vus,
+            image_tags=tags,
+        )
         print(
             f"    reqs={rec.total_requests} err={rec.http_error_count} "
             f"cpu={rec.cpu_seconds_per_request * 1000:.4f} ms/req "

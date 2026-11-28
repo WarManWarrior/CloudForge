@@ -24,15 +24,27 @@ _MEM_SERIAL_W = 0.5
 _MEM_BYTE_SECONDS_SCALE = 1024.0
 
 
-def compute_static_scores(trace: FeatureTrace) -> tuple[float, float, float, float]:
+def compute_static_scores(
+    trace: FeatureTrace, framework: str = "fastapi"
+) -> tuple[float, float, float, float]:
     """Return (static_cpu_score, static_mem_score, w_cpu_static, w_mem_static)."""
-    cpu_score = (
-        _CPU_BASE
-        + _CPU_LOOP_W * trace.loop_depth_weights
-        + _CPU_CRYPTO_W * trace.crypto_calls
-        + _CPU_SERIAL_W * trace.sync_serialization_calls
-        + _CPU_DEPTH_W * trace.call_graph_depth
-    )
+    if framework == "express":
+        cpu_score = (
+            0.45
+            + 0.75 * trace.loop_depth_weights
+            + 3.0 * trace.crypto_calls
+            + 0.6 * trace.sync_serialization_calls
+            + 2.5 * trace.zero_fill_allocations
+            + 0.25 * trace.call_graph_depth
+        )
+    else:
+        cpu_score = (
+            _CPU_BASE
+            + _CPU_LOOP_W * trace.loop_depth_weights
+            + _CPU_CRYPTO_W * trace.crypto_calls
+            + _CPU_SERIAL_W * trace.sync_serialization_calls
+            + _CPU_DEPTH_W * trace.call_graph_depth
+        )
     mem_score = (
         _MEM_BASE
         + _MEM_ALLOC_W * trace.collection_allocations

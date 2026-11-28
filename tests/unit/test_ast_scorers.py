@@ -117,3 +117,26 @@ def test_static_cpu_score_monotonicity_across_tiers() -> None:
         routes["express:GET:/json-transform-sm"].static_cpu_score
         < routes["express:GET:/crypto-pbkdf2-heavy"].static_cpu_score
     )
+
+
+def test_holdout_manifest_matches_extracted_routes() -> None:
+    holdout_root = REPO_ROOT / "corpus_holdout"
+    manifest = GateManifest.model_validate(
+        json.loads((holdout_root / "holdout_gate_manifest.json").read_text(encoding="utf-8"))
+    )
+    assert manifest.n_routes == 20
+    routes = analyze_repository(holdout_root)
+    assert {r.route_id for r in routes} == {r.route_id for r in manifest.routes}
+
+
+def test_express_zero_fill_buffer_alloc_increases_cpu_score() -> None:
+    holdout_routes = {r.route_id: r for r in analyze_repository(REPO_ROOT / "corpus_holdout")}
+    assert (
+        holdout_routes["express:GET:/version"].static_cpu_score
+        < holdout_routes["express:GET:/chunk-concat-md"].static_cpu_score
+    )
+    assert (
+        holdout_routes["express:GET:/chunk-concat-md"].static_cpu_score
+        < holdout_routes["express:GET:/scrypt-derive"].static_cpu_score
+    )
+    assert holdout_routes["express:GET:/chunk-concat-md"].feature_trace.zero_fill_allocations == 1
