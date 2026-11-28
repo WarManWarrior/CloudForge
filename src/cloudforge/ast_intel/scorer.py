@@ -1,12 +1,17 @@
-"""Pre-registered static resource-vector scoring formulas (Sprint 1 Layer 0)."""
+"""Pre-registered static resource-vector scoring and Stage 1 repository analysis."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from cloudforge.ast_intel.js_analyzer import analyze_express_file
-from cloudforge.ast_intel.python_analyzer import analyze_python_file
-from cloudforge.contracts.models import FeatureTrace, RouteRecord
+from cloudforge.ast_intel.js_analyzer import analyze_express_project
+from cloudforge.ast_intel.python_analyzer import analyze_python_project
+from cloudforge.contracts.models import (
+    FeatureTrace,
+    HelperSubtreeRecord,
+    RepositoryAnalysisResult,
+    RouteRecord,
+)
 
 # Pre-registered static scoring weights (frozen prior to Sprint 1 k6 probing).
 _CPU_BASE = 1.0
@@ -57,16 +62,61 @@ def compute_static_scores(
     return round(cpu_score, 6), round(mem_score, 6), w_cpu_static, w_mem_static
 
 
-def analyze_repository(root: Path, framework_hint: str | None = None) -> list[RouteRecord]:
-    """Extract and score all supported routes under `root`."""
-    records: list[RouteRecord] = []
+def _collect_source_files(root: Path, framework_hint: str | None) -> tuple[list[Path], list[Path]]:
+    py_files: list[Path] = []
+    js_files: list[Path] = []
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
         if any(part in {"node_modules", ".venv", "__pycache__", ".git"} for part in path.parts):
             continue
         if path.suffix == ".py" and framework_hint in (None, "fastapi", "flask"):
-            records.extend(analyze_python_file(path, root))
+            py_files.append(path)
         elif path.suffix in {".js", ".ts"} and framework_hint in (None, "express"):
-            records.extend(analyze_express_file(path, root))
-    return records
+            js_files.append(path)
+    return py_files, js_files
+
+
+def analyze_repository_full(
+    root: Path,
+    commit_sha: str | None = None,
+    framework_hint: str | None = None,
+) -> RepositoryAnalysisResult:
+    """Run full Stage 1 static analysis including helpers and downstream call graphs."""
+    py_files, js_files = _collect_source_files(root, framework_hint)
+
+    all_routes: list[RouteRecord] = []
+    all_helpers: dict[str, HelperSubtreeRecord] = {}
+    all_call_graphs: dict[str, list[str]] = {}
+    all_env_keys: set[str] = set()
+
+    if py_files:
+        py_routes, py_helpers, py_graphs, py_envs = analyze_python_project(py_files, root)
+        all_routes.extend(py_routes)
+        all_helpers.update(py_helpers)
+        all_call_graphs.update(py_graphs)
+        all_env_keys.update(py_envs)
+
+    if js_files:
+        js_routes, js_helpers, js_graphs, js_envs = analyze_express_project(js_files, root)
+        all_routes.extend(js_routes)
+        all_helpers.update(js_helpers)
+        all_call_graphs.update(js_graphs)
+        all_env_keys.update(js_envs)
+
+    frameworks = sorted({r.framework for r in all_routes})
+    env_keys = sorted(all_env_keys | {k for r in all_routes for k in r.env_keys})
+
+    return RepositoryAnalysisResult(
+        commit_sha=commit_sha,
+        frameworks=frameworks,
+        routes=all_routes,
+        helpers=all_helpers,
+        route_call_graphs=all_call_graphs,
+        env_keys=env_keys,
+    )
+
+
+def analyze_repository(root: Path, framework_hint: str | None = None) -> list[RouteRecord]:
+    """Extract and score all supported routes under `root`."""
+    return analyze_repository_full(root, framework_hint=framework_hint).routes
