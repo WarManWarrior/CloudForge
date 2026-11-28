@@ -256,3 +256,72 @@ class CompiledArtifacts(BaseModel):
     env_keys: list[str] = Field(default_factory=list)
     hadolint_passed: bool = False
     kubeconform_passed: bool = False
+
+
+class OrthogonalStep(BaseModel):
+    """Single orthogonal probing window specification (Stage 3a)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    step_index: int = Field(ge=0)
+    target_route_id: str
+    target_vus: int = Field(ge=1)
+    baseline_vus: int = Field(ge=0)
+    duration_seconds: float = Field(gt=0.0)
+
+
+class ObservationWindow(BaseModel):
+    """Empirical cgroup v2 and k6 telemetry for one orthogonal window."""
+
+    model_config = ConfigDict(frozen=True)
+
+    step_index: int = Field(ge=0)
+    route_rates_rps: dict[str, float]
+    route_request_counts: dict[str, int]
+    duration_seconds: float = Field(gt=0.0)
+    usage_usec_delta: int = Field(ge=0)
+    cpu_cores_observed: float = Field(ge=0.0)
+    nr_throttled_delta: int = Field(ge=0)
+    nr_periods_delta: int = Field(ge=0)
+    throttle_ratio: float = Field(ge=0.0)
+    m_idle_bytes: int = Field(ge=0)
+    mem_samples_bytes: list[int] = Field(default_factory=list)
+    m_peak_bytes: int = Field(ge=0)
+    y_mem_byte_seconds: float = Field(ge=0.0)
+    p95_latency_ms: float = Field(ge=0.0)
+    http_error_count: int = Field(ge=0)
+
+
+class CapacityProbePoint(BaseModel):
+    """Single CFS-quota capacity sweep observation (Q-05)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    cfs_cpu_quota_cores: float = Field(gt=0.0)
+    concurrency_vus: int = Field(ge=1)
+    observed_cpu_cores: float = Field(ge=0.0)
+    throttle_ratio: float = Field(ge=0.0)
+    p95_latency_ms: float = Field(ge=0.0)
+    baseline_p95_ms: float = Field(ge=0.0)
+    m_peak_bytes: int = Field(ge=0)
+
+
+class SandboxCalibrationDataset(BaseModel):
+    """Stage 3a -> Stage 3b handoff contract consumed by ml-calibration."""
+
+    model_config = ConfigDict(frozen=True)
+
+    app_name: str
+    framework: Literal["fastapi", "flask", "express"]
+    probe_path: str
+    delta_t_boot_seconds: float = Field(ge=0.0)
+    route_ids: list[str]
+    X_cpu_rates: list[list[float]]
+    X_mem_counts: list[list[int]]
+    y_cpu_cores: list[float]
+    y_mem_byte_seconds: list[float]
+    m_idle_bytes: int = Field(ge=0)
+    m_peak_bytes: int = Field(ge=0)
+    windows: list[ObservationWindow]
+    capacity_probes: list[CapacityProbePoint]
+    egress_isolation_verified: bool = False
