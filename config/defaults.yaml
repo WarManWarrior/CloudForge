@@ -1,0 +1,32 @@
+# CloudForge Frozen Day-One Parameter Defaults (DECISIONS.md §2)
+# Do not scatter these literals in application modules.
+
+holt:
+  alpha: 0.4
+  beta: 0.2
+  tau_seconds: 5
+  warmup_ticks: 2
+
+calibration:
+  ridge_lambda_cpu: 1.0
+  ridge_lambda_mem: 1.0
+  epsilon_cpu: 0.01
+  # epsilon_mem is deferred to Sprint 5 (Q-32)
+  cpu_throttle_threshold: 0.05
+  cpu_latency_multiplier: 2.0
+  memory_request_headroom: 1.15
+  memory_limit_headroom: 1.30
+
+autoscaling:
+  theta_safety: 0.75
+  n_min: 1
+  n_max: 20
+  gamma_ewma: 0.1
+  scale_down_cooldown_seconds: 60
+  telemetry_retention_days: 7
+
+sprint1_gate:
+  n_routes: 20
+  spearman_rho_threshold: 0.60
+  p_value_threshold: 0.05
+  alternative: "two-sided"

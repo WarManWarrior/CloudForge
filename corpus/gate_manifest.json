@@ -1,0 +1,30 @@
+{
+  "manifest_version": "1.0.0",
+  "protocol_version": "sprint1-layer0-v1",
+  "spearman_alternative": "two-sided",
+  "spearman_rho_threshold": 0.60,
+  "p_value_threshold": 0.05,
+  "n_routes": 20,
+  "routes": [
+    {"route_id": "fastapi:GET:/health", "framework": "fastapi", "method": "GET", "path": "/health", "complexity_tier": "trivial", "description": "Trivial health JSON"},
+    {"route_id": "fastapi:GET:/static-info", "framework": "fastapi", "method": "GET", "path": "/static-info", "complexity_tier": "trivial", "description": "Static metadata JSON"},
+    {"route_id": "fastapi:POST:/echo-validate", "framework": "fastapi", "method": "POST", "path": "/echo-validate", "complexity_tier": "light", "description": "Pydantic payload echo"},
+    {"route_id": "fastapi:GET:/json-transform-sm", "framework": "fastapi", "method": "GET", "path": "/json-transform-sm", "complexity_tier": "light", "description": "Small list transform + JSON"},
+    {"route_id": "fastapi:GET:/json-matrix-md", "framework": "fastapi", "method": "GET", "path": "/json-matrix-md", "complexity_tier": "medium", "description": "35x35 matrix + JSON"},
+    {"route_id": "fastapi:GET:/json-matrix-lg", "framework": "fastapi", "method": "GET", "path": "/json-matrix-lg", "complexity_tier": "medium", "description": "90x90 matrix + JSON"},
+    {"route_id": "fastapi:GET:/crypto-hash-light", "framework": "fastapi", "method": "GET", "path": "/crypto-hash-light", "complexity_tier": "medium", "description": "250x SHA-256 loop"},
+    {"route_id": "fastapi:GET:/crypto-pbkdf2-heavy", "framework": "fastapi", "method": "GET", "path": "/crypto-pbkdf2-heavy", "complexity_tier": "heavy_cpu", "description": "PBKDF2 20000 iterations"},
+    {"route_id": "fastapi:GET:/buffer-alloc-md", "framework": "fastapi", "method": "GET", "path": "/buffer-alloc-md", "complexity_tier": "heavy_mem", "description": "2 MB buffer allocation + aggregation"},
+    {"route_id": "fastapi:GET:/buffer-alloc-lg", "framework": "fastapi", "method": "GET", "path": "/buffer-alloc-lg", "complexity_tier": "heavy_mem", "description": "8 MB buffer allocation + JSON"},
+    {"route_id": "express:GET:/health", "framework": "express", "method": "GET", "path": "/health", "complexity_tier": "trivial", "description": "Trivial health JSON"},
+    {"route_id": "express:GET:/static-info", "framework": "express", "method": "GET", "path": "/static-info", "complexity_tier": "trivial", "description": "Static metadata JSON"},
+    {"route_id": "express:POST:/echo-validate", "framework": "express", "method": "POST", "path": "/echo-validate", "complexity_tier": "light", "description": "Body validation echo"},
+    {"route_id": "express:GET:/json-transform-sm", "framework": "express", "method": "GET", "path": "/json-transform-sm", "complexity_tier": "light", "description": "Small array transform + JSON"},
+    {"route_id": "express:GET:/json-matrix-md", "framework": "express", "method": "GET", "path": "/json-matrix-md", "complexity_tier": "medium", "description": "35x35 matrix + JSON"},
+    {"route_id": "express:GET:/json-matrix-lg", "framework": "express", "method": "GET", "path": "/json-matrix-lg", "complexity_tier": "medium", "description": "90x90 matrix + JSON"},
+    {"route_id": "express:GET:/crypto-hash-light", "framework": "express", "method": "GET", "path": "/crypto-hash-light", "complexity_tier": "medium", "description": "250x SHA-256 loop"},
+    {"route_id": "express:GET:/crypto-pbkdf2-heavy", "framework": "express", "method": "GET", "path": "/crypto-pbkdf2-heavy", "complexity_tier": "heavy_cpu", "description": "PBKDF2 20000 iterations"},
+    {"route_id": "express:GET:/buffer-alloc-md", "framework": "express", "method": "GET", "path": "/buffer-alloc-md", "complexity_tier": "heavy_mem", "description": "2 MB buffer allocation + aggregation"},
+    {"route_id": "express:GET:/buffer-alloc-lg", "framework": "express", "method": "GET", "path": "/buffer-alloc-lg", "complexity_tier": "heavy_mem", "description": "8 MB buffer allocation + JSON"}
+  ]
+}

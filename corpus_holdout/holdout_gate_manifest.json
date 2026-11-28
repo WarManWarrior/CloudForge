@@ -1,0 +1,30 @@
+{
+  "manifest_version": "1.0.0",
+  "protocol_version": "sprint1-layer0-holdout-v1",
+  "spearman_alternative": "two-sided",
+  "spearman_rho_threshold": 0.60,
+  "p_value_threshold": 0.05,
+  "n_routes": 20,
+  "routes": [
+    {"route_id": "fastapi:GET:/health", "framework": "fastapi", "method": "GET", "path": "/health", "complexity_tier": "trivial", "description": "Readiness probe"},
+    {"route_id": "fastapi:GET:/version", "framework": "fastapi", "method": "GET", "path": "/version", "complexity_tier": "trivial", "description": "Static version JSON"},
+    {"route_id": "fastapi:POST:/user-normalize", "framework": "fastapi", "method": "POST", "path": "/user-normalize", "complexity_tier": "light", "description": "User string normalization"},
+    {"route_id": "fastapi:GET:/csv-format", "framework": "fastapi", "method": "GET", "path": "/csv-format", "complexity_tier": "light", "description": "Single-loop CSV + JSON"},
+    {"route_id": "fastapi:GET:/fibonacci-iter", "framework": "fastapi", "method": "GET", "path": "/fibonacci-iter", "complexity_tier": "medium", "description": "500-step iterative loop"},
+    {"route_id": "fastapi:GET:/prime-sieve", "framework": "fastapi", "method": "GET", "path": "/prime-sieve", "complexity_tier": "medium", "description": "Nested-loop prime count + JSON"},
+    {"route_id": "fastapi:GET:/hmac-sign", "framework": "fastapi", "method": "GET", "path": "/hmac-sign", "complexity_tier": "medium", "description": "300x HMAC-SHA256 loop"},
+    {"route_id": "fastapi:GET:/scrypt-derive", "framework": "fastapi", "method": "GET", "path": "/scrypt-derive", "complexity_tier": "heavy_cpu", "description": "scrypt KDF (N=4096)"},
+    {"route_id": "fastapi:GET:/chunk-concat-md", "framework": "fastapi", "method": "GET", "path": "/chunk-concat-md", "complexity_tier": "heavy_mem", "description": "1.5 MB chunk allocation"},
+    {"route_id": "fastapi:GET:/chunk-concat-lg", "framework": "fastapi", "method": "GET", "path": "/chunk-concat-lg", "complexity_tier": "heavy_mem", "description": "6 MB chunk allocation + JSON"},
+    {"route_id": "express:GET:/health", "framework": "express", "method": "GET", "path": "/health", "complexity_tier": "trivial", "description": "Readiness probe"},
+    {"route_id": "express:GET:/version", "framework": "express", "method": "GET", "path": "/version", "complexity_tier": "trivial", "description": "Static version JSON"},
+    {"route_id": "express:POST:/user-normalize", "framework": "express", "method": "POST", "path": "/user-normalize", "complexity_tier": "light", "description": "User string normalization"},
+    {"route_id": "express:GET:/csv-format", "framework": "express", "method": "GET", "path": "/csv-format", "complexity_tier": "light", "description": "Single-loop CSV + JSON"},
+    {"route_id": "express:GET:/fibonacci-iter", "framework": "express", "method": "GET", "path": "/fibonacci-iter", "complexity_tier": "medium", "description": "500-step iterative loop"},
+    {"route_id": "express:GET:/prime-sieve", "framework": "express", "method": "GET", "path": "/prime-sieve", "complexity_tier": "medium", "description": "Nested-loop prime count + JSON"},
+    {"route_id": "express:GET:/hmac-sign", "framework": "express", "method": "GET", "path": "/hmac-sign", "complexity_tier": "medium", "description": "300x HMAC-SHA256 loop"},
+    {"route_id": "express:GET:/scrypt-derive", "framework": "express", "method": "GET", "path": "/scrypt-derive", "complexity_tier": "heavy_cpu", "description": "scrypt KDF (N=4096)"},
+    {"route_id": "express:GET:/chunk-concat-md", "framework": "express", "method": "GET", "path": "/chunk-concat-md", "complexity_tier": "heavy_mem", "description": "1.5 MB chunk allocation"},
+    {"route_id": "express:GET:/chunk-concat-lg", "framework": "express", "method": "GET", "path": "/chunk-concat-lg", "complexity_tier": "heavy_mem", "description": "6 MB chunk allocation + JSON"}
+  ]
+}
