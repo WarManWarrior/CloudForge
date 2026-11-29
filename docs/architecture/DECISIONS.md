@@ -1,7 +1,7 @@
 # CloudForge — Approved Decisions
 
 > **Status:** Finalized and approved by the Lead Engineer.
-> **Recorded:** 2026-11-16. **Revision 2:** 2026-11-16 (final technical decisions).
+> **Recorded:** 2026-11-16. **Revision 2:** 2026-11-16 (final technical decisions). **Revision 3:** 2026-11-29 (Sprint 1–8 reconciliation: `Q-28` and `Q-31`–`Q-38` approved; Sprint 1 Layer 0 holdout gate recorded).
 > **Source:** Lead Engineer documents *"CloudForge — Decisions and Technical Resolutions"* and *"CloudForge — Final Approved Technical Decisions (Q-01 to Q-27)"*. Where the two differ, **Revision 2 is authoritative**.
 > **Authority:** This file resolves `Q-01`–`Q-27` in [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md). It also records the approval of follow-up `Q-30` and the retirement of `Q-29`. The project report remains authoritative except where a deliberate deviation is recorded here. Any remaining ambiguity is tracked as a **follow-up** (`Q-28` onward) and is not silently assumed.
 
@@ -61,11 +61,13 @@ These values are approved as Day-One defaults and must live in configuration, no
 | `α` (Holt level) | `0.4` | Provisional |
 | `β` (Holt trend) | `0.2` | Provisional |
 | `λ_d` (ridge) | `1.0` | Same value for CPU and memory unless later sensitivity analysis says otherwise |
-| `ε` (weight floor) | `0.01` | Unit consistency issue tracked as `Q-32` |
+| `ε_cpu` (weight floor) | `1.0e-5` | Unit-corrected (`0.01 ms/req`) from `0.01` after Sprint 1 empirical range (`0.23–9.25 ms/req`); `Q-32` |
+| `ε_mem` (weight floor) | `64.0` | Byte-seconds/request (`Q-32`) |
 | `θ_safety` | `0.75` | Used in CPU request formula and replica rule |
 | `N_min` | `1` | |
 | `N_max` | `20` | |
-| `γ` (EWMA) | `0.1` | Conflicts with the report's `γ = 0.2` for `Δt_boot`; tracked as `Q-28` |
+| `γ_boot` (EWMA) | `0.2` | Boot-latency adaptation (`Q-28` Option 1) |
+| `γ_cap` (EWMA) | `0.1` | Capacity adaptation (`Q-28` Option 1, `Q-04`) |
 | `τ` | `5 s` | Report default |
 | Warmup | `2τ = 10 s` | Trend initialized at `t = 2`, updates begin `t = 3` |
 | CPU capacity threshold | `5%` throttled periods or `2×` baseline p95 | Report |
@@ -76,23 +78,18 @@ These values are approved as Day-One defaults and must live in configuration, no
 
 ---
 
-## 3. Follow-up questions created by these decisions
+## 3. Follow-up questions and Sprint 1–8 resolutions
 
-`Q-30` is **approved** (separate 20-route Sprint 1 validation corpus; benchmark apps remain 4 routes each) and `Q-29` is **retired** (480-run matrix). The remaining follow-ups are still open. They are **not** blockers to recording the decisions, but each blocks the layer noted.
+`Q-30` was **approved** prior to Sprint 1, `Q-29` was **retired**, and **`Q-28` and `Q-31`–`Q-38` are now all approved** as of Revision 3 (2026-11-29). No open questions remain.
 
-### Q-28 — Does `γ = 0.1` replace the report's `γ = 0.2` for `Δt_boot`?
+### Sprint 1 Layer 0 Validation Gate — **PASSED (Cycle 2 Holdout)**
 
-**Conflict:** Report §10 Phase 4 specifies `Δt_boot ← (1 − γ) × Δt_boot + γ × Δt_boot_obs` with `γ = 0.2`. The decision sets a single `γ = 0.1` under Q-04 without distinguishing boot-latency adaptation from capacity adaptation.
+- **Cycle 1 (`corpus/`, 20 routes):** `ρ_cpu = 0.5488` (`p = 0.012224`, FAIL), revealing cross-runtime V8 vs. Uvicorn baseline shift and synchronous `Buffer.alloc` zero-fill CPU cost.
+- **Cycle 2 One-Shot Holdout (`corpus_holdout/`, 20 unseen routes):** Pre-registered Express normalization + `Buffer.alloc` zero-fill weighting with Python `F_cpu`/`F_mem` frozen (`5761136`), yielding **`ρ_cpu = 0.6888` (`p = 0.000784`)** with **0 HTTP errors** (`PASS`).
 
-**Options:**
+### Q-28 — Does `γ = 0.1` replace the report's `γ = 0.2` for `Δt_boot`? — **APPROVED (Option 1)**
 
-1. Use `γ_boot = 0.2` (report) and `γ_cap = 0.1` (new) — preserves the report's boot-latency behavior.
-2. Use `γ = 0.1` for both — a deliberate report deviation.
-3. Use `γ = 0.1` for both only after sensitivity analysis.
-
-**Recommendation (for approval):** Option 1. It preserves the report's explicit value for `Δt_boot` while adopting the new rate for capacity adaptation.
-
-**Blocking:** Sprint 6–7.
+Split into `γ_boot = 0.2` (Report §10 Phase 4) and `γ_cap = 0.1` (`Q-04`), stored in `config/defaults.yaml` and `AutoscalerConfig`.
 
 ---
 
@@ -123,134 +120,54 @@ Keep the 4-route benchmark applications unchanged and build a **separate 20-rout
 
 ---
 
-### Q-31 — Can CloudForge assume every target application exposes `/healthz`?
+### Q-31 — Can CloudForge assume every target application exposes `/healthz`? — **APPROVED (Option 1)**
 
-**Conflict:** Q-10 mandates a standardized `/healthz` readiness probe, but CloudForge generates artifacts for arbitrary user repositories and does not modify application source. A repository without `/healthz` would never become ready.
-
-**Options:**
-
-1. Detect an existing health route and use it; fall back to `/healthz` only when present.
-2. Require the application to expose `/healthz` and fail the PR otherwise.
-3. Inject a probe sidecar or a generated health endpoint (changes the application surface).
-
-**Recommendation (for approval):** Option 1, with the selected probe path recorded in the manifest and a clear PR warning when no health route is found.
-
-**Blocking:** Sprint 3 (compiler).
+Auto-detect GET health routes from `RepositoryAnalysisResult.routes` in priority order `/healthz` → `/health` → `/readyz` → `/ping`; fall back to `/healthz` with a clear PR warning when absent.
 
 ---
 
-### Q-32 — Is a single `ε = 0.01` valid for both CPU and memory weights?
+### Q-32 — Unit-appropriate weight floors (`ε_cpu` and `ε_mem`) — **APPROVED (Option 1, unit-corrected)**
 
-**Issue:** `w_cpu` is in CPU-seconds/request and `w_mem` is in byte-seconds/request. A floor of `0.01` means 10 ms per request for CPU but 0.01 byte-seconds per request for memory, which is effectively zero. The same floor cannot be meaningful in both units.
-
-**Options:**
-
-1. Define separate floors `ε_cpu` and `ε_mem`, each unit-appropriate.
-2. Keep one dimensionless floor and apply it after normalization.
-3. Keep `0.01` for both and document that memory is effectively unfloored.
-
-**Recommendation (for approval):** Option 1. Choose `ε_mem` from the smallest meaningful working-set contribution per request.
-
-**Blocking:** Sprint 5 (calibration).
+Set `ε_cpu = 1e-5` CPU-seconds/request (`0.01 ms/req`, reconciling §2's `0.01` against Sprint 1's empirical `0.23–9.25 ms/req` range) and `ε_mem = 64.0` byte-seconds/request in `config/defaults.yaml`.
 
 ---
 
-### Q-33 — The admission cap multiplies "concurrency" by CPU capacity; units do not match
+### Q-33 — Admission cap units — **APPROVED (Option 1)**
 
-**Issue:** Q-20 defines the cap as "calibrated pod capacity × active replicas." `C_max,cpu` is in cores, while concurrency is in in-flight requests. Multiplying a core capacity by replica count yields cores, not requests.
-
-**Options:**
-
-1. Convert capacity to concurrency using measured service time: `cap = replicas × C_max,cpu / cpu_seconds_per_request`.
-2. Define the cap directly as a calibrated in-flight request count per pod.
-3. Cap request rate instead of concurrency.
-
-**Recommendation (for approval):** Option 1, using the calibrated per-route CPU cost and measured latency. This reuses the existing calibration data.
-
-**Blocking:** Sprint 7 (admission control).
+Convert CPU capacity to in-flight concurrency via `cap = max(1, floor(active_replicas × C_max,cpu / w_cpu_eff))` with `τ_svc` floored away from zero; exempt `/metrics` and health probe paths (`/health`, `/healthz`, `/readyz`, `/ping`) from `429` shedding.
 
 ---
 
-### Q-34 — Sandbox runtime: Docker, or a K3s namespace using containerd?
+### Q-34 — Sandbox runtime: Docker or K3s/containerd? — **APPROVED (Option 1 Hybrid)**
 
-**Conflict:** The report's stack names **Docker** for sandbox profiling. Q-12 places the sandbox inside a dedicated **K3s namespace**, where pods run on containerd by default. K3s also uses its own cgroup/namespace layout, so host cgroup files may require privileged mounts.
-
-**Options:**
-
-1. Sandbox as a K3s pod (containerd); Docker/BuildKit is used only to build images. Mount the required cgroup files read-only or use the Kubernetes metrics API.
-2. Keep the sandbox outside the cluster in Docker, and enforce isolation with a dedicated Docker network plus host firewall rules (does not satisfy the Q-12 namespace wording).
-3. Use k3d with Docker-in-Docker for the sandbox (heavier, less faithful to production nodes).
-
-**Recommendation (for approval):** Option 1, with an explicit cgroup access mechanism. Confirm whether "Docker" in the report refers to image building only.
-
-**Blocking:** Sprint 4 (sandbox runner).
+Execute Stage 3a in an unprivileged, egress-locked Docker `--internal` container (`--cgroupns=private`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`) for direct `/sys/fs/cgroup` v2 telemetry, and generate + `kubeconform`-validate the `Q-12` K3s `NetworkPolicy` YAML for cluster enforcement.
 
 ---
 
-### Q-35 — Which node runs calibration and which runs deployment in Scenario 4?
+### Q-35 — Scenario 4 calibration-to-deployment direction — **APPROVED (Option 1)**
 
-**Issue:** Q-19 defines Node A (2 vCPU) and Node B (1 vCPU, throttled disk) but not the direction of transfer. The report says calibration happens on a constrained profile and deployment on a differently throttled profile.
-
-**Options:**
-
-1. Calibrate on Node B (constrained), deploy on Node A (standard).
-2. Calibrate on Node A, deploy on Node B.
-3. Run both directions.
-
-**Recommendation (for approval):** Option 1, matching the report's "constrained calibration → different target" framing. If time permits, add the reverse direction as a robustness check.
-
-**Blocking:** Sprint 7–8.
+**Node B → Node A**: calibrate on constrained Node B (1 vCPU, throttled disk) and deploy on standard Node A (2 vCPU).
 
 ---
 
-### Q-36 — The EWMA equation for `C_max,cpu` and `C_max,mem` is still missing
+### Q-36 — EWMA capacity update equation — **APPROVED (Option 1)**
 
-**Issue:** Q-04 supplies `γ = 0.1`, but the report only describes scaling capacities from observed per-pod utilization ratios. It does not give an equation, define the observed capacity, or state how observations aggregate across replicas.
-
-**Options:**
-
-1. `C_new = (1 − γ_cap) × C_old + γ_cap × C_obs`, with `C_obs` derived from observed per-pod usage divided by utilization.
-2. Scale multiplicatively: `C_new = C_old × (observed_usage / expected_usage)` smoothed by EWMA.
-3. Recompute capacity from the latest calibration and ignore live feedback.
-
-**Recommendation (for approval):** Option 1, with `C_obs` defined explicitly and per-pod observations averaged before the EWMA update.
-
-**Blocking:** Sprint 7.
+`C_new = (1 − γ_cap) × C_old + γ_cap × C_obs` (`γ_cap = 0.1`), where `C_obs` is averaged across active pods (`usage / utilization`), skipping near-idle windows (`utilization < 0.15`) and rejecting non-positive `C_obs`.
 
 ---
 
-### Q-37 — Convergence error and significance tests are still undefined
+### Q-37 — Convergence error, significance tests, and memory cost — **APPROVED (Option 1)**
 
-**Issue:** Q-15 fixes bootstrap CIs, paired seeds, and MAPE zero handling, but does not define:
-
-- the EWMA convergence-error formula,
-- a significance test for arm comparisons,
-- a multiple-comparison policy,
-- whether cost uses allocated or actual memory,
-- warmup/cooldown/reset rules for runs.
-
-**Recommendation (for approval):** Define convergence error as relative absolute error between adapted and observed capacity/boot latency, use paired bootstrap differences for arm comparisons, and apply Holm correction if multiple tests are reported.
-
-**Blocking:** Sprint 8 analysis; instrumentation earlier.
+- **Memory cost:** Allocated memory (`replica_seconds × requests.memory`) as primary billing cost, with actual `memory.current` efficiency reported as secondary.
+- **EWMA convergence:** Relative absolute error (`≤ 5%` convergence cycle).
+- **Significance & multiple comparisons:** Paired bootstrap 95% CIs + effect sizes (mean/median delta, `%` improvement) + Holm-Bonferroni adjusted p-values.
+- **Warmup/cooldown/reset:** Exclude `2τ = 10 s` warmup and zero-demand windows from MAPE; `60 s` scale-down cooldown; full state/pod reset per run.
 
 ---
 
-### Q-38 — Exact estimator for memory weights from integrated samples
+### Q-38 — Exact estimator for memory weights from integrated samples — **APPROVED (Option 1)**
 
-**Issue:** Q-02 approves `w_mem` in byte-seconds/request and says memory samples are integrated over arrival counts, but the estimator is not written down.
-
-**Proposed definition (for confirmation):**
-
-```text
-w_i,mem = ( ∫ ( M_i(t) − M_idle ) dt over the probe window )
-          / ( total requests to route i in that window )
-```
-
-This yields byte-seconds/request. The ridge regression then uses request **counts** (or rate × window length) consistently for memory, not raw rates.
-
-**Recommendation (for approval):** Confirm this estimator and use request counts for the memory fit while keeping rates for the CPU fit if that is how `X` is constructed. Document the choice in the calibration contract.
-
-**Blocking:** Sprint 5.
+Confirmed: `y_mem[t] = ∫ (M(t) − M_idle)+ dt` (byte-seconds) with request-count `X_mem`, yielding `w_i,mem` in byte-seconds/request.
 
 ---
 
@@ -267,4 +184,4 @@ When these decisions are applied to the architecture documents:
 - [x] Update the 4-route benchmark spec and flag the 20-route Sprint 1 gap.
 - [x] Resolve the Sprint 1 gap as a separate 20-route validation corpus (Q-30 approved).
 - [x] Update the product name to CloudForge.
-- [ ] Resolve Q-28 and Q-31 through Q-38 before their layers are implemented.
+- [x] Resolve Q-28 and Q-31 through Q-38 before their layers are implemented (completed in Revision 3, 2026-11-29).
