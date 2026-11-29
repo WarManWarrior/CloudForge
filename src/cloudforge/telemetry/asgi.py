@@ -10,6 +10,7 @@ from starlette.routing import Match
 from cloudforge.telemetry.collector import TelemetryCollector
 
 AdmissionChecker = Callable[[str], bool]
+AdmissionReleaser = Callable[[str], None]
 
 
 class CloudForgeASGIMiddleware:
@@ -21,11 +22,13 @@ class CloudForgeASGIMiddleware:
         *,
         collector: TelemetryCollector | None = None,
         admission_checker: AdmissionChecker | None = None,
+        admission_releaser: AdmissionReleaser | None = None,
         metrics_path: str = "/metrics",
     ) -> None:
         self.app = app
         self.collector = collector or TelemetryCollector()
         self.admission_checker = admission_checker
+        self.admission_releaser = admission_releaser
         self.metrics_path = metrics_path
 
     def _resolve_route_template(self, scope: dict[str, Any]) -> str:
@@ -85,4 +88,6 @@ class CloudForgeASGIMiddleware:
         try:
             await self.app(scope, receive, send)
         finally:
+            if self.admission_releaser is not None:
+                self.admission_releaser(route_id)
             self.collector.record("fastapi", method, template)

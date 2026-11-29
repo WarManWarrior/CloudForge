@@ -412,3 +412,38 @@ class ScalingDecision(BaseModel):
     desired_replicas: int = Field(ge=1)
     cooldown_active: bool
     action: Literal["scale_up", "scale_down", "hold", "warmup"]
+
+
+class PodObservation(BaseModel):
+    """Per-pod runtime cgroup/node telemetry for Online EWMA (Q-36)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pod_name: str
+    cpu_usage_cores: float = Field(ge=0.0)
+    cpu_utilization: float = Field(ge=0.0, le=1.0)
+    mem_working_set_bytes: int = Field(ge=0)
+    mem_utilization: float = Field(ge=0.0, le=1.0)
+
+
+class AdmissionStatus(BaseModel):
+    """Snapshot of boot-window concurrency admission control (Q-20, Q-33)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    active_in_flight: int = Field(ge=0)
+    concurrency_cap: int = Field(ge=1)
+    boot_window_active: bool
+    admitted_total: int = Field(ge=0)
+    shed_total: int = Field(ge=0)
+
+
+class NodeProfile(BaseModel):
+    """K3s worker node profile for Scenario 4 portability (Q-19, Q-35)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    vcpu_count: int = Field(ge=1)
+    memory_mb: int = Field(ge=256)
+    throttled_disk: bool = False

@@ -1,6 +1,7 @@
 """Pydantic v2 data contracts for CloudForge."""
 
 from cloudforge.contracts.models import (
+    AdmissionStatus,
     AstDiffResult,
     AutoscalerConfig,
     CalibrationBounds,
@@ -13,9 +14,11 @@ from cloudforge.contracts.models import (
     FrameworkMetricSummary,
     GateManifest,
     HelperSubtreeRecord,
+    NodeProfile,
     ObservationWindow,
     OrthogonalStep,
     Phase1Artifacts,
+    PodObservation,
     RawMeasurementRecord,
     RepositoryAnalysisResult,
     ResourceSpec,
@@ -29,6 +32,7 @@ from cloudforge.contracts.models import (
 )
 
 __all__ = [
+    "AdmissionStatus",
     "AstDiffResult",
     "AutoscalerConfig",
     "CalibrationBounds",
@@ -41,9 +45,11 @@ __all__ = [
     "FrameworkMetricSummary",
     "GateManifest",
     "HelperSubtreeRecord",
+    "NodeProfile",
     "ObservationWindow",
     "OrthogonalStep",
     "Phase1Artifacts",
+    "PodObservation",
     "RawMeasurementRecord",
     "RepositoryAnalysisResult",
     "ResourceSpec",
