@@ -349,3 +349,66 @@ class CalibrationResult(BaseModel):
     ridge_lambda_mem: float = Field(ge=0.0)
     cpu_r2_diag: float
     mem_r2_diag: float
+
+
+class AutoscalerConfig(BaseModel):
+    """Frozen Day-One autoscaler parameters (DECISIONS.md §2, Q-28 Option 1)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    alpha: float = Field(default=0.4, gt=0.0, lt=1.0)
+    beta: float = Field(default=0.2, gt=0.0, lt=1.0)
+    tau_seconds: float = Field(default=5.0, gt=0.0)
+    gamma_boot: float = Field(default=0.2, gt=0.0, le=1.0)
+    gamma_cap: float = Field(default=0.1, gt=0.0, le=1.0)
+    theta_safety: float = Field(default=0.75, gt=0.0, le=1.0)
+    n_min: int = Field(default=1, ge=1)
+    n_max: int = Field(default=20, ge=1)
+    scale_down_cooldown_seconds: float = Field(default=60.0, ge=0.0)
+    w_cpu_uniform: float = Field(default=0.001, gt=0.0)
+    w_mem_uniform: float = Field(default=1024.0, gt=0.0)
+
+
+class TelemetryWindow(BaseModel):
+    """Per-route arrival rate window over tau seconds."""
+
+    model_config = ConfigDict(frozen=True)
+
+    window_start_ts: float = Field(ge=0.0)
+    tau_seconds: float = Field(gt=0.0)
+    route_rates_rps: dict[str, float] = Field(default_factory=dict)
+    unknown_route_rps: float = Field(default=0.0, ge=0.0)
+
+
+class RuntimeAutoscalerState(BaseModel):
+    """Typed Holt & EWMA runtime state (updatable by Sprint 7 Online EWMA)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tick: int = Field(default=0, ge=0)
+    l_cpu: float = Field(default=0.0, ge=0.0)
+    b_cpu: float = 0.0
+    l_mem: float = Field(default=0.0, ge=0.0)
+    b_mem: float = 0.0
+    delta_t_boot_seconds: float = Field(ge=0.0)
+    c_max_cpu_cores: float = Field(gt=0.0)
+    c_max_mem_bytes: int = Field(gt=0)
+    current_replicas: int = Field(ge=1)
+    last_scale_timestamp: float = Field(default=0.0, ge=0.0)
+
+
+class ScalingDecision(BaseModel):
+    """Output of a single Holt + first-binding controller tick."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tick: int = Field(ge=1)
+    l_cpu: float = Field(ge=0.0)
+    l_mem: float = Field(ge=0.0)
+    l_hat_cpu: float = Field(ge=0.0)
+    l_hat_mem: float = Field(ge=0.0)
+    binding_resource: Literal["cpu", "mem"]
+    raw_desired_replicas: int = Field(ge=1)
+    desired_replicas: int = Field(ge=1)
+    cooldown_active: bool
+    action: Literal["scale_up", "scale_down", "hold", "warmup"]

@@ -21,7 +21,8 @@ autoscaling:
   theta_safety: 0.75
   n_min: 1
   n_max: 20
-  gamma_ewma: 0.1
+  gamma_boot: 0.2
+  gamma_cap: 0.1
   scale_down_cooldown_seconds: 60
   telemetry_retention_days: 7
 

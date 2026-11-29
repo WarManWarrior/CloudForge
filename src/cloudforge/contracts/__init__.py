@@ -2,6 +2,7 @@
 
 from cloudforge.contracts.models import (
     AstDiffResult,
+    AutoscalerConfig,
     CalibrationBounds,
     CalibrationResult,
     CapacityProbePoint,
@@ -20,12 +21,16 @@ from cloudforge.contracts.models import (
     ResourceSpec,
     RouteDiffEntry,
     RouteRecord,
+    RuntimeAutoscalerState,
     SandboxCalibrationDataset,
+    ScalingDecision,
     Sprint1GateResult,
+    TelemetryWindow,
 )
 
 __all__ = [
     "AstDiffResult",
+    "AutoscalerConfig",
     "CalibrationBounds",
     "CalibrationResult",
     "CapacityProbePoint",
@@ -44,6 +49,9 @@ __all__ = [
     "ResourceSpec",
     "RouteDiffEntry",
     "RouteRecord",
+    "RuntimeAutoscalerState",
     "SandboxCalibrationDataset",
+    "ScalingDecision",
     "Sprint1GateResult",
+    "TelemetryWindow",
 ]
