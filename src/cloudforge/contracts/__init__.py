@@ -2,8 +2,10 @@
 
 from cloudforge.contracts.models import (
     AdmissionStatus,
+    ArmComparisonSummary,
     AstDiffResult,
     AutoscalerConfig,
+    BenchmarkRunResult,
     CalibrationBounds,
     CalibrationResult,
     CapacityProbePoint,
@@ -33,8 +35,10 @@ from cloudforge.contracts.models import (
 
 __all__ = [
     "AdmissionStatus",
+    "ArmComparisonSummary",
     "AstDiffResult",
     "AutoscalerConfig",
+    "BenchmarkRunResult",
     "CalibrationBounds",
     "CalibrationResult",
     "CapacityProbePoint",
