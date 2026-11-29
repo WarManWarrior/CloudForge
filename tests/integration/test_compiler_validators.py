@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from cloudforge.compiler.compiler import compile_phase2
+from cloudforge.compiler.validators import validate_k8s_kubeconform
 from cloudforge.contracts.models import (
     CalibrationBounds,
     CompilerConfig,
@@ -12,6 +13,7 @@ from cloudforge.contracts.models import (
     RepositoryAnalysisResult,
     RouteRecord,
 )
+from cloudforge.sandbox.isolation import generate_sandbox_network_policy
 
 _MIB = 1024 * 1024
 
@@ -71,3 +73,9 @@ def test_real_hadolint_and_kubeconform_pass_all_frameworks(
     compiled = compile_phase2(analysis, bounds, cfg, validate=True)
     assert compiled.hadolint_passed is True
     assert compiled.kubeconform_passed is True
+
+
+def test_q12_network_policy_passes_kubeconform() -> None:
+    netpol = generate_sandbox_network_policy(namespace="cloudforge-sandbox")
+    ok, out = validate_k8s_kubeconform([netpol])
+    assert ok is True, out
