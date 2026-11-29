@@ -1,6 +1,6 @@
 # CloudForge — Open Questions, Contradictions, and Risks
 
-> **Status:** The original analysis is retained below. **Q-01 through Q-27 are approved** as of 2026-11-16 — see [`DECISIONS.md`](DECISIONS.md) for the binding resolutions. Follow-up **Q-30 is also approved** (separate 20-route Sprint 1 corpus); the remaining follow-ups are tracked in §9.
+> **Status:** The original analysis is retained below. **Q-01 through Q-28 and Q-30 through Q-38 are all approved** (`Q-29` retired) as of 2026-11-29 — see [`DECISIONS.md`](DECISIONS.md) Revision 3 for the binding resolutions. Zero open questions remain.
 > **Authoritative source:** [`docs/specifications/CloudForge_Project_Report.docx`](../specifications/CloudForge_Project_Report.docx).
 > **Purpose:** Preserve every ambiguity, contradiction, and technical risk found while deriving the architecture documents, instead of silently resolving them in code.
 
@@ -583,20 +583,20 @@ No open question blocks Sprint 1.
 
 ## 9. Post-decision follow-ups
 
-These were created by the approved decisions and require resolution before their layers are implemented. Full context and options are in [`DECISIONS.md`](DECISIONS.md) §3.
+All follow-ups have been resolved and approved across Sprints 1–8. Full binding resolutions are recorded in [`DECISIONS.md`](DECISIONS.md) §3.
 
-| ID | Follow-up | Blocks | Status |
+| ID | Follow-up | Target Layer | Status |
 |---|---|---|---|
-| Q-28 | Does `γ = 0.1` replace the report's `γ = 0.2` for `Δt_boot`? | Sprint 6–7 | Open |
+| Q-28 | Does `γ = 0.1` replace the report's `γ = 0.2` for `Δt_boot`? | Sprint 6–7 | **Approved** — Option 1 (`γ_boot = 0.2`, `γ_cap = 0.1`) |
 | Q-29 | How Arm B's six-point sweep fits the experiment matrix | Sprint 8 | **Retired** — 480-run matrix includes the sweep |
 | Q-30 | How to obtain 20 Sprint 1 routes from 4-route benchmark apps | Sprint 1 | **Approved** — separate validation corpus |
-| Q-31 | `/healthz` assumption for arbitrary repositories | Sprint 3 | Open |
-| Q-32 | Single `ε = 0.01` across CPU and memory units | Sprint 5 | Open |
-| Q-33 | Admission cap multiplies concurrency by CPU capacity | Sprint 7 | Open |
-| Q-34 | Sandbox runtime: Docker vs K3s/containerd | Sprint 4 | Open |
-| Q-35 | Which node calibrates and which receives deployment in S4 | Sprint 7–8 | Open |
-| Q-36 | EWMA capacity update equation still missing | Sprint 7 | Open |
-| Q-37 | Convergence-error and significance-test definitions | Sprint 8 analysis | Open |
-| Q-38 | Memory-weight estimator for integrated samples | Sprint 5 | Open |
+| Q-31 | `/healthz` assumption for arbitrary repositories | Sprint 3 | **Approved** — Option 1 (auto-detect + `/healthz` fallback) |
+| Q-32 | Single `ε = 0.01` across CPU and memory units | Sprint 5 | **Approved** — Option 1 (`ε_cpu = 1e-5`, `ε_mem = 64.0`) |
+| Q-33 | Admission cap multiplies concurrency by CPU capacity | Sprint 7 | **Approved** — Option 1 (rate-converted concurrency cap) |
+| Q-34 | Sandbox runtime: Docker vs K3s/containerd | Sprint 4 | **Approved** — Option 1 Hybrid (Docker + `NetworkPolicy`) |
+| Q-35 | Which node calibrates and which receives deployment in S4 | Sprint 7–8 | **Approved** — Option 1 (Node B → Node A) |
+| Q-36 | EWMA capacity update equation still missing | Sprint 7 | **Approved** — Option 1 (additive EWMA, idle filter) |
+| Q-37 | Convergence-error and significance-test definitions | Sprint 8 | **Approved** — Option 1 (allocated mem, bootstrap + Holm) |
+| Q-38 | Memory-weight estimator for integrated samples | Sprint 5 | **Approved** — Option 1 (integrated `y_mem`, count `X_mem`) |
 
-The project can begin Sprint 1. **Q-30 is approved** (separate 20-route validation corpus), so no follow-up blocks the first sprint. The remaining follow-ups block later sprints and do not prevent environment setup or the Sprint 1 harness.
+All follow-up questions are resolved; the full Layer 0–5 platform is implemented and verified.
