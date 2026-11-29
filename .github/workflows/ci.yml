@@ -65,7 +65,7 @@ jobs:
           kubeconform -v
 
       - name: Run non-Docker integration tests
-        run: python -m pytest tests/integration -k "not sandbox_runner_smoke and not stage1_to_phase2_chain" -q
+        run: python -m pytest tests/integration -k "not sandbox_runner_smoke and not stage1_to_phase2_chain and not k3d_integration" -q
 
   sandbox-smoke:
     if: github.event_name == 'workflow_dispatch'

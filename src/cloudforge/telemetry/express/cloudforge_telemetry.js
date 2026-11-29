@@ -28,9 +28,12 @@ function extractAppRoutes(app) {
   return compiled;
 }
 
+const EXEMPT_PATHS = new Set(["/metrics", "/health", "/healthz", "/readyz", "/ping"]);
+
 function createTelemetryMiddleware({
   app,
   admissionChecker = null,
+  admissionReleaser = null,
   metricsPath = "/metrics",
   windowSeconds = 5,
 } = {}) {
@@ -104,20 +107,33 @@ function createTelemetryMiddleware({
 
     const template = resolveTemplate(method, req.path);
     const routeId = `express:${method}:${template}`;
+    const isExempt = EXEMPT_PATHS.has(req.path) || EXEMPT_PATHS.has(template);
 
-    if (typeof admissionChecker === "function" && !admissionChecker(routeId)) {
+    if (!isExempt && typeof admissionChecker === "function" && !admissionChecker(routeId)) {
       res.setHeader("Retry-After", "5");
       res.status(429).json({ detail: "Too Many Requests" });
       return;
     }
 
+    let released = false;
+    const releaseOnce = () => {
+      if (!released) {
+        released = true;
+        if (!isExempt && typeof admissionReleaser === "function") {
+          admissionReleaser(routeId);
+        }
+      }
+    };
+
     res.on("finish", () => {
+      releaseOnce();
       const finalTemplate =
         req.route && req.route.path
           ? `${req.baseUrl || ""}${req.route.path}`
           : template;
       record(method, finalTemplate);
     });
+    res.on("close", releaseOnce);
     next();
   }
 
