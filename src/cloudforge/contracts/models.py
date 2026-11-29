@@ -447,3 +447,47 @@ class NodeProfile(BaseModel):
     vcpu_count: int = Field(ge=1)
     memory_mb: int = Field(ge=256)
     throttled_disk: bool = False
+
+
+class BenchmarkRunResult(BaseModel):
+    """Single run record in the 480-run 7-arm evaluation matrix (Q-14, Q-37)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    execution_mode: Literal["calibrated_simulation", "live_k3d"]
+    arm: str
+    config_label: str
+    app_name: Literal["fastapi", "express"]
+    scenario: Literal["S1", "S2", "S3", "S4"]
+    seed: int
+    p95_latency_ms: float = Field(ge=0.0)
+    p99_latency_ms: float = Field(ge=0.0)
+    sla_violation_rate: float = Field(ge=0.0, le=1.0)
+    shed_429_rate: float = Field(ge=0.0, le=1.0)
+    error_5xx_rate: float = Field(ge=0.0, le=1.0)
+    allocated_mem_byte_seconds: float = Field(ge=0.0)
+    actual_mem_byte_seconds: float = Field(ge=0.0)
+    mem_utilization_efficiency: float = Field(ge=0.0)
+    replica_seconds: float = Field(gt=0.0)
+    mape: float = Field(ge=0.0)
+    ewma_convergence_error: float = Field(ge=0.0)
+    ewma_convergence_cycle: int | None = None
+    reprofiled_routes_count: int | None = None
+
+
+class ArmComparisonSummary(BaseModel):
+    """Paired bootstrap + Holm-Bonferroni comparison summary (Q-15, Q-37)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    baseline_arm: str
+    metric: str
+    mean_delta: float
+    median_delta: float
+    pct_improvement: float
+    ci_95_low: float
+    ci_95_high: float
+    raw_p_value: float = Field(ge=0.0, le=1.0)
+    holm_adjusted_p_value: float = Field(ge=0.0, le=1.0)
+    n_paired_cells: int = Field(ge=1)
