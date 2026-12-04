@@ -1,0 +1,60 @@
+{
+  "app_name": "express",
+  "framework": "express",
+  "kind": "s3",
+  "calibration": {
+    "producer": "ml-calibration",
+    "app_name": "express",
+    "framework": "express",
+    "delta_t_boot_seconds": 1.406614814999557,
+    "route_ids": [
+      "express:GET:/health",
+      "express:GET:/pbkdf2",
+      "express:GET:/matrix",
+      "express:GET:/buffer"
+    ],
+    "w_cpu_cal": {
+      "express:GET:/health": 0.00021444073213884585,
+      "express:GET:/pbkdf2": 0.0023157448832135576,
+      "express:GET:/matrix": 0.004572679312382052,
+      "express:GET:/buffer": 0.0017944557158057909
+    },
+    "w_mem_cal": {
+      "express:GET:/health": 3064.615235276311,
+      "express:GET:/pbkdf2": 29430.051842628356,
+      "express:GET:/matrix": 66476.3517974091,
+      "express:GET:/buffer": 64201.49574125463
+    },
+    "c_max_cpu_cores": 0.9014492784436523,
+    "c_max_mem_bytes": 64822956,
+    "m_idle_bytes": 21411157,
+    "m_peak_bytes": 77778944,
+    "bounds": {
+      "c_max_cpu_cores": 0.9014492784436523,
+      "m_idle_bytes": 21411157,
+      "m_peak_bytes": 77778944,
+      "c_max_mem_bytes": 64822956,
+      "theta_safety": 0.75
+    },
+    "used_fallback_priors": true,
+    "used_fallback_cpu": true,
+    "used_fallback_mem": true,
+    "ridge_lambda_cpu": 1.0,
+    "ridge_lambda_mem": 1.0,
+    "cpu_r2_diag": 0.9922138393804283,
+    "mem_r2_diag": 0.9853050106799134
+  },
+  "fallback": {
+    "cpu": true,
+    "memory": true,
+    "cpu_reason": "pooled rho=0.7834, p(threshold)=0.079892, per-framework=[0.7632, 0.8924]",
+    "memory_reason": "memory rho=0.4912, p(threshold)=0.682332"
+  },
+  "gate_a_attempt_id": "20261204T072257Z-cycle1-7cf2d8c",
+  "source_commit": "fad3526e0aa20bb4d194450cd1ff0e253d1d69fa",
+  "generated_at": "2026-12-04T10:13:30.116252Z",
+  "image_digest": "sha256:33fbc763b4ecfe6dadf47e4724f6438090edce76f446baeb9b9771b46a9c2e89",
+  "route_weights_source": "stage3b_residual_ridge",
+  "http_errors": 0,
+  "max_throttle_ratio": 0.0
+}

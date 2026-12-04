@@ -1,0 +1,33 @@
+{
+  "pilot": {
+    "arms": [
+      "Arm-A-hpa-default",
+      "Arm-G-cloudforge-full"
+    ],
+    "apps": [
+      "fastapi",
+      "express"
+    ],
+    "scenarios": [
+      "S2",
+      "S3"
+    ],
+    "seeds": [
+      101,
+      202,
+      303,
+      404,
+      505
+    ],
+    "runs": 40
+  },
+  "execution_mode": "calibrated_simulation",
+  "metric_source": "simulated_samples",
+  "arm_a_resources": {
+    "requests_cpu_cores": 0.25,
+    "limits_cpu_cores": 1.0,
+    "requests_memory_bytes": 134217728,
+    "limits_memory_bytes": 268435456
+  },
+  "note": "Pilot only. The 480-run matrix is not authorized until Lead Engineer review."
+}

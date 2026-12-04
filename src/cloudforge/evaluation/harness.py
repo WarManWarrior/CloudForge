@@ -1,14 +1,15 @@
-"""480-run 7-arm experimental harness grounded in Stage 1/3/4 (research-validation)."""
+"""Gate C calibrated-simulation harness with explicit arm and metric semantics."""
 
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import mean
 from typing import Literal
 
-from cloudforge.ast_intel.scorer import analyze_repository_full
-from cloudforge.autoscaler.admission import ConcurrencyAdmissionController
+from cloudforge.autoscaler.admission import compute_concurrency_cap
 from cloudforge.autoscaler.ewma import update_boot_latency_ewma, update_capacity_ewma
 from cloudforge.autoscaler.holt import step_holt_controller
 from cloudforge.contracts.models import (
@@ -16,71 +17,134 @@ from cloudforge.contracts.models import (
     BenchmarkRunResult,
     PodObservation,
     RuntimeAutoscalerState,
+    TelemetryWindow,
 )
-from cloudforge.evaluation.scenarios import (
-    generate_scenario_windows,
-    verify_s3_selective_reprofiling,
+from cloudforge.evaluation.arms import (
+    ARM_A_RESOURCES,
+    EXPERIMENT_CONFIGS,
+    PILOT_APPS,
+    PILOT_SCENARIOS,
+    PILOT_SEEDS,
+    ArmConfig,
+    pilot_configs,
 )
+from cloudforge.evaluation.calibration import (
+    artifact_sha256,
+    load_calibrations,
+)
+from cloudforge.evaluation.scenarios import generate_scenario_windows
+
+SLA_MS = 50.0
+TAU_SECONDS = 5.0
+MAX_REPLICAS = 20
+SERVICE_TIME_SECONDS = 0.04
+CPU_SECONDS_PER_REQUEST = 0.004
 
 
 @dataclass(frozen=True)
-class ArmConfig:
-    arm: str
-    config_label: str
-    hpa_threshold: float = 0.70
-    min_replicas: int = 1
+class ResourceProfile:
+    c_max_cpu_cores: float
+    c_max_mem_bytes: int
+    memory_request_bytes: int
+    memory_limit_bytes: int
+    m_idle_bytes: int
+    delta_t_boot_seconds: float
 
 
-# 12 configurations (7 arms, with Arm B's 6 sweep points per Q-14 Revision 2)
-EXPERIMENT_CONFIGS: tuple[ArmConfig, ...] = (
-    ArmConfig("Arm-A", "Arm-A-static-1", min_replicas=1),
-    ArmConfig("Arm-B", "Arm-B-hpa-cpu50-min1", hpa_threshold=0.50, min_replicas=1),
-    ArmConfig("Arm-B", "Arm-B-hpa-cpu50-min2", hpa_threshold=0.50, min_replicas=2),
-    ArmConfig("Arm-B", "Arm-B-hpa-cpu70-min1", hpa_threshold=0.70, min_replicas=1),
-    ArmConfig("Arm-B", "Arm-B-hpa-cpu70-min2", hpa_threshold=0.70, min_replicas=2),
-    ArmConfig("Arm-B", "Arm-B-hpa-cpu85-min1", hpa_threshold=0.85, min_replicas=1),
-    ArmConfig("Arm-B", "Arm-B-hpa-cpu85-min2", hpa_threshold=0.85, min_replicas=2),
-    ArmConfig("Arm-C", "Arm-C-keda-rate"),
-    ArmConfig("Arm-D", "Arm-D-cloudforge-uncalibrated"),
-    ArmConfig("Arm-E", "Arm-E-calibrated-hpa", hpa_threshold=0.70, min_replicas=1),
-    ArmConfig("Arm-F", "Arm-F-cloudforge-no-ewma"),
-    ArmConfig("Arm-G", "Arm-G-cloudforge-full"),
-)
-
-_PAIRED_SEEDS = (101, 202, 303, 404, 505)
+def _percentile(values: list[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * fraction
+    lower = int(math.floor(position))
+    upper = int(math.ceil(position))
+    if lower == upper:
+        return ordered[lower]
+    weight = position - lower
+    return ordered[lower] * (1.0 - weight) + ordered[upper] * weight
 
 
-def _true_route_weights(
-    app_name: Literal["fastapi", "express"],
-    scenario: Literal["S1", "S2", "S3", "S4"],
+def _resource_profile(cfg: ArmConfig, calibration) -> ResourceProfile:
+    if cfg.calibrated_resources:
+        result = calibration.calibration
+        m_idle = result.m_idle_bytes
+        m_peak = result.m_peak_bytes
+        return ResourceProfile(
+            c_max_cpu_cores=result.c_max_cpu_cores,
+            c_max_mem_bytes=result.c_max_mem_bytes,
+            memory_request_bytes=math.ceil(m_idle + 1.15 * (m_peak - m_idle)),
+            memory_limit_bytes=math.ceil(1.30 * m_peak),
+            m_idle_bytes=m_idle,
+            delta_t_boot_seconds=result.delta_t_boot_seconds,
+        )
+    return ResourceProfile(
+        c_max_cpu_cores=ARM_A_RESOURCES["limits_cpu_cores"],
+        c_max_mem_bytes=ARM_A_RESOURCES["limits_memory_bytes"],
+        memory_request_bytes=ARM_A_RESOURCES["requests_memory_bytes"],
+        memory_limit_bytes=ARM_A_RESOURCES["limits_memory_bytes"],
+        m_idle_bytes=35 * 1024 * 1024,
+        delta_t_boot_seconds=15.0,
+    )
+
+
+def _weights(
+    cfg: ArmConfig,
+    calibration,
+    *,
+    route_ids: list[str],
 ) -> tuple[dict[str, float], dict[str, float]]:
-    if app_name == "fastapi":
-        w_cpu = {
-            "fastapi:GET:/health": 0.0007,
-            "fastapi:GET:/pbkdf2": 0.0110,
-            "fastapi:GET:/matrix": 0.0120 if scenario == "S3" else 0.0025,
-            "fastapi:GET:/buffer": 0.0030,
-        }
-        w_mem = {
-            "fastapi:GET:/health": 400.0,
-            "fastapi:GET:/pbkdf2": 1800.0,
-            "fastapi:GET:/matrix": 1200.0,
-            "fastapi:GET:/buffer": 45000.0,
-        }
-    else:
-        w_cpu = {
-            "express:GET:/health": 0.0004,
-            "express:GET:/pbkdf2": 0.0095,
-            "express:GET:/matrix": 0.0105 if scenario == "S3" else 0.0018,
-            "express:GET:/buffer": 0.0038,
-        }
-        w_mem = {
-            "express:GET:/health": 2000.0,
-            "express:GET:/pbkdf2": 18000.0,
-            "express:GET:/matrix": 5000.0,
-            "express:GET:/buffer": 70000.0,
-        }
-    return w_cpu, w_mem
+    cpu = dict(calibration.calibration.w_cpu_cal)
+    mem = dict(calibration.calibration.w_mem_cal)
+    if cfg.uniform_weights and cpu and mem:
+        uniform_cpu = mean(cpu.values())
+        uniform_mem = mean(mem.values())
+        cpu = {route_id: uniform_cpu for route_id in route_ids}
+        mem = {route_id: uniform_mem for route_id in route_ids}
+    return cpu, mem
+
+
+def _weights_at(
+    cfg: ArmConfig,
+    calibration,
+    s3_calibration,
+    scenario: str,
+    tick: int,
+    *,
+    route_ids: list[str],
+) -> tuple[dict[str, float], dict[str, float], int | None]:
+    cpu, mem = _weights(cfg, calibration, route_ids=route_ids)
+    if scenario != "S3" or tick < 5 or s3_calibration is None:
+        return cpu, mem, None
+    s3 = s3_calibration.calibration
+    changed = 0
+    for route_id in route_ids:
+        if route_id in s3.w_cpu_cal:
+            if s3.w_cpu_cal[route_id] != cpu.get(route_id):
+                changed += 1
+            cpu[route_id] = s3.w_cpu_cal[route_id]
+        if route_id in s3.w_mem_cal:
+            mem[route_id] = s3.w_mem_cal[route_id]
+    return cpu, mem, changed
+
+
+def _latency_mean(overload: float) -> float:
+    if overload <= 0.85:
+        return 8.0 + 18.0 * overload
+    return 20.0 + 90.0 * ((overload - 0.85) ** 1.4)
+
+
+def _sample_latencies(
+    rng: random.Random,
+    *,
+    count: int,
+    overload: float,
+) -> list[float]:
+    mean_latency = _latency_mean(overload)
+    sigma = 0.28
+    mu = math.log(max(mean_latency, 0.5)) - 0.5 * sigma * sigma
+    return [max(0.3, rng.lognormvariate(mu, sigma)) for _ in range(count)]
 
 
 def simulate_single_run(
@@ -88,179 +152,220 @@ def simulate_single_run(
     app_name: Literal["fastapi", "express"],
     scenario: Literal["S1", "S2", "S3", "S4"],
     seed: int,
-    static_w_cpu: dict[str, float],
-    static_w_mem: dict[str, float],
-    s3_reprofile_count: int | None = None,
+    calibration,
+    s3_calibration=None,
+    *,
+    calibration_sha256: str | None = None,
 ) -> BenchmarkRunResult:
-    """Execute one deterministic calibrated-simulation run for (cfg, app, scenario, seed)."""
-    tau = 5.0
-    sla_ms = 50.0
-    true_w_cpu, true_w_mem = _true_route_weights(app_name, scenario)
-
-    # Node B -> Node A transfer in S4 (Q-35 Option 1)
-    init_boot = 25.0 if scenario == "S4" else 15.0
-    target_boot = 12.0 if scenario == "S4" else 15.0
-    init_c_cpu = 0.65 if scenario == "S4" else 1.20
-    target_c_cpu = 1.35 if scenario == "S4" else 1.20
-    init_c_mem = 90_000_000 if scenario == "S4" else 140_000_000
-    target_c_mem = 150_000_000 if scenario == "S4" else 140_000_000
-
-    mem_request_bytes = 180 * 1024 * 1024
-    m_idle_bytes = 35 * 1024 * 1024
-
-    use_cloudforge = cfg.arm in {"Arm-D", "Arm-F", "Arm-G"}
-    use_ewma = cfg.arm == "Arm-G"
-    use_admission = cfg.arm == "Arm-G"
-    use_static_only = cfg.arm == "Arm-D"
-
-    model_w_cpu = static_w_cpu if use_static_only else true_w_cpu
-    model_w_mem = static_w_mem if use_static_only else true_w_mem
-    if scenario == "S3" and cfg.arm == "Arm-D":
-        # Uncalibrated arm lacks post-commit S3 calibration
-        model_w_cpu = static_w_cpu
-
+    """Execute one calibrated-simulation run with measured calibration inputs."""
+    route_ids = list(calibration.calibration.route_ids)
+    resources = _resource_profile(cfg, calibration)
+    rng = random.Random(seed)
+    windows = generate_scenario_windows(app_name, scenario, seed, tau_seconds=TAU_SECONDS)
     auto_cfg = AutoscalerConfig(
-        tau_seconds=tau,
+        tau_seconds=TAU_SECONDS,
         n_min=cfg.min_replicas,
-        n_max=20,
+        n_max=MAX_REPLICAS,
         gamma_boot=0.2,
         gamma_cap=0.1,
     )
     state = RuntimeAutoscalerState(
-        delta_t_boot_seconds=init_boot,
-        c_max_cpu_cores=init_c_cpu,
-        c_max_mem_bytes=init_c_mem,
+        delta_t_boot_seconds=resources.delta_t_boot_seconds,
+        c_max_cpu_cores=resources.c_max_cpu_cores,
+        c_max_mem_bytes=resources.c_max_mem_bytes,
         current_replicas=cfg.min_replicas,
         last_scale_timestamp=0.0,
     )
-    admission = ConcurrencyAdmissionController(
-        active_replicas=cfg.min_replicas,
-        c_max_cpu_cores=init_c_cpu,
-        cpu_seconds_per_request=0.004,
-        service_time_seconds=0.04,
-    )
-
-    windows = generate_scenario_windows(app_name, scenario, seed, tau_seconds=tau)
     active_replicas = cfg.min_replicas
-    pending_ready: list[tuple[float, int]] = []  # (ready_time, target_replicas)
+    pending_ready: list[tuple[float, int]] = []
 
-    p95_samples: list[float] = []
-    sla_violations = 0
-    total_shed = 0.0
-    total_5xx = 0.0
-    total_reqs = 0.0
-    replica_secs = 0.0
+    latency_samples: list[float] = []
+    sla_count = 0
+    total_requests = 0.0
+    shed_requests = 0.0
+    fivexx_requests = 0.0
+    replica_seconds = 0.0
     actual_mem_bs = 0.0
+    memory_peak = 0
+    throttle_max = 0.0
+    oom_kills = 0
     mape_errors: list[float] = []
     conv_errors: list[float] = []
     conv_cycle: int | None = None
-    scale_events = 0
+    previous_forecast: float | None = None
+    reprofiled_count: int | None = None
 
-    for idx, win in enumerate(windows):
-        now_ts = (idx + 1) * tau
-
-        # Apply any pods that finished booting
+    for idx, window in enumerate(windows):
+        now_ts = (idx + 1) * TAU_SECONDS
+        boot_active = False
         still_booting: list[tuple[float, int]] = []
-        for r_ts, target_rep in pending_ready:
-            if now_ts >= r_ts:
-                if target_rep > active_replicas:
-                    active_replicas = target_rep
-                    if use_ewma:
-                        state = update_boot_latency_ewma(state, target_boot, gamma_boot=0.2)
-                        scale_events += 1
+        for ready_at, target in pending_ready:
+            if now_ts >= ready_at:
+                if target > active_replicas:
+                    active_replicas = target
+                    if cfg.use_ewma:
+                        state = update_boot_latency_ewma(
+                            state, resources.delta_t_boot_seconds, gamma_boot=0.2
+                        )
             else:
-                still_booting.append((r_ts, target_rep))
+                still_booting.append((ready_at, target))
         pending_ready = still_booting
-        boot_active = len(pending_ready) > 0
+        boot_active = bool(pending_ready)
 
-        true_cpu_demand = sum(
-            true_w_cpu.get(rid, 0.001) * rps for rid, rps in win.route_rates_rps.items()
+        cpu_weights, mem_weights, changed = _weights_at(
+            cfg,
+            calibration,
+            s3_calibration,
+            scenario,
+            idx,
+            route_ids=route_ids,
         )
-        true_mem_demand = sum(
-            true_w_mem.get(rid, 1024.0) * rps for rid, rps in win.route_rates_rps.items()
-        )
-        win_rps = sum(win.route_rates_rps.values())
-        win_reqs = win_rps * tau
-        total_reqs += win_reqs
+        if changed is not None:
+            reprofiled_count = changed
 
-        # Compute controller decision
+        demand_cpu = sum(
+            cpu_weights.get(route_id, 0.001) * rps
+            for route_id, rps in window.route_rates_rps.items()
+        )
+        demand_mem = sum(
+            mem_weights.get(route_id, 1024.0) * rps
+            for route_id, rps in window.route_rates_rps.items()
+        )
+        win_rps = sum(window.route_rates_rps.values())
+        win_requests = win_rps * TAU_SECONDS
+        total_requests += win_requests
+
         desired = active_replicas
-        if use_cloudforge:
-            state, dec = step_holt_controller(
-                state, win, model_w_cpu, model_w_mem, auto_cfg, now_ts=now_ts
-            )
-            desired = dec.desired_replicas
-            # Exclude 2*tau=10s warmup (idx < 2) and zero-demand from MAPE (Q-15, Q-37)
-            if idx >= 2 and true_cpu_demand > 0.0:
-                mape_errors.append(abs(dec.l_hat_cpu - true_cpu_demand) / true_cpu_demand)
-        elif cfg.arm in {"Arm-B", "Arm-E"}:
-            # Reactive HPA based on current CPU utilization
-            util = true_cpu_demand / max(0.1, active_replicas * target_c_cpu)
-            if util > cfg.hpa_threshold:
-                scaled = math.ceil(active_replicas * util / cfg.hpa_threshold)
-                desired = min(20, max(active_replicas + 1, scaled))
-            elif util < cfg.hpa_threshold * 0.6 and active_replicas > cfg.min_replicas:
+        decision_forecast: float | None = None
+        if cfg.kind == "hpa" or cfg.kind == "calibrated_hpa":
+            utilization = demand_cpu / max(0.05, active_replicas * resources.c_max_cpu_cores)
+            if utilization > cfg.hpa_threshold:
+                desired = min(
+                    MAX_REPLICAS,
+                    max(
+                        active_replicas + 1,
+                        math.ceil(
+                            active_replicas * utilization / cfg.hpa_threshold
+                        ),
+                    ),
+                )
+            elif (
+                utilization < cfg.hpa_threshold * 0.6
+                and active_replicas > cfg.min_replicas
+            ):
                 desired = max(cfg.min_replicas, active_replicas - 1)
-        elif cfg.arm == "Arm-C":
-            # Reactive rate-threshold KEDA baseline (scales at 100 RPS/pod)
-            desired = min(20, max(1, math.ceil(win_rps / 100.0)))
+        elif cfg.kind == "keda_rate":
+            desired = min(MAX_REPLICAS, max(1, math.ceil(win_rps / 100.0)))
+        else:
+            state, decision = step_holt_controller(
+                state,
+                TelemetryWindow(
+                    window_start_ts=window.window_start_ts,
+                    tau_seconds=window.tau_seconds,
+                    route_rates_rps=window.route_rates_rps,
+                ),
+                cpu_weights,
+                mem_weights,
+                auto_cfg,
+                now_ts=now_ts,
+            )
+            desired = decision.desired_replicas
+            decision_forecast = decision.l_hat_cpu
+            if (
+                previous_forecast is not None
+                and idx >= 2
+                and demand_cpu > 0.0
+            ):
+                mape_errors.append(
+                    abs(previous_forecast - demand_cpu) / demand_cpu
+                )
+            previous_forecast = decision_forecast
 
-        if desired > active_replicas and not any(t >= desired for _, t in pending_ready):
-            pending_ready.append((now_ts + target_boot, desired))
+        if desired > active_replicas and not any(
+            target >= desired for _, target in pending_ready
+        ):
+            pending_ready.append(
+                (now_ts + resources.delta_t_boot_seconds, desired)
+            )
         elif desired < active_replicas:
             active_replicas = desired
 
-        # Admission shedding & overload latency
-        cap_cpu = active_replicas * target_c_cpu
-        overload = true_cpu_demand / max(0.05, cap_cpu)
-        if use_admission and boot_active and overload > 1.05:
-            shed_frac = min(0.35, (overload - 1.0) * 0.45)
-            shed_reqs = win_reqs * shed_frac
-            total_shed += shed_reqs
-            effective_overload = overload * (1.0 - shed_frac)
-        else:
-            effective_overload = overload
+        overload = demand_cpu / max(
+            0.05, active_replicas * resources.c_max_cpu_cores
+        )
+        shed_fraction = 0.0
+        if cfg.use_admission and boot_active and overload > 1.05:
+            cap = compute_concurrency_cap(
+                active_replicas,
+                resources.c_max_cpu_cores,
+                CPU_SECONDS_PER_REQUEST,
+                SERVICE_TIME_SECONDS,
+            )
+            offered = win_rps * SERVICE_TIME_SECONDS
+            shed_fraction = max(0.0, min(0.35, 1.0 - cap / max(1.0, offered)))
+        shed_here = win_requests * shed_fraction
+        shed_requests += shed_here
+        admitted_here = win_requests - shed_here
+        effective_overload = overload * (1.0 - shed_fraction)
 
-        # Latency model
-        if effective_overload <= 0.85:
-            p95 = 12.0 + 18.0 * effective_overload
-        else:
-            p95 = 28.0 + 95.0 * ((effective_overload - 0.85) ** 1.4)
-        p95_samples.append(p95)
-        if p95 > sla_ms:
-            sla_violations += 1
+        sample_count = min(500, max(50, int(admitted_here)))
+        samples = _sample_latencies(
+            rng, count=sample_count, overload=effective_overload
+        )
+        latency_samples.extend(samples)
+        sla_count += sum(1 for sample in samples if sample > SLA_MS)
         if effective_overload > 1.35:
-            total_5xx += win_reqs * min(0.15, (effective_overload - 1.35) * 0.2)
+            fivexx_requests += admitted_here * min(
+                0.15, (effective_overload - 1.35) * 0.2
+            )
 
-        replica_secs += active_replicas * tau
-        actual_mem_bs += (active_replicas * m_idle_bytes + true_mem_demand) * tau
+        pod_memory = resources.m_idle_bytes + demand_mem / max(1, active_replicas)
+        memory_peak = max(memory_peak, int(pod_memory))
+        if pod_memory > resources.memory_limit_bytes:
+            oom_kills += 1
+        capacity_cpu = active_replicas * resources.c_max_cpu_cores
+        if demand_cpu > capacity_cpu:
+            throttle_max = max(
+                throttle_max, min(1.0, 1.0 - capacity_cpu / demand_cpu)
+            )
 
-        if use_ewma:
-            raw_util = true_cpu_demand / max(0.1, active_replicas * target_c_cpu)
-            obs_util = min(0.90, max(0.20, raw_util))
+        replica_seconds += active_replicas * TAU_SECONDS
+        actual_mem_bs += (
+            active_replicas * resources.m_idle_bytes + demand_mem
+        ) * TAU_SECONDS
+
+        if cfg.use_ewma:
+            utilization = min(
+                0.94, max(0.0, demand_cpu / max(0.05, capacity_cpu))
+            )
             pod_obs = [
                 PodObservation(
-                    pod_name=f"pod-{p}",
-                    cpu_usage_cores=obs_util * target_c_cpu,
-                    cpu_utilization=obs_util,
-                    mem_working_set_bytes=int(0.5 * target_c_mem),
-                    mem_utilization=0.5,
+                    pod_name=f"pod-{index}",
+                    cpu_usage_cores=demand_cpu / max(1, active_replicas),
+                    cpu_utilization=utilization,
+                    mem_working_set_bytes=int(pod_memory),
+                    mem_utilization=min(
+                        0.94,
+                        max(
+                            0.0,
+                            pod_memory / max(1, resources.memory_limit_bytes),
+                        ),
+                    ),
                 )
-                for p in range(active_replicas)
+                for index in range(active_replicas)
             ]
             state = update_capacity_ewma(state, pod_obs, gamma_cap=0.1)
-            rel_err = abs(state.c_max_cpu_cores - target_c_cpu) / target_c_cpu
-            conv_errors.append(rel_err)
-            if conv_cycle is None and rel_err <= 0.05:
+            relative_error = abs(
+                state.c_max_cpu_cores - resources.c_max_cpu_cores
+            ) / resources.c_max_cpu_cores
+            conv_errors.append(relative_error)
+            if conv_cycle is None and relative_error <= 0.05:
                 conv_cycle = idx + 1
 
-        _ = admission.status()
-
-    p95_mean = sum(p95_samples) / len(p95_samples)
-    p99_est = p95_mean * 1.35
-    alloc_mem_bs = replica_secs * mem_request_bytes
-    mem_eff = actual_mem_bs / alloc_mem_bs if alloc_mem_bs > 0 else 0.0
-
+    allocated_mem_bs = replica_seconds * resources.memory_request_bytes
+    p95 = _percentile(latency_samples, 0.95)
+    p99 = _percentile(latency_samples, 0.99)
+    p50 = _percentile(latency_samples, 0.50)
     return BenchmarkRunResult(
         run_id=f"{cfg.config_label}:{app_name}:{scenario}:seed{seed}",
         execution_mode="calibrated_simulation",
@@ -269,53 +374,86 @@ def simulate_single_run(
         app_name=app_name,
         scenario=scenario,
         seed=seed,
-        p95_latency_ms=round(p95_mean, 3),
-        p99_latency_ms=round(p99_est, 3),
-        sla_violation_rate=round(sla_violations / len(windows), 4),
-        shed_429_rate=round(total_shed / max(1.0, total_reqs), 4),
-        error_5xx_rate=round(total_5xx / max(1.0, total_reqs), 4),
-        allocated_mem_byte_seconds=round(alloc_mem_bs, 1),
+        p50_latency_ms=round(p50, 4),
+        p95_latency_ms=round(p95, 4),
+        p99_latency_ms=round(p99, 4),
+        latency_sample_count=len(latency_samples),
+        request_count=int(total_requests),
+        sla_violation_rate=round(sla_count / max(1, len(latency_samples)), 6),
+        shed_429_rate=round(shed_requests / max(1.0, total_requests), 6),
+        error_5xx_rate=round(fivexx_requests / max(1.0, total_requests), 6),
+        oom_kills=oom_kills,
+        memory_peak_bytes=memory_peak,
+        cpu_throttle_ratio=round(throttle_max, 6),
+        allocated_mem_byte_seconds=round(allocated_mem_bs, 1),
         actual_mem_byte_seconds=round(actual_mem_bs, 1),
-        mem_utilization_efficiency=round(mem_eff, 4),
-        replica_seconds=round(replica_secs, 2),
-        mape=round(sum(mape_errors) / len(mape_errors), 4) if mape_errors else 0.0,
-        ewma_convergence_error=round(conv_errors[-1], 4) if conv_errors else 0.0,
+        mem_utilization_efficiency=round(
+            actual_mem_bs / allocated_mem_bs if allocated_mem_bs > 0 else 0.0, 6
+        ),
+        replica_seconds=round(replica_seconds, 2),
+        mape=round(mean(mape_errors), 6) if mape_errors else 0.0,
+        ewma_convergence_error=round(conv_errors[-1], 6) if conv_errors else 0.0,
         ewma_convergence_cycle=conv_cycle,
-        reprofiled_routes_count=s3_reprofile_count,
+        reprofiled_routes_count=reprofiled_count,
+        metric_source="simulated_samples",
+        calibration_artifact_sha256=calibration_sha256,
+        s3_regression_tick=5 if scenario == "S3" else None,
     )
 
 
-def run_480_campaign(benchmark_root: Path) -> list[BenchmarkRunResult]:
-    """Execute the full 12 x 2 x 4 x 5 = 480-run evaluation matrix (Q-14 Rev 2)."""
-    static_priors: dict[str, tuple[dict[str, float], dict[str, float]]] = {}
-    s3_counts: dict[str, int] = {}
-
-    for app_name in ("fastapi", "express"):
-        analysis = analyze_repository_full(
-            benchmark_root / f"{app_name}_app", framework_hint=app_name
-        )
-        static_priors[app_name] = (
-            {r.route_id: r.w_cpu_static for r in analysis.routes},
-            {r.route_id: r.w_mem_static for r in analysis.routes},
-        )
-        s3_counts[app_name] = verify_s3_selective_reprofiling(benchmark_root, app_name)
-
+def run_campaign(
+    calibration_dir: Path,
+    configs: tuple[ArmConfig, ...],
+    *,
+    apps: tuple[str, ...] = ("fastapi", "express"),
+    scenarios: tuple[str, ...] = ("S1", "S2", "S3", "S4"),
+    seeds: tuple[int, ...] = (101, 202, 303, 404, 505),
+) -> list[BenchmarkRunResult]:
+    calibrations = load_calibrations(calibration_dir)
+    hashes = {
+        app: artifact_sha256(calibration_dir / f"{app}.json") for app in apps
+    }
     results: list[BenchmarkRunResult] = []
-    for cfg in EXPERIMENT_CONFIGS:
-        for app_name in ("fastapi", "express"):
-            w_cpu_s, w_mem_s = static_priors[app_name]
-            for scenario in ("S1", "S2", "S3", "S4"):
-                reprof = s3_counts[app_name] if scenario == "S3" else None
-                for seed in _PAIRED_SEEDS:
+    for cfg in configs:
+        for app_name in apps:
+            for scenario in scenarios:
+                for seed in seeds:
                     results.append(
                         simulate_single_run(
-                            cfg=cfg,
-                            app_name=app_name,
-                            scenario=scenario,
-                            seed=seed,
-                            static_w_cpu=w_cpu_s,
-                            static_w_mem=w_mem_s,
-                            s3_reprofile_count=reprof,
+                            cfg,
+                            app_name,
+                            scenario,
+                            seed,
+                            calibrations[app_name],
+                            calibrations[f"{app_name}_s3"],
+                            calibration_sha256=hashes[app_name],
                         )
                     )
+    return results
+
+
+def run_pilot_campaign(calibration_dir: Path) -> list[BenchmarkRunResult]:
+    """Execute the approved 2 arms x 2 apps x 2 scenarios x 5 seeds = 40 runs."""
+    results = run_campaign(
+        calibration_dir,
+        pilot_configs(),
+        apps=PILOT_APPS,
+        scenarios=PILOT_SCENARIOS,
+        seeds=PILOT_SEEDS,
+    )
+    if len(results) != 40:
+        raise AssertionError(f"pilot must contain 40 runs, got {len(results)}")
+    return results
+
+
+def run_480_campaign(
+    benchmark_root: Path,
+    calibration_dir: Path | None = None,
+) -> list[BenchmarkRunResult]:
+    """Enumerate the full 12 x 2 x 4 x 5 matrix; not run until pilot approval."""
+
+    directory = calibration_dir or (benchmark_root.parent / "artifacts" / "gate_c" / "calibration")
+    results = run_campaign(directory, EXPERIMENT_CONFIGS)
+    if len(results) != 480:
+        raise AssertionError(f"full matrix must contain 480 runs, got {len(results)}")
     return results

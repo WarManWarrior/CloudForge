@@ -1,4 +1,4 @@
-"""Targeted live k3d benchmark CLI for on-demand arm/scenario evaluation."""
+"""Targeted calibrated-simulation runner (no live relabeling)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,12 @@ import argparse
 from pathlib import Path
 from typing import Literal
 
-from cloudforge.ast_intel.scorer import analyze_repository_full
-from cloudforge.evaluation.harness import EXPERIMENT_CONFIGS, simulate_single_run
+from cloudforge.evaluation.arms import get_config
+from cloudforge.evaluation.calibration import (
+    artifact_sha256,
+    load_calibrations,
+)
+from cloudforge.evaluation.harness import simulate_single_run
 
 
 def run_targeted_benchmark(
@@ -16,48 +20,44 @@ def run_targeted_benchmark(
     scenario: Literal["S1", "S2", "S3", "S4"],
     app_name: Literal["fastapi", "express"],
     seed: int = 101,
-    live_k3d: bool = False,
+    *,
+    calibration_dir: Path | None = None,
 ) -> None:
-    """Run a single targeted arm/scenario/app pair (simulation or live k3d)."""
-    cfg = next((c for c in EXPERIMENT_CONFIGS if c.config_label == arm_label), None)
-    if cfg is None:
-        available = [c.config_label for c in EXPERIMENT_CONFIGS]
-        raise ValueError(f"Unknown config_label {arm_label!r}; choose from {available}")
-
-    benchmark_root = repo_root / "benchmarks"
-    analysis = analyze_repository_full(benchmark_root / f"{app_name}_app", framework_hint=app_name)
-    w_cpu_s = {r.route_id: r.w_cpu_static for r in analysis.routes}
-    w_mem_s = {r.route_id: r.w_mem_static for r in analysis.routes}
-
-    res = simulate_single_run(
-        cfg=cfg,
-        app_name=app_name,
-        scenario=scenario,
-        seed=seed,
-        static_w_cpu=w_cpu_s,
-        static_w_mem=w_mem_s,
+    """Run one calibrated-simulation cell; never relabels simulation as live."""
+    cfg = get_config(arm_label)
+    directory = calibration_dir or (
+        repo_root / "artifacts" / "gate_c" / "calibration"
     )
-    if live_k3d:
-        res = res.model_copy(update={"execution_mode": "live_k3d"})
-    print(res.model_dump_json(indent=2))
+    calibrations = load_calibrations(directory)
+    result = simulate_single_run(
+        cfg,
+        app_name,
+        scenario,
+        seed,
+        calibrations[app_name],
+        calibrations[f"{app_name}_s3"],
+        calibration_sha256=artifact_sha256(directory / f"{app_name}.json"),
+    )
+    print(result.model_dump_json(indent=2))
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CloudForge targeted benchmark runner")
+    parser = argparse.ArgumentParser(description="Targeted calibrated-simulation runner")
     parser.add_argument("--arm", default="Arm-G-cloudforge-full")
     parser.add_argument("--scenario", choices=["S1", "S2", "S3", "S4"], default="S2")
     parser.add_argument("--app", choices=["fastapi", "express"], default="fastapi")
     parser.add_argument("--seed", type=int, default=101)
-    parser.add_argument("--live-k3d", action="store_true")
+    parser.add_argument(
+        "--calibration-dir", default="artifacts/gate_c/calibration"
+    )
     args = parser.parse_args()
-
     run_targeted_benchmark(
-        repo_root=Path(__file__).resolve().parents[3],
-        arm_label=args.arm,
-        scenario=args.scenario,
-        app_name=args.app,
-        seed=args.seed,
-        live_k3d=args.live_k3d,
+        Path(__file__).resolve().parents[3],
+        args.arm,
+        args.scenario,
+        args.app,
+        args.seed,
+        calibration_dir=Path(args.calibration_dir),
     )
     return 0
 

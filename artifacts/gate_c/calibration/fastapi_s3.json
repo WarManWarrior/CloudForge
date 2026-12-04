@@ -1,0 +1,60 @@
+{
+  "app_name": "fastapi",
+  "framework": "fastapi",
+  "kind": "s3",
+  "calibration": {
+    "producer": "ml-calibration",
+    "app_name": "fastapi",
+    "framework": "fastapi",
+    "delta_t_boot_seconds": 1.492692365000039,
+    "route_ids": [
+      "fastapi:GET:/health",
+      "fastapi:GET:/pbkdf2",
+      "fastapi:GET:/matrix",
+      "fastapi:GET:/buffer"
+    ],
+    "w_cpu_cal": {
+      "fastapi:GET:/health": 0.000574526373994184,
+      "fastapi:GET:/pbkdf2": 0.002667756221840527,
+      "fastapi:GET:/matrix": 0.031006133333981493,
+      "fastapi:GET:/buffer": 0.0008176853300737257
+    },
+    "w_mem_cal": {
+      "fastapi:GET:/health": 322.5943546462116,
+      "fastapi:GET:/pbkdf2": 1458.0191939650626,
+      "fastapi:GET:/matrix": 13770.69813692614,
+      "fastapi:GET:/buffer": 4710.052033065288
+    },
+    "c_max_cpu_cores": 0.9011600074097551,
+    "c_max_mem_bytes": 7075021,
+    "m_idle_bytes": 36843520,
+    "m_peak_bytes": 42995712,
+    "bounds": {
+      "c_max_cpu_cores": 0.9011600074097551,
+      "m_idle_bytes": 36843520,
+      "m_peak_bytes": 42995712,
+      "c_max_mem_bytes": 7075021,
+      "theta_safety": 0.75
+    },
+    "used_fallback_priors": true,
+    "used_fallback_cpu": true,
+    "used_fallback_mem": true,
+    "ridge_lambda_cpu": 1.0,
+    "ridge_lambda_mem": 1.0,
+    "cpu_r2_diag": 0.8101265825589541,
+    "mem_r2_diag": 0.9765917536192895
+  },
+  "fallback": {
+    "cpu": true,
+    "memory": true,
+    "cpu_reason": "pooled rho=0.7834, p(threshold)=0.079892, per-framework=[0.7632, 0.8924]",
+    "memory_reason": "memory rho=0.4912, p(threshold)=0.682332"
+  },
+  "gate_a_attempt_id": "20261204T072257Z-cycle1-7cf2d8c",
+  "source_commit": "fad3526e0aa20bb4d194450cd1ff0e253d1d69fa",
+  "generated_at": "2026-12-04T10:10:43.106731Z",
+  "image_digest": "sha256:89c7de239558b852902c1e8c998f1822c26bbe2cec8de8737863ef4daf047d6f",
+  "route_weights_source": "stage3b_residual_ridge",
+  "http_errors": 0,
+  "max_throttle_ratio": 0.0
+}
