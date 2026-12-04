@@ -31,8 +31,8 @@ _PROBE_PRIORITY = ("/healthz", "/health", "/readyz", "/ping")
 _STARTUP_PROBE_PERIOD_SECONDS = 5
 
 
-def _jinja_env() -> Environment:
-    return Environment(
+def _jinja_env() -> Environment:  # non-HTML YAML/Dockerfile/CI; scalars use tojson
+    return Environment(  # nosec B701
         loader=FileSystemLoader(str(_TEMPLATES_DIR)),
         undefined=StrictUndefined,
         trim_blocks=True,

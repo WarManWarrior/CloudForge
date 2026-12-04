@@ -6,6 +6,9 @@
 .envrc
 .venv
 venv
+build
+dist
+.coverage
 __pycache__
 *.py[cod]
 .pytest_cache
@@ -18,4 +21,6 @@ docs
 tests
 node_modules
 *.log
+*.db
+*.sqlite3
 .DS_Store

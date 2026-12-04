@@ -1,0 +1,197 @@
+"""Strict control-plane settings loaded from the environment."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+
+_WEAK_SECRETS = {
+    "secret",
+    "changeme",
+    "change-me",
+    "password",
+    "test",
+    "test-secret",
+    "development",
+    "production",
+}
+_WEAK_PREFIXES = ("replace", "change", "example", "placeholder", "your-")
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    return int(raw) if raw not in (None, "") else default
+
+
+def _env_secret(name: str) -> SecretStr | None:
+    raw = os.getenv(name)
+    return SecretStr(raw) if raw else None
+
+
+class Settings(BaseModel):
+    """Runtime configuration for the API and runner services."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    env: Literal["development", "test", "production"] = "development"
+    debug: bool = False
+    jwt_secret: SecretStr | None = None
+    jwt_issuer: str = "cloudforge"
+    jwt_audience: str = "cloudforge-api"
+    access_token_minutes: int = Field(default=15, ge=1, le=60)
+    refresh_token_days: int = Field(default=7, ge=1, le=30)
+    cookie_secure: bool = False
+    cors_origins: list[str] = Field(default_factory=list)
+    db_path: Path = Path("var/cloudforge.db")
+    artifact_root: Path = Path("var/artifacts")
+    workspace_root: Path = Path("var/workspace")
+    evidence_root: Path = Path("artifacts")
+    runner_url: str = "http://runner:8001"
+    runner_token: SecretStr | None = None
+    runner_mode: Literal["simulation", "real"] = "simulation"
+    chat_provider: Literal["fallback", "gemini", "bedrock"] = "fallback"
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-2.0-flash"
+    bedrock_region: str | None = None
+    bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20240620-v1:0"
+    admission_token: SecretStr | None = None
+    auth_rate_limit: int = Field(default=20, ge=1)
+    chat_rate_limit: int = Field(default=30, ge=1)
+    project_rate_limit: int = Field(default=10, ge=1)
+    rate_window_seconds: int = Field(default=60, ge=1)
+    max_message_length: int = Field(default=4000, ge=1, le=20000)
+    max_request_bytes: int = Field(default=2_000_000, ge=1024)
+    access_token_cookie: str = "cf_access"
+    refresh_token_cookie: str = "cf_refresh"
+    csrf_cookie: str = "cf_csrf"
+    csrf_header: str = "X-CSRF-Token"
+    runner_token_header: str = "X-CloudForge-Runner-Token"
+
+    @field_validator("runner_url")
+    @classmethod
+    def _validate_runner_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("runner_url must be an http(s) URL")
+        return value.rstrip("/")
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _validate_origins(cls, value: list[str]) -> list[str]:
+        cleaned = [origin.strip().rstrip("/") for origin in value if origin.strip()]
+        if "*" in cleaned:
+            raise ValueError("wildcard CORS origins are not allowed with credentials")
+        return cleaned
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        env = os.getenv("CLOUDFORGE_ENV", "development").strip().lower()
+        if env not in {"development", "test", "production"}:
+            env = "development"
+        origins = [
+            item.strip()
+            for item in os.getenv("CLOUDFORGE_CORS_ORIGINS", "").split(",")
+            if item.strip()
+        ]
+        provider = os.getenv("CLOUDFORGE_CHAT_PROVIDER", "fallback").strip().lower()
+        if provider not in {"fallback", "gemini", "bedrock"}:
+            provider = "fallback"
+        settings = cls(
+            env=env,
+            debug=_env_bool("CLOUDFORGE_DEBUG", False),
+            jwt_secret=_env_secret("CLOUDFORGE_JWT_SECRET"),
+            jwt_issuer=os.getenv("CLOUDFORGE_JWT_ISSUER", "cloudforge"),
+            jwt_audience=os.getenv("CLOUDFORGE_JWT_AUDIENCE", "cloudforge-api"),
+            access_token_minutes=_env_int("CLOUDFORGE_ACCESS_TOKEN_MINUTES", 15),
+            refresh_token_days=_env_int("CLOUDFORGE_REFRESH_TOKEN_DAYS", 7),
+            cookie_secure=_env_bool("CLOUDFORGE_COOKIE_SECURE", env == "production"),
+            cors_origins=origins,
+            db_path=Path(os.getenv("CLOUDFORGE_DB_PATH", "var/cloudforge.db")),
+            artifact_root=Path(os.getenv("CLOUDFORGE_ARTIFACT_ROOT", "var/artifacts")),
+            workspace_root=Path(os.getenv("CLOUDFORGE_WORKSPACE_ROOT", "var/workspace")),
+            evidence_root=Path(os.getenv("CLOUDFORGE_EVIDENCE_ROOT", "artifacts")),
+            runner_url=os.getenv("CLOUDFORGE_RUNNER_URL", "http://runner:8001"),
+            runner_token=_env_secret("CLOUDFORGE_RUNNER_TOKEN"),
+            runner_mode=os.getenv("CLOUDFORGE_RUNNER_MODE", "simulation").strip().lower(),
+            chat_provider=provider,
+            gemini_api_key=_env_secret("GEMINI_API_KEY"),
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.0-flash"),
+            bedrock_region=os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION"),
+            bedrock_model_id=os.getenv(
+                "BEDROCK_MODEL_ID", "anthropic.claude-3-5-sonnet-20240620-v1:0"
+            ),
+            admission_token=_env_secret("CF_ADMISSION_TOKEN"),
+            auth_rate_limit=_env_int("CLOUDFORGE_AUTH_RATE_LIMIT", 20),
+            chat_rate_limit=_env_int("CLOUDFORGE_CHAT_RATE_LIMIT", 30),
+            project_rate_limit=_env_int("CLOUDFORGE_PROJECT_RATE_LIMIT", 10),
+            rate_window_seconds=_env_int("CLOUDFORGE_RATE_WINDOW_SECONDS", 60),
+            max_message_length=_env_int("CLOUDFORGE_MAX_MESSAGE_LENGTH", 4000),
+            max_request_bytes=_env_int("CLOUDFORGE_MAX_REQUEST_BYTES", 2_000_000),
+        )
+        settings.validate()
+        return settings
+
+    def validate(self) -> None:
+        if self.env == "production":
+            if self.jwt_secret is None:
+                raise ValueError("CLOUDFORGE_JWT_SECRET is required in production")
+            secret = self.jwt_secret.get_secret_value()
+            if len(secret) < 32 or secret.lower() in _WEAK_SECRETS or secret.lower().startswith(
+                _WEAK_PREFIXES
+            ):
+                raise ValueError("CLOUDFORGE_JWT_SECRET must be a strong 32+ byte secret")
+            if not self.cookie_secure:
+                raise ValueError("CLOUDFORGE_COOKIE_SECURE must be true in production")
+            if self.debug:
+                raise ValueError("CLOUDFORGE_DEBUG must be false in production")
+            if not self.cors_origins:
+                raise ValueError("CLOUDFORGE_CORS_ORIGINS must be configured in production")
+            if self.runner_token is None:
+                raise ValueError("CLOUDFORGE_RUNNER_TOKEN is required in production")
+            runner_token = self.runner_token.get_secret_value()
+            if (
+                len(runner_token) < 32
+                or runner_token.lower() in _WEAK_SECRETS
+                or runner_token.lower().startswith(_WEAK_PREFIXES)
+            ):
+                raise ValueError("CLOUDFORGE_RUNNER_TOKEN must be a strong 32+ byte secret")
+            if not self.db_path.is_absolute():
+                raise ValueError("CLOUDFORGE_DB_PATH must be absolute in production")
+            if self.chat_provider == "gemini":
+                if self.gemini_api_key is None:
+                    raise ValueError(
+                        "GEMINI_API_KEY is required when CLOUDFORGE_CHAT_PROVIDER=gemini"
+                    )
+                if self.gemini_api_key.get_secret_value().lower().startswith(
+                    _WEAK_PREFIXES
+                ):
+                    raise ValueError("GEMINI_API_KEY must not be a placeholder")
+            if self.chat_provider == "bedrock" and not self.bedrock_region:
+                raise ValueError("AWS_REGION is required when CLOUDFORGE_CHAT_PROVIDER=bedrock")
+        else:
+            if self.jwt_secret is None:
+                self.jwt_secret = SecretStr(secrets.token_urlsafe(48))
+            if self.runner_token is None:
+                self.runner_token = SecretStr(secrets.token_urlsafe(32))
+
+    def jwt_secret_value(self) -> str:
+        assert self.jwt_secret is not None
+        return self.jwt_secret.get_secret_value()
+
+    def runner_token_value(self) -> str:
+        assert self.runner_token is not None
+        return self.runner_token.get_secret_value()
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]

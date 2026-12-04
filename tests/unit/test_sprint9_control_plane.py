@@ -1,0 +1,629 @@
+"""Sprint 9 control-plane security and contract tests (binary-free)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from cloudforge.control_plane.app import create_app
+from cloudforge.control_plane.chat import FallbackProvider, build_provider
+from cloudforge.control_plane.db import Database
+from cloudforge.control_plane.models import SimulationRequest
+from cloudforge.control_plane.runner import (
+    HttpRunnerClient,
+    RunnerArtifact,
+    RunnerGateEvidence,
+    RunnerRequest,
+    RunnerResult,
+    create_runner_app,
+)
+from cloudforge.control_plane.security import (
+    hash_password,
+    validate_github_url,
+    validate_password,
+    validate_username,
+    verify_password,
+)
+from cloudforge.control_plane.services import detect_repository
+from cloudforge.control_plane.settings import Settings
+from cloudforge.control_plane.simulations import simulate_holt_series
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PASSWORD = "correct horse battery"
+
+
+def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "env": "test",
+        "debug": False,
+        "jwt_secret": SecretStr("j" * 64),
+        "runner_token": SecretStr("r" * 64),
+        "cookie_secure": False,
+        "cors_origins": ["https://app.example"],
+        "db_path": tmp_path / "cloudforge.db",
+        "artifact_root": tmp_path / "artifacts",
+        "workspace_root": tmp_path / "workspace",
+        "evidence_root": REPO_ROOT / "artifacts",
+        "runner_url": "http://runner:8001",
+        "runner_mode": "simulation",
+        "chat_provider": "fallback",
+        "auth_rate_limit": 100,
+        "chat_rate_limit": 100,
+        "project_rate_limit": 100,
+        "rate_window_seconds": 60,
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+class FakeRunnerClient:
+    def start_run(self, request: RunnerRequest) -> RunnerResult:
+        content = "FROM scratch\n"
+        evidence = json.dumps(
+            {
+                "execution_mode": "calibrated_simulation",
+                "metric_source": "simulated_samples",
+                "run_id": request.run_id,
+            }
+        )
+        return RunnerResult(
+            artifacts=[
+                RunnerArtifact(name="Dockerfile", content=content, media_type="text/plain")
+            ],
+            gate_evidence=[
+                RunnerGateEvidence(
+                    gate="C",
+                    content=evidence,
+                    execution_mode="calibrated_simulation",
+                    metric_source="simulated_samples",
+                )
+            ],
+        )
+
+
+class FakePRService:
+    def __init__(self) -> None:
+        self.last_pat: str | None = None
+
+    def create_pull_request(self, repo_url: str, pat: str, **kwargs: Any) -> str:
+        self.last_pat = pat
+        return "https://github.com/owner/repo/pull/1"
+
+
+def fake_clone(repo_url: str, destination: Path, *, pat: str | None = None) -> str:
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / "app.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8"
+    )
+    (destination / "requirements.txt").write_text("fastapi==0.165.1\n", encoding="utf-8")
+    return repo_url
+
+
+def build_client(tmp_path: Path, **overrides: Any):
+    settings = make_settings(tmp_path, **overrides)
+    db = Database(settings.db_path)
+    app = create_app(
+        settings,
+        db=db,
+        runner_client=FakeRunnerClient(),
+        chat_provider=FallbackProvider(),
+    )
+    app.state.clone_repository = fake_clone
+    app.state.pr_service = FakePRService()
+    return TestClient(app), app, db, settings
+
+
+def login(client: TestClient, username: str, password: str = PASSWORD) -> dict[str, str]:
+    response = client.post(
+        "/api/auth/register", json={"username": username, "password": password}
+    )
+    assert response.status_code == 201, response.text
+    response = client.post(
+        "/api/auth/login", json={"username": username, "password": password}
+    )
+    assert response.status_code == 200, response.text
+    csrf = client.cookies.get("cf_csrf")
+    assert csrf
+    return {"X-CSRF-Token": csrf}
+
+
+def make_project(client: TestClient, headers: dict[str, str], name: str = "demo") -> dict:
+    response = client.post(
+        "/api/projects",
+        json={"repo_url": "https://github.com/owner/repo", "name": name},
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_argon2id_password_storage_and_login_cookies(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    user = db.get_user_by_username("alice")
+    assert user is not None
+    assert user["password_hash"].startswith("$argon2id$")
+    assert user["password_hash"] != PASSWORD
+    assert verify_password(user["password_hash"], PASSWORD)
+    response = client.get("/api/auth/me")
+    assert response.status_code == 200
+    set_cookie = response.request.headers.get("cookie", "")
+    assert "cf_access" in set_cookie
+    login_response = client.post(
+        "/api/auth/login", json={"username": "alice", "password": PASSWORD}
+    )
+    cookies = login_response.headers.get_list("set-cookie")
+    assert any(
+        "cf_access" in cookie and "httponly" in cookie.lower() for cookie in cookies
+    )
+    assert any("samesite=lax" in cookie.lower() for cookie in cookies)
+    assert headers
+
+
+def test_jwt_tamper_and_refresh_rotation(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    login(client, "alice")
+    original_access = client.cookies.get("cf_access")
+    client.cookies.set("cf_access", original_access + "tampered")
+    assert client.get("/api/auth/me").status_code == 401
+    client.cookies.set("cf_access", original_access)
+    old_refresh = client.cookies.get("cf_refresh")
+    response = client.post("/api/auth/refresh")
+    assert response.status_code == 200, response.text
+    new_refresh = client.cookies.get("cf_refresh")
+    assert new_refresh and new_refresh != old_refresh
+    client.cookies.set("cf_refresh", old_refresh)
+    assert client.post("/api/auth/refresh").status_code == 401
+
+
+def test_production_secret_fail_closed() -> None:
+    with pytest.raises(ValueError):
+        Settings(
+            env="production",
+            db_path=Path("/var/lib/cloudforge/cloudforge.db"),
+            cookie_secure=True,
+            cors_origins=["https://app.example"],
+            runner_token=SecretStr("r" * 64),
+        ).validate()
+    with pytest.raises(ValueError):
+        Settings(
+            env="production",
+            db_path=Path("/var/lib/cloudforge/cloudforge.db"),
+            jwt_secret=SecretStr("short"),
+            cookie_secure=True,
+            cors_origins=["https://app.example"],
+            runner_token=SecretStr("r" * 64),
+        ).validate()
+    with pytest.raises(ValueError):
+        Settings(
+            env="production",
+            db_path=Path("/var/lib/cloudforge/cloudforge.db"),
+            jwt_secret=SecretStr("j" * 64),
+            cookie_secure=True,
+            cors_origins=["https://app.example"],
+            runner_token=SecretStr("short"),
+        ).validate()
+    with pytest.raises(ValueError):
+        Settings(
+            env="production",
+            db_path=Path("/var/lib/cloudforge/cloudforge.db"),
+            jwt_secret=SecretStr("j" * 64),
+            cookie_secure=True,
+            cors_origins=["https://app.example"],
+            runner_token=SecretStr("replace-with-a-random-runner-token-placeholder"),
+            chat_provider="gemini",
+            gemini_api_key=SecretStr("replace-with-key"),
+        ).validate()
+
+
+def test_csrf_required_for_mutations(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    response = client.post(
+        "/api/projects",
+        json={"repo_url": "https://github.com/owner/repo"},
+    )
+    assert response.status_code == 403
+    response = client.post(
+        "/api/projects",
+        json={"repo_url": "https://github.com/owner/repo"},
+        headers=headers,
+    )
+    assert response.status_code == 201
+
+
+def test_admin_rbac_and_last_admin_protection(tmp_path: Path) -> None:
+    client, app, db, _settings = build_client(tmp_path)
+    user_headers = login(client, "alice")
+    admin = db.create_user("admin", hash_password(PASSWORD), "admin")
+    client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
+    assert client.get("/api/admin/users").status_code == 200
+    assert client.get("/api/admin/runs").status_code == 200
+    client.post("/api/auth/login", json={"username": "alice", "password": PASSWORD})
+    assert client.get("/api/admin/users").status_code == 403
+    client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
+    response = client.patch(
+        f"/api/admin/users/{admin['id']}",
+        json={"role": "user"},
+        headers={"X-CSRF-Token": client.cookies.get("cf_csrf")},
+    )
+    assert response.status_code == 409
+    assert user_headers
+    assert app
+
+
+def test_idor_cross_user_isolation(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    alice = login(client, "alice")
+    project = make_project(client, alice)
+    run_response = client.post(
+        f"/api/projects/{project['id']}/runs", headers=alice
+    )
+    assert run_response.status_code == 202, run_response.text
+    run = run_response.json()
+    session_response = client.post(
+        "/api/chat/sessions", json={"project_id": project["id"]}, headers=alice
+    )
+    assert session_response.status_code == 201
+    session = session_response.json()
+    db.create_user("admin", hash_password(PASSWORD), "admin")
+    client.post("/api/auth/login", json={"username": "alice", "password": PASSWORD})
+    alice = {"X-CSRF-Token": client.cookies.get("cf_csrf")}
+    client.cookies.clear()
+    bob = login(client, "bob")
+    assert client.get(f"/api/projects/{project['id']}").status_code == 404
+    assert client.get(f"/api/runs/{run['id']}").status_code == 404
+    assert client.get(f"/api/chat/sessions/{session['id']}").status_code == 404
+    assert (
+        client.post(
+            f"/api/chat/sessions/{session['id']}/messages",
+            json={"message": "hello"},
+            headers=bob,
+        ).status_code
+        == 404
+    )
+    client.cookies.clear()
+    client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
+    assert client.get(f"/api/projects/{project['id']}").status_code == 200
+    assert client.get(f"/api/runs/{run['id']}").status_code == 200
+    assert client.get(f"/api/chat/sessions/{session['id']}").status_code == 200
+    assert alice
+
+
+def test_github_url_and_input_validation() -> None:
+    assert validate_github_url("https://github.com/Owner/Repo.git") == (
+        "Owner",
+        "Repo",
+        "https://github.com/Owner/Repo",
+    )
+    invalid = [
+        "http://github.com/owner/repo",
+        "file:///etc/passwd",
+        "ssh://github.com/owner/repo",
+        "https://user:pass@github.com/owner/repo",
+        "https://github.com:443/owner/repo",
+        "https://github.com/owner/repo?x=1",
+        "https://github.com/owner/repo/extra",
+        "https://github.com.evil/owner/repo",
+        "https://169.254.169.254/owner/repo",
+        "https://github.com/owner/repo;rm -rf /",
+        "https://github.com/owner/..",
+        "https://github.com/../repo",
+    ]
+    for url in invalid:
+        with pytest.raises(ValueError):
+            validate_github_url(url)
+    assert validate_username("Alice") == "alice"
+    with pytest.raises(ValueError):
+        validate_username("a b")
+    with pytest.raises(ValueError):
+        validate_password("short")
+    with pytest.raises(ValueError):
+        validate_password("password123")
+
+
+def test_validation_errors_do_not_echo_secret_inputs(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    secret = "x" * 129
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": secret},
+    )
+    assert response.status_code == 422
+    assert secret not in response.text
+
+
+def test_xss_payload_is_json_and_csp_protected(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    session = client.post(
+        "/api/chat/sessions", json={"project_id": project["id"]}, headers=headers
+    ).json()
+    response = client.post(
+        f"/api/chat/sessions/{session['id']}/messages",
+        json={"message": "<script>alert('xss')</script>"},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/json")
+    assert "default-src 'self'" in response.headers["content-security-policy"]
+    payload = response.json()
+    assert set(payload) == {"reply", "suggested_prompts", "deep_links", "provider"}
+    assert payload["provider"] == "fallback"
+
+
+def test_sql_injection_is_parameterized_and_project_name_is_data(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    assert db.get_user_by_username("' OR 1=1 --") is None
+    headers = login(client, "alice")
+    project = make_project(client, headers, name="x' OR 1=1 --")
+    assert project["name"] == "x' OR 1=1 --"
+    assert len(client.get("/api/projects").json()) == 1
+
+
+def test_rate_limit_returns_429(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path, auth_rate_limit=2)
+    payload = {"username": "alice", "password": PASSWORD}
+    assert client.post("/api/auth/login", json=payload).status_code == 401
+    assert client.post("/api/auth/login", json=payload).status_code == 401
+    response = client.post("/api/auth/login", json=payload)
+    assert response.status_code == 429
+    assert response.headers["Retry-After"]
+
+
+def test_cors_and_security_headers(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    allowed = client.get("/healthz", headers={"Origin": "https://app.example"})
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == "https://app.example"
+    assert allowed.headers["x-content-type-options"] == "nosniff"
+    assert allowed.headers["x-frame-options"] == "DENY"
+    assert allowed.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert "permissions-policy" in allowed.headers
+    denied = client.get("/healthz", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in denied.headers
+
+
+def test_debug_off_and_unhandled_error_masking(tmp_path: Path) -> None:
+    client, app, _db, _settings = build_client(tmp_path)
+    assert client.get("/docs").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+    client.close()
+    client = TestClient(app, raise_server_exceptions=False)
+
+    @app.get("/api/_test/boom")
+    def boom() -> None:
+        raise RuntimeError("SELECT * FROM secrets")
+
+    response = client.get("/api/_test/boom")
+    assert response.status_code == 500
+    payload = response.json()
+    assert "error_id" in payload
+    assert payload["message"] == "Internal server error"
+    assert "SELECT" not in response.text
+
+
+def test_chat_contract_and_no_secret_leakage(tmp_path: Path) -> None:
+    client, _app, _db, settings = build_client(
+        tmp_path, chat_provider="fallback"
+    )
+    assert build_provider(settings).name == "fallback"
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    session = client.post(
+        "/api/chat/sessions", json={"project_id": project["id"]}, headers=headers
+    )
+    assert session.status_code == 201
+    session_id = session.json()["id"]
+    response = client.post(
+        f"/api/chat/sessions/{session_id}/messages",
+        json={"message": "What should I do next?"},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert set(payload) == {"reply", "suggested_prompts", "deep_links", "provider"}
+    assert payload["provider"] == "fallback"
+    assert any("/api/projects/" in link for link in payload["deep_links"])
+    assert "GEMINI_API_KEY" not in response.text
+    assert "github_pat" not in response.text
+
+
+def test_pipeline_artifacts_and_gate_evidence(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    response = client.post(f"/api/projects/{project['id']}/runs", headers=headers)
+    assert response.status_code == 202, response.text
+    run = response.json()
+    status = client.get(f"/api/runs/{run['id']}")
+    assert status.status_code == 200
+    run_row = status.json()
+    assert run_row["status"] == "completed"
+    assert run_row["execution_mode"] == "calibrated_simulation"
+    assert run_row["metric_source"] == "simulated_samples"
+    artifacts = client.get(f"/api/runs/{run['id']}/artifacts")
+    assert artifacts.status_code == 200
+    assert artifacts.json()
+    events = client.get(f"/api/runs/{run['id']}/events")
+    assert events.status_code == 200
+    assert "text/event-stream" in events.headers["content-type"]
+    gate = client.get(f"/api/projects/{project['id']}/gates/C")
+    assert gate.status_code == 200
+    evidence = gate.json()
+    assert evidence["execution_mode"] == "calibrated_simulation"
+    assert evidence["metric_source"] == "simulated_samples"
+
+
+def test_simulation_series_contract(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    response = client.post(
+        "/api/simulations/holt",
+        json={
+            "scenario": "S3",
+            "app": "fastapi",
+            "arm": "Arm-G-cloudforge-full",
+            "seed": 101,
+            "ticks": 8,
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["execution_mode"] == "calibrated_simulation"
+    assert payload["metric_source"] == "simulated_samples"
+    assert len(payload["series"]) == 8
+    first = payload["series"][0]
+    assert {
+        "tick",
+        "rps",
+        "l_cpu",
+        "l_hat_cpu",
+        "desired_replicas",
+        "active_replicas",
+        "boot_window_active",
+        "shed_429",
+        "ewma_cpu",
+        "throttle_ratio",
+    } <= set(first)
+
+
+def test_runner_token_and_shared_token_auth(tmp_path: Path, monkeypatch) -> None:
+    settings = make_settings(tmp_path)
+    monkeypatch.setattr(
+        "cloudforge.control_plane.runner.execute_pipeline",
+        lambda settings, request: RunnerResult(),
+    )
+    runner = create_runner_app(settings)
+    client = TestClient(runner)
+    payload = {
+        "run_id": "run-1",
+        "project_id": "project-1",
+        "owner_id": "owner-1",
+        "repo_path": str(tmp_path),
+        "repo_url": "https://github.com/owner/repo",
+        "framework": "fastapi",
+        "mode": "simulation",
+    }
+    assert client.post("/internal/runs", json=payload).status_code == 401
+    assert (
+        client.post(
+            "/internal/runs",
+            json=payload,
+            headers={"X-CloudForge-Runner-Token": "wrong"},
+        ).status_code
+        == 401
+    )
+    response = client.post(
+        "/internal/runs",
+        json=payload,
+        headers={"X-CloudForge-Runner-Token": settings.runner_token_value()},
+    )
+    assert response.status_code == 200
+
+
+def test_http_runner_client_sends_token(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(request.headers)
+        return httpx.Response(
+            200,
+            json=RunnerResult().model_dump(),
+        )
+
+    client = HttpRunnerClient(
+        settings, client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    result = client.start_run(
+        RunnerRequest(
+            run_id="run-1",
+            project_id="project-1",
+            owner_id="owner-1",
+            repo_path=str(tmp_path),
+            repo_url="https://github.com/owner/repo",
+            framework="fastapi",
+            mode="simulation",
+        )
+    )
+    assert result.status == "completed"
+    assert captured["x-cloudforge-runner-token"] == settings.runner_token_value()
+
+
+def test_detector_reports_unsupported_react(tmp_path: Path) -> None:
+    (tmp_path / "package.json").write_text(
+        json.dumps({"dependencies": {"react": "^19.0.0"}}), encoding="utf-8"
+    )
+    report = detect_repository(tmp_path)
+    assert report["supported"] is False
+    assert "React" in report["reason"]
+
+
+def test_admin_cli_creates_admin_without_environment_password(tmp_path: Path) -> None:
+    from cloudforge.cli.admin import create_admin
+
+    db = Database(tmp_path / "db.sqlite")
+    db.initialize()
+    user = create_admin(db, "admin", PASSWORD)
+    assert user["role"] == "admin"
+    assert db.get_user_by_username("admin")["password_hash"].startswith("$argon2id$")
+    with pytest.raises(ValueError):
+        create_admin(db, "admin", PASSWORD)
+
+
+def test_simulate_holt_series_reads_real_calibration(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    result = simulate_holt_series(
+        settings,
+        SimulationRequest(scenario="S1", app="fastapi", seed=101, ticks=4),
+    )
+    assert result.execution_mode == "calibrated_simulation"
+    assert len(result.series) == 4
+
+
+def test_aws_deploy_files_harden_services() -> None:
+    compose = yaml.safe_load(
+        (REPO_ROOT / "deploy" / "aws" / "docker-compose.aws.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    services = compose["services"]
+    assert "ports" not in services["api"]
+    assert "ports" not in services["runner"]
+    assert services["nginx"]["ports"] == ["80:80", "443:443"]
+    api = services["api"]
+    assert api["read_only"] is True
+    assert "ALL" in api["cap_drop"]
+    assert "cloudforge-data:/var/lib/cloudforge" in api["volumes"]
+    runner = services["runner"]
+    assert "cloudforge-data:/var/lib/cloudforge" not in runner["volumes"]
+    assert any("/var/run/docker.sock" in volume for volume in runner["volumes"])
+    nginx = (REPO_ROOT / "deploy" / "aws" / "nginx.conf").read_text(encoding="utf-8")
+    for token in (
+        "limit_req_zone",
+        "autoindex off",
+        "server_tokens off",
+        "Strict-Transport-Security",
+        "Content-Security-Policy",
+        "/.git",
+        ".db",
+        ".sqlite",
+    ):
+        assert token in nginx
+    env_example = (REPO_ROOT / "deploy" / "aws" / ".env.example").read_text(
+        encoding="utf-8"
+    )
+    assert "CLOUDFORGE_CHAT_PROVIDER=gemini" in env_example
+    assert "replace-with" in env_example
+    assert "AKIA" not in env_example
+    assert "sk-" not in env_example
