@@ -1,0 +1,117 @@
+services:
+  init-permissions:
+    image: alpine:3.20
+    restart: "no"
+    command:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /data /artifacts /workspace
+        chown -R 10001:999 /data /artifacts /workspace
+        chmod 700 /data
+    volumes:
+      - cloudforge-data:/data
+      - cloudforge-artifacts:/artifacts
+      - cloudforge-workspace:/workspace
+    networks:
+      - cloudforge
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - cloudforge
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/aws/Dockerfile.api
+    restart: unless-stopped
+    env_file:
+      - .env
+    expose:
+      - "8000"
+    volumes:
+      - cloudforge-data:/var/lib/cloudforge
+      - cloudforge-artifacts:/var/lib/cloudforge/artifacts
+      - cloudforge-workspace:/var/lib/cloudforge/workspace
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
+      runner:
+        condition: service_healthy
+    networks:
+      - cloudforge
+
+  runner:
+    build:
+      context: ../..
+      dockerfile: deploy/aws/Dockerfile.runner
+    restart: unless-stopped
+    env_file:
+      - .env
+    expose:
+      - "8001"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - cloudforge-workspace:/var/lib/cloudforge/workspace
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop:
+      - ALL
+    group_add:
+      - "999"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
+    networks:
+      - cloudforge
+
+volumes:
+  cloudforge-data:
+  cloudforge-artifacts:
+  cloudforge-workspace:
+
+networks:
+  cloudforge:
+    driver: bridge

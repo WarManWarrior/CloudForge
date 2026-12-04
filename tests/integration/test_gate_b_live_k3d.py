@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import time
@@ -28,6 +29,7 @@ CLUSTER = "cloudforge-gateb"
 NAMESPACE = "cloudforge-gateb"
 ENV = os.environ.copy()
 ENV["PATH"] = str(Path.home() / ".local" / "bin") + os.pathsep + ENV.get("PATH", "")
+GATE_B_TOKEN = secrets.token_urlsafe(32)
 
 
 def _tool(name: str) -> bool:
@@ -35,11 +37,18 @@ def _tool(name: str) -> bool:
     return local.exists() or shutil.which(name, path=ENV["PATH"]) is not None
 
 
-def _run(command: list[str], *, timeout: int = 900, check: bool = True):
+def _run(
+    command: list[str],
+    *,
+    timeout: int = 900,
+    check: bool = True,
+    input_text: str | None = None,
+):
     proc = subprocess.run(
         command,
         cwd=REPO_ROOT,
         env=ENV,
+        input=input_text,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -59,6 +68,22 @@ def _kubectl(*args: str, check: bool = True, timeout: int = 180):
 def _apply_files(names: list[str]) -> None:
     for name in names:
         _kubectl("apply", "-f", str(GATE_B / name))
+
+
+def _apply_admission_secret() -> None:
+    manifest = _kubectl(
+        "create",
+        "secret",
+        "generic",
+        "gateb-admission",
+        f"--from-literal=token={GATE_B_TOKEN}",
+        "-n",
+        NAMESPACE,
+        "--dry-run=client",
+        "-o",
+        "yaml",
+    ).stdout
+    _run(["kubectl", "apply", "-f", "-"], input_text=manifest)
 
 
 def _pod_names() -> set[str]:
@@ -220,7 +245,7 @@ request = urllib.request.Request(
     data=payload,
     headers={{
         "content-type": "application/json",
-        "x-cloudforge-token": "gateb-local-dev-token",
+        "x-cloudforge-token": {json.dumps(GATE_B_TOKEN)},
     }},
     method="POST",
 )
@@ -284,7 +309,11 @@ def test_gate_b_live_k3d_end_to_end() -> None:
                 "00-namespace.yaml",
                 "01-rbac.yaml",
                 "02-calibration.yaml",
-                "02b-admission-secret.yaml",
+            ]
+        )
+        _apply_admission_secret()
+        _apply_files(
+            [
                 "03-app.yaml",
                 "04-controller.yaml",
                 "05-networkpolicy.yaml",

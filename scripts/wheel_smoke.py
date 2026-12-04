@@ -23,6 +23,8 @@ _SMOKE = textwrap.dedent(
     """
     from cloudforge.config import load_defaults, package_defaults_path
     from cloudforge.compiler.compiler import compile_phase1
+    from cloudforge.control_plane.app import create_app  # noqa: F401
+    from cloudforge.control_plane.settings import Settings  # noqa: F401
     from cloudforge.contracts.models import (
         ANALYZER_VERSION,
         SCORER_VERSION,

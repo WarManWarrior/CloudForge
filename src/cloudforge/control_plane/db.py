@@ -1,0 +1,561 @@
+"""SQLite persistence for the control plane.
+
+Only the API service opens this database. The runner communicates with the API
+over HTTP and never mounts or opens the SQLite file.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+_SCHEMA = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+    token_version INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    repo_url TEXT NOT NULL,
+    framework TEXT,
+    status TEXT NOT NULL,
+    compatibility_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    execution_mode TEXT NOT NULL,
+    metric_source TEXT NOT NULL,
+    error_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (run_id) REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS gate_evidence (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    gate TEXT NOT NULL,
+    path TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL,
+    execution_mode TEXT NOT NULL,
+    metric_source TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES chat_sessions(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY,
+    actor_id TEXT,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    ip TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);
+CREATE INDEX IF NOT EXISTS idx_runs_owner ON pipeline_runs(owner_id);
+CREATE INDEX IF NOT EXISTS idx_runs_project ON pipeline_runs(project_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_owner ON artifacts(owner_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
+CREATE INDEX IF NOT EXISTS idx_gate_owner ON gate_evidence(owner_id);
+CREATE INDEX IF NOT EXISTS idx_chat_owner ON chat_sessions(owner_id);
+CREATE INDEX IF NOT EXISTS idx_refresh_hash ON refresh_tokens(token_hash);
+"""
+
+
+def utcnow_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class Database:
+    """Small parameterized SQLite repository used by the API only."""
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def initialize(self) -> None:
+        parent = self.path.parent
+        parent.mkdir(parents=True, exist_ok=True)
+        try:
+            parent.chmod(0o700)
+        except OSError:
+            pass
+        with self.connection() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(_SCHEMA)
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        return dict(row) if row is not None else None
+
+    # Users
+    def create_user(self, username: str, password_hash: str, role: str) -> dict[str, Any]:
+        user_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO users (id, username, password_hash, role, token_version, disabled, created_at) "
+                "VALUES (?, ?, ?, ?, 0, 0, ?)",
+                (user_id, username, password_hash, role, now),
+            )
+        return self.get_user_by_id(user_id)  # type: ignore[return-value]
+
+    def get_user_by_username(self, username: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        return self._dict(row)
+
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return self._dict(row)
+
+    def update_user_role(self, user_id: str, role: str) -> None:
+        with self.connection() as conn:
+            conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+
+    def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+        with self.connection() as conn:
+            conn.execute("UPDATE users SET disabled = ? WHERE id = ?", (int(disabled), user_id))
+
+    def bump_token_version(self, user_id: str) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE users SET token_version = token_version + 1 WHERE id = ?", (user_id,)
+            )
+
+    def count_active_admins(self) -> int:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND disabled = 0"
+            ).fetchone()
+        return int(row["count"]) if row else 0
+
+    def list_users(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT id, username, role, disabled, created_at FROM users ORDER BY created_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # Refresh tokens
+    def create_refresh_token(self, user_id: str, token_hash: str, expires_at: str) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked, created_at) "
+                "VALUES (?, ?, ?, ?, 0, ?)",
+                (new_id(), user_id, token_hash, expires_at, utcnow_iso()),
+            )
+
+    def get_refresh_token(self, token_hash: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM refresh_tokens WHERE token_hash = ?", (token_hash,)
+            ).fetchone()
+        return self._dict(row)
+
+    def revoke_refresh_token(self, token_hash: str) -> None:
+        with self.connection() as conn:
+            conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?", (token_hash,))
+
+    def revoke_all_refresh_tokens(self, user_id: str) -> None:
+        with self.connection() as conn:
+            conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?", (user_id,))
+
+    # Projects
+    def create_project(
+        self,
+        owner_id: str,
+        name: str,
+        repo_url: str,
+        framework: str | None,
+        status: str,
+        compatibility_json: str,
+    ) -> dict[str, Any]:
+        project_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO projects (id, owner_id, name, repo_url, framework, status, compatibility_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (project_id, owner_id, name, repo_url, framework, status, compatibility_json, now, now),
+            )
+        return self.get_project(project_id, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def get_project(
+        self, project_id: str, owner_id: str, *, is_admin: bool = False
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            if is_admin:
+                row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM projects WHERE id = ? AND owner_id = ?",
+                    (project_id, owner_id),
+                ).fetchone()
+        return self._dict(row)
+
+    def list_projects(
+        self, owner_id: str, *, is_admin: bool = False, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT * FROM projects ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM projects WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (owner_id, limit),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_project(
+        self,
+        project_id: str,
+        *,
+        framework: str | None = None,
+        status: str | None = None,
+        compatibility_json: str | None = None,
+    ) -> None:
+        sets = ["updated_at = ?"]
+        values: list[Any] = [utcnow_iso()]
+        if framework is not None:
+            sets.append("framework = ?")
+            values.append(framework)
+        if status is not None:
+            sets.append("status = ?")
+            values.append(status)
+        if compatibility_json is not None:
+            sets.append("compatibility_json = ?")
+            values.append(compatibility_json)
+        values.append(project_id)
+        with self.connection() as conn:
+            conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id = ?", values)
+
+    # Pipeline runs
+    def create_run(
+        self,
+        project_id: str,
+        owner_id: str,
+        execution_mode: str = "calibrated_simulation",
+        metric_source: str = "simulated_samples",
+    ) -> dict[str, Any]:
+        run_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO pipeline_runs (id, project_id, owner_id, status, stage, execution_mode, metric_source, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'queued', 'queued', ?, ?, ?, ?)",
+                (run_id, project_id, owner_id, execution_mode, metric_source, now, now),
+            )
+        return self.get_run(run_id, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def get_run(self, run_id: str, owner_id: str, *, is_admin: bool = False) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            if is_admin:
+                row = conn.execute("SELECT * FROM pipeline_runs WHERE id = ?", (run_id,)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM pipeline_runs WHERE id = ? AND owner_id = ?",
+                    (run_id, owner_id),
+                ).fetchone()
+        return self._dict(row)
+
+    def list_runs(
+        self, owner_id: str, *, is_admin: bool = False, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT * FROM pipeline_runs ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM pipeline_runs WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (owner_id, limit),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_run(
+        self,
+        run_id: str,
+        *,
+        status: str | None = None,
+        stage: str | None = None,
+        error_id: str | None = None,
+    ) -> None:
+        sets = ["updated_at = ?"]
+        values: list[Any] = [utcnow_iso()]
+        if status is not None:
+            sets.append("status = ?")
+            values.append(status)
+        if stage is not None:
+            sets.append("stage = ?")
+            values.append(stage)
+        if error_id is not None:
+            sets.append("error_id = ?")
+            values.append(error_id)
+        values.append(run_id)
+        with self.connection() as conn:
+            conn.execute(f"UPDATE pipeline_runs SET {', '.join(sets)} WHERE id = ?", values)
+
+    # Artifacts
+    def add_artifact(
+        self,
+        run_id: str,
+        owner_id: str,
+        name: str,
+        content: str,
+        sha256: str,
+        media_type: str,
+        path: str = "",
+    ) -> dict[str, Any]:
+        artifact_id = new_id()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO artifacts (id, run_id, owner_id, name, path, content, sha256, media_type, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (artifact_id, run_id, owner_id, name, path, content, sha256, media_type, utcnow_iso()),
+            )
+        return self.get_artifact(artifact_id, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def get_artifact(
+        self, artifact_id: str, owner_id: str, *, is_admin: bool = False
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            if is_admin:
+                row = conn.execute("SELECT * FROM artifacts WHERE id = ?", (artifact_id,)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM artifacts WHERE id = ? AND owner_id = ?",
+                    (artifact_id, owner_id),
+                ).fetchone()
+        return self._dict(row)
+
+    def list_artifacts(
+        self, run_id: str, owner_id: str, *, is_admin: bool = False
+    ) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT * FROM artifacts WHERE run_id = ? ORDER BY created_at", (run_id,)
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM artifacts WHERE run_id = ? AND owner_id = ? ORDER BY created_at",
+                    (run_id, owner_id),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    # Gate evidence
+    def add_gate_evidence(
+        self,
+        project_id: str,
+        owner_id: str,
+        gate: str,
+        content: str,
+        sha256: str,
+        execution_mode: str,
+        metric_source: str,
+        path: str = "",
+    ) -> dict[str, Any]:
+        evidence_id = new_id()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO gate_evidence (id, project_id, owner_id, gate, path, content, sha256, execution_mode, metric_source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    evidence_id,
+                    project_id,
+                    owner_id,
+                    gate,
+                    path,
+                    content,
+                    sha256,
+                    execution_mode,
+                    metric_source,
+                    utcnow_iso(),
+                ),
+            )
+        return self.get_gate_evidence(project_id, gate, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def get_gate_evidence(
+        self, project_id: str, gate: str, owner_id: str, *, is_admin: bool = False
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            if is_admin:
+                row = conn.execute(
+                    "SELECT * FROM gate_evidence WHERE project_id = ? AND gate = ? ORDER BY created_at DESC LIMIT 1",
+                    (project_id, gate.upper()),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM gate_evidence WHERE project_id = ? AND gate = ? AND owner_id = ? ORDER BY created_at DESC LIMIT 1",
+                    (project_id, gate.upper(), owner_id),
+                ).fetchone()
+        return self._dict(row)
+
+    # Chat
+    def create_chat_session(
+        self, project_id: str, owner_id: str, provider: str
+    ) -> dict[str, Any]:
+        session_id = new_id()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO chat_sessions (id, project_id, owner_id, provider, created_at) VALUES (?, ?, ?, ?, ?)",
+                (session_id, project_id, owner_id, provider, utcnow_iso()),
+            )
+        return self.get_chat_session(session_id, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def get_chat_session(
+        self, session_id: str, owner_id: str, *, is_admin: bool = False
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            if is_admin:
+                row = conn.execute(
+                    "SELECT * FROM chat_sessions WHERE id = ?", (session_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM chat_sessions WHERE id = ? AND owner_id = ?",
+                    (session_id, owner_id),
+                ).fetchone()
+        return self._dict(row)
+
+    def add_chat_message(
+        self, session_id: str, owner_id: str, role: str, content: str
+    ) -> dict[str, Any]:
+        message_id = new_id()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO chat_messages (id, session_id, owner_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (message_id, session_id, owner_id, role, content, utcnow_iso()),
+            )
+            row = conn.execute("SELECT * FROM chat_messages WHERE id = ?", (message_id,)).fetchone()
+        return dict(row)  # type: ignore[arg-type]
+
+    def list_chat_messages(self, session_id: str, owner_id: str, *, is_admin: bool = False) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at",
+                    (session_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM chat_messages WHERE session_id = ? AND owner_id = ? ORDER BY created_at",
+                    (session_id, owner_id),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    # Audit
+    def log_audit(self, actor_id: str | None, action: str, target: str, ip: str | None) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO audit_events (id, actor_id, action, target, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (new_id(), actor_id, action, target, ip, utcnow_iso()),
+            )
+
+    def list_audit(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM audit_events ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
