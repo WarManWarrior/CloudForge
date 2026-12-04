@@ -7,9 +7,10 @@ import json
 import os
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from cloudforge.auth import ADMISSION_TOKEN_ENV, ADMISSION_TOKEN_HEADER, verify_shared_token
 from cloudforge.autoscaler.admission import ConcurrencyAdmissionController
 from cloudforge.telemetry.asgi import CloudForgeASGIMiddleware
 from cloudforge.telemetry.collector import TelemetryCollector
@@ -35,7 +36,15 @@ class AdmissionUpdate(BaseModel):
     boot_window_active: bool
 
 
-def update_admission(update: AdmissionUpdate) -> dict[str, Any]:
+def _require_token(request: Request) -> None:
+    expected = os.getenv(ADMISSION_TOKEN_ENV, "")
+    provided = request.headers.get(ADMISSION_TOKEN_HEADER)
+    if not verify_shared_token(expected, provided):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def update_admission(update: AdmissionUpdate, request: Request) -> dict[str, Any]:
+    _require_token(request)
     cap = admission.update_limits(
         active_replicas=update.active_replicas,
         c_max_cpu_cores=update.c_max_cpu_cores,
@@ -46,7 +55,8 @@ def update_admission(update: AdmissionUpdate) -> dict[str, Any]:
     return {"cap": cap, "status": admission.status().model_dump()}
 
 
-def admission_status() -> dict[str, Any]:
+def admission_status(request: Request) -> dict[str, Any]:
+    _require_token(request)
     return admission.status().model_dump()
 
 

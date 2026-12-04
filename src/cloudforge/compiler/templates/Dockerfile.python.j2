@@ -22,9 +22,5 @@ ENV PYTHONUNBUFFERED=1
 COPY --chown=10001:10001 . .
 
 USER 10001
-EXPOSE {{ port }}
-{% if framework == "flask" %}
-CMD ["gunicorn", "--bind", "0.0.0.0:{{ port }}", "--workers", "1", "{{ entrypoint }}"]
-{% else %}
-CMD ["uvicorn", "{{ entrypoint }}", "--host", "0.0.0.0", "--port", "{{ port }}", "--workers", "1", "--no-access-log"]
-{% endif %}
+EXPOSE {{ port | int }}
+CMD {{ cmd | tojson }}

@@ -1,26 +1,57 @@
-"""Real-binary validators (Hadolint + Kubeconform) for Stage 2 artifacts."""
+"""Real-binary validators (Hadolint + Kubeconform) for Stage 2 artifacts.
+
+Validation is fail-closed: a missing binary or a timeout returns ``False`` with
+a diagnostic message. Callers only invoke these behind ``validate=True`` so
+unit tests and the wheel smoke test never require host binaries.
+"""
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-
-def validate_dockerfile_hadolint(dockerfile_text: str) -> tuple[bool, str]:
-    """Validate a Dockerfile using the installed `hadolint` binary."""
-    proc = subprocess.run(
-        ["hadolint", "-"],
-        input=dockerfile_text,
-        capture_output=True,
-        text=True,
+_DEFAULT_TIMEOUT_SECONDS = 90
+_CACHE_DIR = Path(
+    os.getenv(
+        "KUBECONFORM_CACHE_DIR",
+        str(Path.home() / ".cache" / "cloudforge" / "kubeconform"),
     )
+)
+
+
+def validate_dockerfile_hadolint(
+    dockerfile_text: str, *, timeout: int = _DEFAULT_TIMEOUT_SECONDS
+) -> tuple[bool, str]:
+    """Validate a Dockerfile using the installed `hadolint` binary."""
+    binary = shutil.which("hadolint")
+    if binary is None:
+        return False, "hadolint not found on PATH; install it or call with validate=False"
+    try:
+        proc = subprocess.run(
+            [binary, "-"],
+            input=dockerfile_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"hadolint timed out after {timeout}s"
     output = (proc.stdout + "\n" + proc.stderr).strip()
     return proc.returncode == 0, output
 
 
-def validate_k8s_kubeconform(manifests: list[str]) -> tuple[bool, str]:
+def validate_k8s_kubeconform(
+    manifests: list[str], *, timeout: int = _DEFAULT_TIMEOUT_SECONDS
+) -> tuple[bool, str]:
     """Validate Kubernetes YAML manifests using the installed `kubeconform` binary."""
+    binary = shutil.which("kubeconform")
+    if binary is None:
+        return False, "kubeconform not found on PATH; install it or call with validate=False"
+
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
         files: list[str] = []
@@ -29,10 +60,28 @@ def validate_k8s_kubeconform(manifests: list[str]) -> tuple[bool, str]:
             mf.write_text(content, encoding="utf-8")
             files.append(str(mf))
 
-        proc = subprocess.run(
-            ["kubeconform", "-strict", "-summary", *files],
-            capture_output=True,
-            text=True,
-        )
-        output = (proc.stdout + "\n" + proc.stderr).strip()
-        return proc.returncode == 0, output
+        _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        command = [
+            binary,
+            "-strict",
+            "-summary",
+            "-cache",
+            str(_CACHE_DIR),
+            *files,
+        ]
+        last_error = ""
+        for attempt in range(2):
+            try:
+                proc = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                last_error = f"kubeconform timed out after {timeout}s (attempt {attempt + 1})"
+                continue
+            output = (proc.stdout + "\n" + proc.stderr).strip()
+            return proc.returncode == 0, output
+        return False, last_error

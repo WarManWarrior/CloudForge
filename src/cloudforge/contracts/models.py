@@ -5,7 +5,18 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from cloudforge.config import load_defaults
+from cloudforge.sanitize import (
+    validate_dns_label,
+    validate_entrypoint,
+    validate_env_keys,
+    validate_image_repo,
+    validate_image_tag,
+    validate_port,
+    validate_replicas,
+)
 
 # Versioned analyzer/scorer identity. Bump either constant whenever extraction
 # or scoring behaviour changes; the Sprint 1 gate and AST diff use them to
@@ -287,6 +298,56 @@ class CompilerConfig(BaseModel):
     secret_name: str | None = None
     replicas: int = 1
     read_only_root_fs: bool = True
+    # Optional explicit override for env keys that must live in a Secret even
+    # when the name-pattern heuristic would call them non-secret.
+    secret_keys: list[str] = Field(default_factory=list)
+
+    @field_validator("app_name")
+    @classmethod
+    def _validate_app_name(cls, value: str) -> str:
+        return validate_dns_label(value, "app_name")
+
+    @field_validator("namespace")
+    @classmethod
+    def _validate_namespace(cls, value: str) -> str:
+        return validate_dns_label(value, "namespace")
+
+    @field_validator("secret_name")
+    @classmethod
+    def _validate_secret_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_dns_label(value, "secret_name")
+
+    @field_validator("image_repo")
+    @classmethod
+    def _validate_image_repo(cls, value: str) -> str:
+        return validate_image_repo(value)
+
+    @field_validator("image_tag")
+    @classmethod
+    def _validate_image_tag(cls, value: str) -> str:
+        return validate_image_tag(value)
+
+    @field_validator("port")
+    @classmethod
+    def _validate_port(cls, value: int) -> int:
+        return validate_port(value)
+
+    @field_validator("replicas")
+    @classmethod
+    def _validate_replicas(cls, value: int) -> int:
+        return validate_replicas(value)
+
+    @field_validator("secret_keys")
+    @classmethod
+    def _validate_secret_keys(cls, value: list[str]) -> list[str]:
+        return validate_env_keys(value)
+
+    @model_validator(mode="after")
+    def _validate_entrypoint_for_framework(self) -> CompilerConfig:
+        validate_entrypoint(self.entrypoint, self.framework)
+        return self
 
 
 class CalibrationBounds(BaseModel):
@@ -298,7 +359,17 @@ class CalibrationBounds(BaseModel):
     m_idle_bytes: int = Field(ge=0)
     m_peak_bytes: int = Field(gt=0)
     c_max_mem_bytes: int = Field(gt=0)
-    theta_safety: float = Field(default=0.75, gt=0.0, le=1.0)
+    theta_safety: float = Field(
+        default_factory=lambda: load_defaults().autoscaling.theta_safety,
+        gt=0.0,
+        le=1.0,
+    )
+    delta_t_boot_seconds: float = Field(default=0.0, ge=0.0)
+    # Provenance carried from Stage 3b into the rendered manifest annotations.
+    app_name: str | None = None
+    framework: Literal["fastapi", "flask", "express"] | None = None
+    calibration_id: str | None = None
+    artifact_sha256: str | None = None
 
 
 class ResourceSpec(BaseModel):
@@ -323,6 +394,9 @@ class Phase1Artifacts(BaseModel):
     probe_path: str
     probe_warning: str | None = None
     env_keys: list[str] = Field(default_factory=list)
+    dockerignore: str = ""
+    hadolint_passed: bool = False
+    ci_workflow_valid: bool = False
 
 
 class CompiledArtifacts(BaseModel):
@@ -333,14 +407,23 @@ class CompiledArtifacts(BaseModel):
     framework: Literal["fastapi", "flask", "express"]
     dockerfile: str
     ci_workflow: str
+    dockerignore: str = ""
     k8s_deployment: str
     k8s_service: str
+    k8s_configmap: str = ""
+    k8s_secret: str = ""
     resources: ResourceSpec
     probe_path: str
     probe_warning: str | None = None
     env_keys: list[str] = Field(default_factory=list)
+    config_keys: list[str] = Field(default_factory=list)
+    secret_keys: list[str] = Field(default_factory=list)
+    secret_warning: str | None = None
+    calibration_id: str | None = None
+    calibration_sha256: str | None = None
     hadolint_passed: bool = False
     kubeconform_passed: bool = False
+    ci_workflow_valid: bool = False
 
 
 class OrthogonalStep(BaseModel):
@@ -462,17 +545,38 @@ class AutoscalerConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    alpha: float = Field(default=0.4, gt=0.0, lt=1.0)
-    beta: float = Field(default=0.2, gt=0.0, lt=1.0)
-    tau_seconds: float = Field(default=5.0, gt=0.0)
-    gamma_boot: float = Field(default=0.2, gt=0.0, le=1.0)
-    gamma_cap: float = Field(default=0.1, gt=0.0, le=1.0)
-    theta_safety: float = Field(default=0.75, gt=0.0, le=1.0)
-    n_min: int = Field(default=1, ge=1)
-    n_max: int = Field(default=20, ge=1)
-    scale_down_cooldown_seconds: float = Field(default=60.0, ge=0.0)
-    w_cpu_uniform: float = Field(default=0.001, gt=0.0)
-    w_mem_uniform: float = Field(default=1024.0, gt=0.0)
+    alpha: float = Field(
+        default_factory=lambda: load_defaults().holt.alpha, gt=0.0, lt=1.0
+    )
+    beta: float = Field(
+        default_factory=lambda: load_defaults().holt.beta, gt=0.0, lt=1.0
+    )
+    tau_seconds: float = Field(
+        default_factory=lambda: load_defaults().holt.tau_seconds, gt=0.0
+    )
+    gamma_boot: float = Field(
+        default_factory=lambda: load_defaults().autoscaling.gamma_boot, gt=0.0, le=1.0
+    )
+    gamma_cap: float = Field(
+        default_factory=lambda: load_defaults().autoscaling.gamma_cap, gt=0.0, le=1.0
+    )
+    theta_safety: float = Field(
+        default_factory=lambda: load_defaults().autoscaling.theta_safety,
+        gt=0.0,
+        le=1.0,
+    )
+    n_min: int = Field(default_factory=lambda: load_defaults().autoscaling.n_min, ge=1)
+    n_max: int = Field(default_factory=lambda: load_defaults().autoscaling.n_max, ge=1)
+    scale_down_cooldown_seconds: float = Field(
+        default_factory=lambda: load_defaults().autoscaling.scale_down_cooldown_seconds,
+        ge=0.0,
+    )
+    w_cpu_uniform: float = Field(
+        default_factory=lambda: load_defaults().calibration.w_cpu_uniform, gt=0.0
+    )
+    w_mem_uniform: float = Field(
+        default_factory=lambda: load_defaults().calibration.w_mem_uniform, gt=0.0
+    )
 
 
 class TelemetryWindow(BaseModel):

@@ -1,5 +1,7 @@
 # CloudForge Frozen Day-One Parameter Defaults (DECISIONS.md §2)
 # Do not scatter these literals in application modules.
+# The bundled package copy at src/cloudforge/config/defaults.yaml must stay
+# in sync; tests/unit/test_config_loader.py enforces byte-for-byte equality.
 
 holt:
   alpha: 0.4
@@ -16,6 +18,8 @@ calibration:
   cpu_latency_multiplier: 2.0
   memory_request_headroom: 1.15
   memory_limit_headroom: 1.30
+  w_cpu_uniform: 0.001
+  w_mem_uniform: 1024.0
 
 autoscaling:
   theta_safety: 0.75
@@ -31,3 +35,11 @@ sprint1_gate:
   spearman_rho_threshold: 0.60
   p_value_threshold: 0.05
   alternative: "two-sided"
+
+evaluation:
+  sla_ms: 50.0
+  tau_seconds: 5.0
+  max_replicas: 20
+  service_time_seconds: 0.04
+  cpu_seconds_per_request: 0.004
+  s3_regression_tick: 5

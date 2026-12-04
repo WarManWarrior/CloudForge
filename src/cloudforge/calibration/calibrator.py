@@ -8,6 +8,7 @@ import warnings
 import numpy as np
 from sklearn.linear_model import Ridge
 
+from cloudforge.config import load_defaults
 from cloudforge.contracts.models import (
     CalibrationBounds,
     CalibrationResult,
@@ -43,10 +44,14 @@ def _solve_residual_ridge(
 
 def derive_c_max_cpu(
     probes: list[CapacityProbePoint],
-    throttle_threshold: float = 0.05,
-    latency_multiplier: float = 2.0,
+    throttle_threshold: float | None = None,
+    latency_multiplier: float | None = None,
 ) -> float:
     """Derive C_max,cpu from CFS-quota capacity probes (ALGORITHM_SPECIFICATION §7)."""
+    if throttle_threshold is None:
+        throttle_threshold = load_defaults().calibration.cpu_throttle_threshold
+    if latency_multiplier is None:
+        latency_multiplier = load_defaults().calibration.cpu_latency_multiplier
     if not probes:
         raise ValueError("Cannot derive C_max,cpu from empty capacity_probes")
 
@@ -70,17 +75,37 @@ def calibrate_from_sandbox(
     used_fallback_priors: bool = False,
     fallback: FallbackPlan | None = None,
     gate_result: Sprint1GateResult | None = None,
-    w_cpu_uniform: float = 0.001,
-    w_mem_uniform: float = 1024.0,
-    ridge_lambda_cpu: float = 1.0,
-    ridge_lambda_mem: float = 1.0,
-    epsilon_cpu: float = 1e-5,
-    epsilon_mem: float = 64.0,
-    theta_safety: float = 0.75,
-    throttle_threshold: float = 0.05,
-    latency_multiplier: float = 2.0,
+    w_cpu_uniform: float | None = None,
+    w_mem_uniform: float | None = None,
+    ridge_lambda_cpu: float | None = None,
+    ridge_lambda_mem: float | None = None,
+    epsilon_cpu: float | None = None,
+    epsilon_mem: float | None = None,
+    theta_safety: float | None = None,
+    throttle_threshold: float | None = None,
+    latency_multiplier: float | None = None,
 ) -> CalibrationResult:
     """Run Prior-Centered Residual Ridge Regression and derive Kubernetes bounds."""
+    defaults = load_defaults().calibration
+    autoscaling = load_defaults().autoscaling
+    if w_cpu_uniform is None:
+        w_cpu_uniform = defaults.w_cpu_uniform
+    if w_mem_uniform is None:
+        w_mem_uniform = defaults.w_mem_uniform
+    if ridge_lambda_cpu is None:
+        ridge_lambda_cpu = defaults.ridge_lambda_cpu
+    if ridge_lambda_mem is None:
+        ridge_lambda_mem = defaults.ridge_lambda_mem
+    if epsilon_cpu is None:
+        epsilon_cpu = defaults.epsilon_cpu
+    if epsilon_mem is None:
+        epsilon_mem = defaults.epsilon_mem
+    if theta_safety is None:
+        theta_safety = autoscaling.theta_safety
+    if throttle_threshold is None:
+        throttle_threshold = defaults.cpu_throttle_threshold
+    if latency_multiplier is None:
+        latency_multiplier = defaults.cpu_latency_multiplier
     if gate_result is not None:
         if not gate_result.valid:
             raise ValueError("Sprint 1 gate attempt is invalid; re-run the gate")
@@ -141,7 +166,7 @@ def calibrate_from_sandbox(
 
     m_idle = dataset.m_idle_bytes
     m_peak = max(dataset.m_peak_bytes, m_idle + 1)
-    c_max_mem = max(1, math.ceil(1.15 * (m_peak - m_idle)))
+    c_max_mem = max(1, math.ceil(defaults.memory_request_headroom * (m_peak - m_idle)))
 
     bounds = CalibrationBounds(
         c_max_cpu_cores=c_max_cpu,
@@ -149,6 +174,9 @@ def calibrate_from_sandbox(
         m_peak_bytes=m_peak,
         c_max_mem_bytes=c_max_mem,
         theta_safety=theta_safety,
+        delta_t_boot_seconds=dataset.delta_t_boot_seconds,
+        app_name=dataset.app_name,
+        framework=dataset.framework,
     )
 
     return CalibrationResult(

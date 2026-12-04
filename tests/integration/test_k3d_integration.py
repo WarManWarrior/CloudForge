@@ -9,6 +9,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import pytest
 from kubernetes import client, config
 
 from cloudforge.ast_intel.scorer import analyze_repository_full
@@ -27,6 +28,8 @@ from cloudforge.sandbox.isolation import generate_sandbox_network_policy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _MIB = 1024 * 1024
+
+pytestmark = [pytest.mark.integration, pytest.mark.docker, pytest.mark.k3d]
 
 
 def test_k3d_cluster_deployment_network_policy_and_scaler() -> None:

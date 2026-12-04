@@ -27,6 +27,11 @@ spec:
           image: cloudforge/gateb-controller:gateb
           imagePullPolicy: IfNotPresent
           env:
+            - name: CF_ADMISSION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gateb-admission
+                  key: token
             - name: CF_NAMESPACE
               value: cloudforge-gateb
             - name: CF_DEPLOYMENT

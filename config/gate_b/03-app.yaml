@@ -31,6 +31,11 @@ spec:
             - containerPort: 8000
               protocol: TCP
           env:
+            - name: CF_ADMISSION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gateb-admission
+                  key: token
             - name: CF_C_MAX_CPU
               value: "1.5"
             - name: CF_CPU_SECONDS_PER_REQUEST

@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from cloudforge.ast_intel.scorer import analyze_repository_full
 from cloudforge.calibration.calibrator import calibrate_from_sandbox
 from cloudforge.compiler.compiler import compile_phase1, compile_phase2
@@ -15,6 +17,8 @@ from cloudforge.contracts.models import CompilerConfig
 from cloudforge.sandbox.runner import run_sandbox_profiling
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+pytestmark = [pytest.mark.integration, pytest.mark.docker]
 
 
 def test_end_to_end_stage1_to_phase2_pipeline() -> None:
