@@ -1,0 +1,572 @@
+[
+  {
+    "route_id": "fastapi:GET:/health",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/health",
+    "handler_name": "health",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "c7f6672eafd506745fdaad50045c7aa032f346f0aba70efff48eb549c41aa9f4",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 1.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.0005,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:GET:/static-info",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/static-info",
+    "handler_name": "static_info",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "1abd1de086b501014828a7b4601f815f3aed20372ca023245484097b11d17984",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 1.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.0005,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:POST:/echo-validate",
+    "framework": "fastapi",
+    "method": "POST",
+    "path": "/echo-validate",
+    "handler_name": "echo_validate",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "4beea49a0935b250de7d83fedf1a3920c3158b9b0db04619dee51f01d394af0b",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 1.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.0005,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:GET:/json-transform-sm",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/json-transform-sm",
+    "handler_name": "json_transform_sm",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "39f4e2fde5ce38c4255d7643a9fa59a3a9742304f80caaf905c1393a9f0a5988",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 3.7,
+    "static_mem_score": 5.5,
+    "w_cpu_static": 0.00185,
+    "w_mem_static": 5632.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:GET:/json-matrix-md",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/json-matrix-md",
+    "handler_name": "json_matrix_md",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "abfa32dfa123fa39315b98fc37babbde8201693234395a08289d07b249de265c",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 7.2,
+    "static_mem_score": 3.5,
+    "w_cpu_static": 0.0036,
+    "w_mem_static": 3584.0,
+    "feature_trace": {
+      "loop_depth_weights": 3.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:GET:/json-matrix-lg",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/json-matrix-lg",
+    "handler_name": "json_matrix_lg",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "f3a9e9cdecaf7a43702910e41a28be12a9229fb9849147227438bed3db065730",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 7.2,
+    "static_mem_score": 3.5,
+    "w_cpu_static": 0.0036,
+    "w_mem_static": 3584.0,
+    "feature_trace": {
+      "loop_depth_weights": 3.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:GET:/crypto-hash-light",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/crypto-hash-light",
+    "handler_name": "crypto_hash_light",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "648286b8e265403d72ec0e2ed93d1a58b3d4f9ab01203a4fe1c6c1c6cdf4b259",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 6.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.003,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 1,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:GET:/crypto-pbkdf2-heavy",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/crypto-pbkdf2-heavy",
+    "handler_name": "crypto_pbkdf2_heavy",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "9fabd64b867541c35926da09bd6ca66f6b11d421dd7b25aa7357e432b4fadc13",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 10.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.005,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 3,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:GET:/buffer-alloc-md",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/buffer-alloc-md",
+    "handler_name": "buffer_alloc_md",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "a729ca4e7d18e385c2fa7b2cf5d7d757fdfd44f1e3832a20a6b27cfd86e012d5",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 3.0,
+    "static_mem_score": 5.0,
+    "w_cpu_static": 0.0015,
+    "w_mem_static": 5120.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "fastapi:GET:/buffer-alloc-lg",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/buffer-alloc-lg",
+    "handler_name": "buffer_alloc_lg",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "89e915bd8c53f1f83223d3f52ef92f34b29e8b907f31b39e06442c308ab5fc58",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 5.7,
+    "static_mem_score": 9.5,
+    "w_cpu_static": 0.00285,
+    "w_mem_static": 9728.0,
+    "feature_trace": {
+      "loop_depth_weights": 2.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 4,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/health",
+    "framework": "express",
+    "method": "GET",
+    "path": "/health",
+    "handler_name": "get_health",
+    "source_file": "express_app/app.js",
+    "ast_hash": "163c8deb404517868a1eb7ee0eb18c035a7f12d46a459224742481e56a95f904",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 0.45,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.000225,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/static-info",
+    "framework": "express",
+    "method": "GET",
+    "path": "/static-info",
+    "handler_name": "get_static-info",
+    "source_file": "express_app/app.js",
+    "ast_hash": "1e4f09434cf125251ac44f39e9e5211ea4ef42bbf6dc5911968f7d61392a3135",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 0.45,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.000225,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:POST:/echo-validate",
+    "framework": "express",
+    "method": "POST",
+    "path": "/echo-validate",
+    "handler_name": "post_echo-validate",
+    "source_file": "express_app/app.js",
+    "ast_hash": "aa1345c87216ff68d8289ab8cd2fc135d37cd46aefa18a18f161373aa816b464",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 0.45,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.000225,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/json-transform-sm",
+    "framework": "express",
+    "method": "GET",
+    "path": "/json-transform-sm",
+    "handler_name": "get_json-transform-sm",
+    "source_file": "express_app/app.js",
+    "ast_hash": "9c4623ec241dacfc52ddc990242d6dd2e0566f3aae4b807ad257e0d481242289",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 1.8,
+    "static_mem_score": 5.5,
+    "w_cpu_static": 0.0009,
+    "w_mem_static": 5632.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/json-matrix-md",
+    "framework": "express",
+    "method": "GET",
+    "path": "/json-matrix-md",
+    "handler_name": "get_json-matrix-md",
+    "source_file": "express_app/app.js",
+    "ast_hash": "962e366b69b707053e82a5c1eb16da5100bb6bf637917239928eb2128cd940b2",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 3.55,
+    "static_mem_score": 3.5,
+    "w_cpu_static": 0.001775,
+    "w_mem_static": 3584.0,
+    "feature_trace": {
+      "loop_depth_weights": 3.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/json-matrix-lg",
+    "framework": "express",
+    "method": "GET",
+    "path": "/json-matrix-lg",
+    "handler_name": "get_json-matrix-lg",
+    "source_file": "express_app/app.js",
+    "ast_hash": "d0c5ad68103114850bc66029dadb2013416b31e59c6d4de7b16f39069c51ed71",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 3.55,
+    "static_mem_score": 3.5,
+    "w_cpu_static": 0.001775,
+    "w_mem_static": 3584.0,
+    "feature_trace": {
+      "loop_depth_weights": 3.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/crypto-hash-light",
+    "framework": "express",
+    "method": "GET",
+    "path": "/crypto-hash-light",
+    "handler_name": "get_crypto-hash-light",
+    "source_file": "express_app/app.js",
+    "ast_hash": "6bdcd89975b7f52f968c088ada4d469eb96c0705d7aceb67a4f1542d6ffaf4fd",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 4.45,
+    "static_mem_score": 5.0,
+    "w_cpu_static": 0.002225,
+    "w_mem_static": 5120.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 1,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/crypto-pbkdf2-heavy",
+    "framework": "express",
+    "method": "GET",
+    "path": "/crypto-pbkdf2-heavy",
+    "handler_name": "get_crypto-pbkdf2-heavy",
+    "source_file": "express_app/app.js",
+    "ast_hash": "af1b3dcd33b0fc1552343bbf2bceaaa1feaddd1cc1918c0c8176d6434613b112",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 9.45,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.004725,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 3,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/buffer-alloc-md",
+    "framework": "express",
+    "method": "GET",
+    "path": "/buffer-alloc-md",
+    "handler_name": "get_buffer-alloc-md",
+    "source_file": "express_app/app.js",
+    "ast_hash": "742e10333c53f4e0c99bc2635e1326f2257af6e279852a43469836bbc0fb64c5",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 3.95,
+    "static_mem_score": 5.0,
+    "w_cpu_static": 0.001975,
+    "w_mem_static": 5120.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 1
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  },
+  {
+    "route_id": "express:GET:/buffer-alloc-lg",
+    "framework": "express",
+    "method": "GET",
+    "path": "/buffer-alloc-lg",
+    "handler_name": "get_buffer-alloc-lg",
+    "source_file": "express_app/app.js",
+    "ast_hash": "03ae6b3b00bbaa7e1389ca6f202145b6e5dd13aa4b90ad7966cc2e95ae335bba",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 5.3,
+    "static_mem_score": 9.5,
+    "w_cpu_static": 0.00265,
+    "w_mem_static": 9728.0,
+    "feature_trace": {
+      "loop_depth_weights": 2.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 4,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 1
+    },
+    "analyzer_version": "2",
+    "scorer_version": "2"
+  }
+]

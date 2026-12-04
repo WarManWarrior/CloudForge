@@ -9,7 +9,13 @@ import tree_sitter_javascript as ts_js
 import tree_sitter_typescript as ts_ts
 from tree_sitter import Language, Node, Parser
 
-from cloudforge.contracts.models import FeatureTrace, HelperSubtreeRecord, RouteRecord
+from cloudforge.contracts.models import (
+    ANALYZER_VERSION,
+    SCORER_VERSION,
+    FeatureTrace,
+    HelperSubtreeRecord,
+    RouteRecord,
+)
 
 MAX_CALL_GRAPH_DEPTH = 16
 
@@ -564,6 +570,8 @@ def analyze_express_project(
                                     w_cpu_static=w_cpu,
                                     w_mem_static=w_mem,
                                     feature_trace=trace,
+                                    analyzer_version=ANALYZER_VERSION,
+                                    scorer_version=SCORER_VERSION,
                                 )
                             )
             for child in cur.children:

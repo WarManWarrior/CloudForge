@@ -1,6 +1,6 @@
 {
   "manifest_version": "1.0.0",
-  "protocol_version": "sprint1-layer0-v1",
+  "protocol_version": "sprint1-layer0-v2",
   "spearman_alternative": "two-sided",
   "spearman_rho_threshold": 0.60,
   "p_value_threshold": 0.05,

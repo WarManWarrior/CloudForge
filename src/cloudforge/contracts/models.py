@@ -7,6 +7,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# Versioned analyzer/scorer identity. Bump either constant whenever extraction
+# or scoring behaviour changes; the Sprint 1 gate and AST diff use them to
+# invalidate stale prior artifacts.
+ANALYZER_VERSION = "2"
+SCORER_VERSION = "2"
+
 
 class FeatureTrace(BaseModel):
     """Extracted AST features used to compute static resource priors."""
@@ -49,6 +55,8 @@ class RouteRecord(BaseModel):
     w_cpu_static: float = Field(ge=0.0)
     w_mem_static: float = Field(ge=0.0)
     feature_trace: FeatureTrace
+    analyzer_version: str
+    scorer_version: str
 
 
 class CorpusRouteSpec(BaseModel):
@@ -70,7 +78,7 @@ class GateManifest(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     manifest_version: str = "1.0.0"
-    protocol_version: str = "sprint1-layer0-v1"
+    protocol_version: str = "sprint1-layer0-v2"
     spearman_alternative: Literal["two-sided"] = "two-sided"
     spearman_rho_threshold: float = 0.60
     p_value_threshold: float = 0.05
@@ -101,6 +109,14 @@ class RawMeasurementRecord(BaseModel):
     mem_delta_peak_bytes: int = Field(ge=0)
     mem_byte_seconds_per_request: float = Field(ge=0.0)
     p95_latency_ms: float = Field(ge=0.0)
+    attempt_id: str = Field(min_length=1)
+    repetition: int = Field(ge=0)
+    vus: int = Field(ge=1)
+    configured_duration_seconds: float = Field(gt=0.0)
+    k6_script_sha256: str = Field(min_length=64, max_length=64)
+    image_digest: str = Field(min_length=1)
+    host: str = Field(min_length=1)
+    kernel: str = Field(min_length=1)
     measured_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -113,8 +129,51 @@ class FrameworkMetricSummary(BaseModel):
     n_routes: int
     spearman_rho_cpu: float
     p_value_cpu: float
+    ci_low: float
+    ci_high: float
+    p_value_threshold: float
     spearman_rho_mem_diag: float
     p_value_mem_diag: float
+
+
+class FallbackPlan(BaseModel):
+    """Per-dimension fallback decision produced by the Sprint 1 gate."""
+
+    model_config = ConfigDict(frozen=True)
+
+    cpu: bool = False
+    memory: bool = False
+    cpu_reason: str | None = None
+    memory_reason: str | None = None
+
+
+class AttemptMetadata(BaseModel):
+    """Immutable provenance for one Sprint 1 gate attempt."""
+
+    model_config = ConfigDict(frozen=True)
+
+    attempt_id: str
+    cycle: Literal[1, 2]
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    git_commit: str
+    git_dirty: bool
+    branch: str
+    python_version: str
+    host: str
+    kernel: str
+    docker_version: str
+    k6_version: str
+    analyzer_version: str
+    scorer_version: str
+    manifest_sha256: str
+    corpus_sources_sha256: str
+    k6_script_sha256: str
+    repetitions: int
+    warmup_repetitions: int = Field(default=1, ge=0)
+    vus: int
+    cpu_cap: float
+    duration_seconds: float
+    image_digests: list[str]
 
 
 class Sprint1GateResult(BaseModel):
@@ -124,14 +183,32 @@ class Sprint1GateResult(BaseModel):
 
     producer: Literal["ml-calibration"] = "ml-calibration"
     protocol_version: str
+    attempt_id: str
+    git_commit: str
+    analyzer_version: str
+    scorer_version: str
     corpus_hash: str = Field(..., min_length=64, max_length=64)
+    manifest_sha256: str = Field(..., min_length=64, max_length=64)
+    corpus_sources_sha256: str = Field(..., min_length=64, max_length=64)
+    static_routes_sha256: str = Field(..., min_length=64, max_length=64)
+    raw_measurements_sha256: str = Field(..., min_length=64, max_length=64)
     n_routes: int = Field(ge=2)
+    repetitions: int = Field(ge=1)
     spearman_rho_cpu: float
     p_value_cpu: float
+    p_value_cpu_rho0: float
+    ci_low: float
+    ci_high: float
     rho_threshold: float = 0.60
     p_threshold: float = 0.05
+    cpu_passed: bool
+    memory_passed: bool
+    fragile: bool
     passed: bool
     fallback_required: bool
+    fallback: FallbackPlan
+    valid: bool
+    failure_reasons: list[str] = Field(default_factory=list)
     spearman_rho_mem_diag: float
     p_value_mem_diag: float
     per_framework_diagnostics: list[FrameworkMetricSummary]
@@ -161,6 +238,8 @@ class RepositoryAnalysisResult(BaseModel):
     helpers: dict[str, HelperSubtreeRecord] = Field(default_factory=dict)
     route_call_graphs: dict[str, list[str]] = Field(default_factory=dict)
     env_keys: list[str] = Field(default_factory=list)
+    analyzer_version: str
+    scorer_version: str
 
 
 class RouteDiffEntry(BaseModel):
@@ -173,6 +252,7 @@ class RouteDiffEntry(BaseModel):
     old_hash: str | None = None
     new_hash: str | None = None
     changed_helpers: list[str] = Field(default_factory=list)
+    reason: str | None = None
 
 
 class AstDiffResult(BaseModel):
@@ -182,6 +262,11 @@ class AstDiffResult(BaseModel):
 
     base_commit: str | None = None
     target_commit: str | None = None
+    base_analyzer_version: str
+    target_analyzer_version: str
+    base_scorer_version: str
+    target_scorer_version: str
+    version_changed: bool = False
     entries: list[RouteDiffEntry] = Field(default_factory=list)
     reprofile_route_ids: list[str] = Field(default_factory=list)
     unchanged_route_ids: list[str] = Field(default_factory=list)
@@ -345,6 +430,8 @@ class CalibrationResult(BaseModel):
     m_peak_bytes: int = Field(gt=0)
     bounds: CalibrationBounds
     used_fallback_priors: bool = False
+    used_fallback_cpu: bool = False
+    used_fallback_mem: bool = False
     ridge_lambda_cpu: float = Field(ge=0.0)
     ridge_lambda_mem: float = Field(ge=0.0)
     cpu_r2_diag: float

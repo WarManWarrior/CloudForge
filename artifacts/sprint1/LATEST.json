@@ -1,0 +1,20 @@
+{
+  "cycle1": "20261204T072257Z-cycle1-7cf2d8c",
+  "active": {
+    "attempt_id": "20261204T072257Z-cycle1-7cf2d8c",
+    "cycle": 1,
+    "valid": true,
+    "passed": false,
+    "status": "valid_fail",
+    "rho_cpu": 0.7834018042334863,
+    "p_value_cpu": 0.07989201079892011,
+    "fallback": {
+      "cpu": true,
+      "memory": true,
+      "cpu_reason": "pooled rho=0.7834, p(threshold)=0.079892, per-framework=[0.7632, 0.8924]",
+      "memory_reason": "memory rho=0.4912, p(threshold)=0.682332"
+    }
+  },
+  "cycle2": null,
+  "note": "Cycle 2 skipped by Lead Engineer decision (Path 1). The active Cycle 1 attempt is a valid statistical FAIL; Q-13 CPU and memory fallback are active."
+}

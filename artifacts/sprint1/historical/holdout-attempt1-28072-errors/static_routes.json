@@ -1,0 +1,532 @@
+[
+  {
+    "route_id": "express:GET:/health",
+    "framework": "express",
+    "method": "GET",
+    "path": "/health",
+    "handler_name": "get_health",
+    "source_file": "express_app/app.js",
+    "ast_hash": "163c8deb404517868a1eb7ee0eb18c035a7f12d46a459224742481e56a95f904",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 0.45,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.000225,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "express:GET:/version",
+    "framework": "express",
+    "method": "GET",
+    "path": "/version",
+    "handler_name": "get_version",
+    "source_file": "express_app/app.js",
+    "ast_hash": "89cc70d8cd1516f7f27c2ba5d5e386d4dbb18162e0364a45c8167e48ecf9b257",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 0.45,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.000225,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "express:POST:/user-normalize",
+    "framework": "express",
+    "method": "POST",
+    "path": "/user-normalize",
+    "handler_name": "post_user-normalize",
+    "source_file": "express_app/app.js",
+    "ast_hash": "62bee0d96dec01b72b6514e5cacafb1fe9b59cdcecfd1171b8f02d92f70821d8",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 0.45,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.000225,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "express:GET:/csv-format",
+    "framework": "express",
+    "method": "GET",
+    "path": "/csv-format",
+    "handler_name": "get_csv-format",
+    "source_file": "express_app/app.js",
+    "ast_hash": "273d75a6488cadbc981813c350affe3af2d5837a7883a47a3e95a86422df3740",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 1.8,
+    "static_mem_score": 3.5,
+    "w_cpu_static": 0.0009,
+    "w_mem_static": 3584.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "express:GET:/fibonacci-iter",
+    "framework": "express",
+    "method": "GET",
+    "path": "/fibonacci-iter",
+    "handler_name": "get_fibonacci-iter",
+    "source_file": "express_app/app.js",
+    "ast_hash": "d516484e4327091379a9ec8b84baf3d8ce6b1356a6fd76796984faaadd38592c",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 1.2,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.0006,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "express:GET:/prime-sieve",
+    "framework": "express",
+    "method": "GET",
+    "path": "/prime-sieve",
+    "handler_name": "get_prime-sieve",
+    "source_file": "express_app/app.js",
+    "ast_hash": "65c0f305ed75e62b5f89b08b7a51608d0720af7d9bad3d7ff77174a3d76065b0",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 3.55,
+    "static_mem_score": 5.5,
+    "w_cpu_static": 0.001775,
+    "w_mem_static": 5632.0,
+    "feature_trace": {
+      "loop_depth_weights": 3.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "express:GET:/hmac-sign",
+    "framework": "express",
+    "method": "GET",
+    "path": "/hmac-sign",
+    "handler_name": "get_hmac-sign",
+    "source_file": "express_app/app.js",
+    "ast_hash": "e18c4fe11b9fc46f6d8dff7ac7cc8b4483e830629f1102e181f5ddbfb338e468",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 4.45,
+    "static_mem_score": 5.0,
+    "w_cpu_static": 0.002225,
+    "w_mem_static": 5120.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 1,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "express:GET:/scrypt-derive",
+    "framework": "express",
+    "method": "GET",
+    "path": "/scrypt-derive",
+    "handler_name": "get_scrypt-derive",
+    "source_file": "express_app/app.js",
+    "ast_hash": "41459008fabf93f412e7f161eb1be14a004879e0fd65179c511d57cb67968055",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 9.45,
+    "static_mem_score": 5.0,
+    "w_cpu_static": 0.004725,
+    "w_mem_static": 5120.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 3,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "express:GET:/chunk-concat-md",
+    "framework": "express",
+    "method": "GET",
+    "path": "/chunk-concat-md",
+    "handler_name": "get_chunk-concat-md",
+    "source_file": "express_app/app.js",
+    "ast_hash": "f2fe6e46b159cf5d5776bbc19aceb3c5ee61e4eb388fc429c7b946c9695bcd5e",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 3.95,
+    "static_mem_score": 5.0,
+    "w_cpu_static": 0.001975,
+    "w_mem_static": 5120.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 1
+    }
+  },
+  {
+    "route_id": "express:GET:/chunk-concat-lg",
+    "framework": "express",
+    "method": "GET",
+    "path": "/chunk-concat-lg",
+    "handler_name": "get_chunk-concat-lg",
+    "source_file": "express_app/app.js",
+    "ast_hash": "a7a1911505543ba2d19a809b9634be3f3b7c307478a2f0f66986d3640ff5334e",
+    "env_keys": [
+      "APP_ENV",
+      "PORT"
+    ],
+    "static_cpu_score": 4.55,
+    "static_mem_score": 7.5,
+    "w_cpu_static": 0.002275,
+    "w_mem_static": 7680.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 3,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 1
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/health",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/health",
+    "handler_name": "health",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "5c95a25d64555137984d40d743f5ff9558e9e05f987179b1d081222af5f7c191",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 1.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.0005,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/version",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/version",
+    "handler_name": "version",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "c374717f41a1b00c12c1f0a1d2fceefebb39ff2e5cd0fd0723bb0b4d2fb604ed",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 1.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.0005,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:POST:/user-normalize",
+    "framework": "fastapi",
+    "method": "POST",
+    "path": "/user-normalize",
+    "handler_name": "user_normalize",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "10b76d105aeb92bb10760ffce8f83da26f637589a215e523d43a68d4a19c36f6",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 1.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.0005,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/csv-format",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/csv-format",
+    "handler_name": "csv_format",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "40b6f7e0a0c7d75b0f02e6977c15061cba2e3c068ff10778676ec1bdbffe5b5b",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 3.7,
+    "static_mem_score": 3.5,
+    "w_cpu_static": 0.00185,
+    "w_mem_static": 3584.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/fibonacci-iter",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/fibonacci-iter",
+    "handler_name": "fibonacci_iter",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "68055edd16a07a9a6ec60758514688a2769576a8036969bc712738a9c8e7f40b",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 2.5,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.00125,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/prime-sieve",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/prime-sieve",
+    "handler_name": "prime_sieve",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "dfac0f9ae8801dea421cbd67b81e20eed6a314e6ec8bfd81186e5c5553c0c840",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 7.2,
+    "static_mem_score": 5.5,
+    "w_cpu_static": 0.0036,
+    "w_mem_static": 5632.0,
+    "feature_trace": {
+      "loop_depth_weights": 3.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/hmac-sign",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/hmac-sign",
+    "handler_name": "hmac_sign",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "6f5cbd1b99517d32a74ba66485671637c3d3dcec0d84592d8a6fd70522c93679",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 3.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.0015,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/scrypt-derive",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/scrypt-derive",
+    "handler_name": "scrypt_derive",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "4c1eeffc33f5296ef9e851fd852f784f210f91722c379c703dae611f435011fd",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 10.0,
+    "static_mem_score": 3.0,
+    "w_cpu_static": 0.005,
+    "w_mem_static": 3072.0,
+    "feature_trace": {
+      "loop_depth_weights": 0.0,
+      "crypto_calls": 3,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 1,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 0,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/chunk-concat-md",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/chunk-concat-md",
+    "handler_name": "chunk_concat_md",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "58128608f05b689a59d7a6eb65456cf77454ed2f42a6d77d76910b8db90feeae",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 3.0,
+    "static_mem_score": 5.0,
+    "w_cpu_static": 0.0015,
+    "w_mem_static": 5120.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 0,
+      "collection_allocations": 2,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    }
+  },
+  {
+    "route_id": "fastapi:GET:/chunk-concat-lg",
+    "framework": "fastapi",
+    "method": "GET",
+    "path": "/chunk-concat-lg",
+    "handler_name": "chunk_concat_lg",
+    "source_file": "fastapi_app/app.py",
+    "ast_hash": "790949038a461c5e5ac929109e3e627f0a23c5808771e7c07bedb6a1c869f9ac",
+    "env_keys": [
+      "APP_ENV"
+    ],
+    "static_cpu_score": 4.2,
+    "static_mem_score": 7.5,
+    "w_cpu_static": 0.0021,
+    "w_mem_static": 7680.0,
+    "feature_trace": {
+      "loop_depth_weights": 1.0,
+      "crypto_calls": 0,
+      "sync_serialization_calls": 1,
+      "collection_allocations": 3,
+      "file_buffer_reads": 0,
+      "orm_materializations": 0,
+      "call_graph_depth": 1,
+      "zero_fill_allocations": 0
+    }
+  }
+]

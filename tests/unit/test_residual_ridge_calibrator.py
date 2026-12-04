@@ -8,6 +8,8 @@ import pytest
 
 from cloudforge.calibration.calibrator import calibrate_from_sandbox, derive_c_max_cpu
 from cloudforge.contracts.models import (
+    ANALYZER_VERSION,
+    SCORER_VERSION,
     CapacityProbePoint,
     FeatureTrace,
     RouteRecord,
@@ -38,6 +40,8 @@ def _route(rid: str, w_cpu: float, w_mem: float) -> RouteRecord:
             orm_materializations=0,
             call_graph_depth=0,
         ),
+        analyzer_version=ANALYZER_VERSION,
+        scorer_version=SCORER_VERSION,
     )
 
 
