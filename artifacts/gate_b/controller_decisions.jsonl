@@ -1,0 +1,26 @@
+{"event": "decision", "tick": 1, "rps": 0.0, "l_hat_cpu": 0.0, "l_hat_mem": 0.0, "binding": "cpu", "desired": 1, "current": 1, "action": "warmup"}
+{"event": "capacity_ewma", "before_cpu": 1.5, "after_cpu": 1.5, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.1.4", "cpu_usage_cores": 0.0, "cpu_utilization": 0.0}]}
+{"event": "decision", "tick": 2, "rps": 0.2, "l_hat_cpu": 0.00014, "l_hat_mem": 79.926275, "binding": "cpu", "desired": 1, "current": 1, "action": "warmup"}
+{"event": "capacity_ewma", "before_cpu": 1.5, "after_cpu": 1.5, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.1.4", "cpu_usage_cores": 0.001968, "cpu_utilization": 0.000984}]}
+{"event": "decision", "tick": 3, "rps": 0.198, "l_hat_cpu": 0.000481, "l_hat_mem": 274.637341, "binding": "cpu", "desired": 1, "current": 1, "action": "hold"}
+{"event": "capacity_ewma", "before_cpu": 1.5, "after_cpu": 1.5, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.1.4", "cpu_usage_cores": 0.001831, "cpu_utilization": 0.000916}]}
+{"event": "decision", "tick": 4, "rps": 191.458, "l_hat_cpu": 0.385747, "l_hat_mem": 192913.951395, "binding": "cpu", "desired": 1, "current": 1, "action": "hold"}
+{"event": "capacity_ewma", "before_cpu": 1.5, "after_cpu": 1.55, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.1.4", "cpu_usage_cores": 0.62921, "cpu_utilization": 0.314605}]}
+{"event": "decision", "tick": 5, "rps": 629.471, "l_hat_cpu": 1.524453, "l_hat_mem": 762263.671186, "binding": "cpu", "desired": 2, "current": 1, "action": "scale_up"}
+{"event": "admission_fanout", "boot": true, "pods": ["10.42.1.4"]}
+{"event": "scale_up", "from": 1, "to": 2}
+{"event": "boot_ewma", "pod": "gateb-fastapi-8556cf5b77-snrgd", "created_at": "2026-12-04T09:33:41+00:00", "ready_at": "2026-12-04T09:33:43+00:00", "observed_seconds": 2.0, "before": 10.0, "after": 8.4}
+{"event": "admission_fanout", "boot": false, "pods": ["10.42.0.8", "10.42.1.4"]}
+{"event": "capacity_ewma", "before_cpu": 1.55, "after_cpu": 1.60612, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.1.4", "cpu_usage_cores": 1.984526, "cpu_utilization": 0.94}]}
+{"event": "decision", "tick": 6, "rps": 468.033, "l_hat_cpu": 1.864762, "l_hat_mem": 932413.663121, "binding": "cpu", "desired": 2, "current": 2, "action": "hold"}
+{"event": "capacity_ewma", "before_cpu": 1.60612, "after_cpu": 1.645508, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.0.8", "cpu_usage_cores": 0.0, "cpu_utilization": 0.0}, {"pod": "10.42.1.4", "cpu_usage_cores": 1.715765, "cpu_utilization": 0.857883}]}
+{"event": "decision", "tick": 7, "rps": 606.775, "l_hat_cpu": 2.36151, "l_hat_mem": 1180788.527321, "binding": "cpu", "desired": 2, "current": 2, "action": "hold"}
+{"event": "capacity_ewma", "before_cpu": 1.645508, "after_cpu": 1.689436, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.0.8", "cpu_usage_cores": 0.02065, "cpu_utilization": 0.010325}, {"pod": "10.42.1.4", "cpu_usage_cores": 1.959701, "cpu_utilization": 0.94}]}
+{"event": "decision", "tick": 8, "rps": 36.154, "l_hat_cpu": 1.5472, "l_hat_mem": 773638.194641, "binding": "cpu", "desired": 2, "current": 2, "action": "hold"}
+{"event": "capacity_ewma", "before_cpu": 1.689436, "after_cpu": 1.720492, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.0.8", "cpu_usage_cores": 0.027637, "cpu_utilization": 0.013818}, {"pod": "10.42.1.4", "cpu_usage_cores": 0.696223, "cpu_utilization": 0.348111}]}
+{"event": "decision", "tick": 9, "rps": 28.165, "l_hat_cpu": 0.929432, "l_hat_mem": 464761.778747, "binding": "cpu", "desired": 2, "current": 2, "action": "hold"}
+{"event": "capacity_ewma", "before_cpu": 1.720492, "after_cpu": 1.748443, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.0.8", "cpu_usage_cores": 0.001798, "cpu_utilization": 0.000899}, {"pod": "10.42.1.4", "cpu_usage_cores": 0.70821, "cpu_utilization": 0.354105}]}
+{"event": "decision", "tick": 10, "rps": 28.364, "l_hat_cpu": 0.493344, "l_hat_mem": 246711.193617, "binding": "cpu", "desired": 2, "current": 2, "action": "hold"}
+{"event": "capacity_ewma", "before_cpu": 1.748443, "after_cpu": 1.773599, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.0.8", "cpu_usage_cores": 0.001834, "cpu_utilization": 0.000917}, {"pod": "10.42.1.4", "cpu_usage_cores": 0.703104, "cpu_utilization": 0.351552}]}
+{"event": "decision", "tick": 11, "rps": 27.165, "l_hat_cpu": 0.197684, "l_hat_mem": 98881.087517, "binding": "cpu", "desired": 2, "current": 2, "action": "hold"}
+{"event": "capacity_ewma", "before_cpu": 1.773599, "after_cpu": 1.796239, "before_mem": 268435456, "after_mem": 268435456, "observations": [{"pod": "10.42.0.8", "cpu_usage_cores": 0.001768, "cpu_utilization": 0.000884}, {"pod": "10.42.1.4", "cpu_usage_cores": 0.699585, "cpu_utilization": 0.349792}]}

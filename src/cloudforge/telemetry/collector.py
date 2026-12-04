@@ -5,8 +5,12 @@ from __future__ import annotations
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Callable
 
 from cloudforge.contracts.models import TelemetryWindow
+from cloudforge.telemetry.runtime_metrics import RuntimeMetrics
+
+GaugeProvider = Callable[[], RuntimeMetrics | None]
 
 _MAX_TRACKED_ROUTES = 256
 
@@ -14,13 +18,25 @@ _MAX_TRACKED_ROUTES = 256
 class TelemetryCollector:
     """Thread-safe per-route request counter with tau-window snapshots."""
 
-    def __init__(self, tau_seconds: float = 5.0) -> None:
+    def __init__(
+        self,
+        tau_seconds: float = 5.0,
+        *,
+        gauge_provider: GaugeProvider | None = None,
+    ) -> None:
         self.tau_seconds = tau_seconds
+        self.gauge_provider = gauge_provider
         self._lock = threading.Lock()
         self._total_counts: dict[tuple[str, str, str], int] = defaultdict(int)
         self._window_counts: dict[str, int] = defaultdict(int)
         self._window_unknown: int = 0
         self._window_start_ts: float = time.monotonic()
+        self._shed_total: int = 0
+
+    def record_shed(self) -> None:
+        """Record one admission-control rejection."""
+        with self._lock:
+            self._shed_total += 1
 
     def record(self, framework: str, method: str, template_path: str) -> None:
         """Increment total and current-window counters for a canonical route."""
@@ -68,4 +84,41 @@ class TelemetryCollector:
                     f'cloudforge_route_requests_total{{framework="{fw}",'
                     f'method="{method}",route="{route}"}} {cnt}'
                 )
+            lines.append(
+                "# HELP cloudforge_requests_shed_total Admission-control 429 responses."
+            )
+            lines.append("# TYPE cloudforge_requests_shed_total counter")
+            lines.append(f"cloudforge_requests_shed_total {self._shed_total}")
+        if self.gauge_provider is not None:
+            metrics = self.gauge_provider()
+            if metrics is not None:
+                lines.extend(
+                    [
+                        "# HELP cloudforge_pod_cpu_usage_usec Cumulative cgroup CPU usage.",
+                        "# TYPE cloudforge_pod_cpu_usage_usec counter",
+                        f"cloudforge_pod_cpu_usage_usec {metrics.cpu_usage_usec}",
+                        "# HELP cloudforge_pod_memory_working_set_bytes Current cgroup memory.",
+                        "# TYPE cloudforge_pod_memory_working_set_bytes gauge",
+                        (
+                            "cloudforge_pod_memory_working_set_bytes "
+                            f"{metrics.memory_working_set_bytes}"
+                        ),
+                    ]
+                )
+                if metrics.cpu_quota_cores is not None:
+                    lines.extend(
+                        [
+                            "# HELP cloudforge_pod_cpu_quota_cores Effective CPU quota.",
+                            "# TYPE cloudforge_pod_cpu_quota_cores gauge",
+                            f"cloudforge_pod_cpu_quota_cores {metrics.cpu_quota_cores}",
+                        ]
+                    )
+                if metrics.memory_limit_bytes is not None:
+                    lines.extend(
+                        [
+                            "# HELP cloudforge_pod_memory_limit_bytes Effective memory limit.",
+                            "# TYPE cloudforge_pod_memory_limit_bytes gauge",
+                            f"cloudforge_pod_memory_limit_bytes {metrics.memory_limit_bytes}",
+                        ]
+                    )
         return "\n".join(lines) + "\n"

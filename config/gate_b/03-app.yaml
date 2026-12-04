@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateb-fastapi
+  namespace: cloudforge-gateb
+  labels:
+    app: gateb-fastapi
+    gateb-run: gateb-1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gateb-fastapi
+  template:
+    metadata:
+      labels:
+        app: gateb-fastapi
+        gateb-run: gateb-1
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: cloudforge/gateb-fastapi:gateb
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+          env:
+            - name: CF_C_MAX_CPU
+              value: "1.5"
+            - name: CF_CPU_SECONDS_PER_REQUEST
+              value: "0.0036"
+            - name: CF_SERVICE_TIME_SECONDS
+              value: "0.04"
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateb-fastapi
+  namespace: cloudforge-gateb
+  labels:
+    app: gateb-fastapi
+spec:
+  type: ClusterIP
+  selector:
+    app: gateb-fastapi
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000

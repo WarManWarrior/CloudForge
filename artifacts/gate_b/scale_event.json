@@ -1,0 +1,16 @@
+{
+  "replicas_after": 2,
+  "scale_events": [
+    {
+      "event": "scale_up",
+      "from": 1,
+      "to": 2
+    }
+  ],
+  "initial_pods": [
+    "gateb-fastapi-8556cf5b77-td9ll"
+  ],
+  "new_pods": [
+    "gateb-fastapi-8556cf5b77-snrgd"
+  ]
+}
