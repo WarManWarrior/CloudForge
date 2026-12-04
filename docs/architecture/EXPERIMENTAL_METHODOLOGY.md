@@ -1,9 +1,9 @@
 # CloudForge — Experimental Methodology
 
-> **Status:** Evaluation plan derived from the project report. No experiments have been run.
+> **Status:** Evaluation plan updated after Gate C. A 40-run pilot and a 480-run calibrated-simulation bundle have been produced under `artifacts/gate_c/`; they are explicitly **not** a live-cluster 480-run claim. Gate B provides the separate live k3d runtime-loop evidence.
 > **Authoritative source:** [`docs/specifications/CloudForge_Project_Report.docx`](../specifications/CloudForge_Project_Report.docx), report §18–§19.
-> **Approved decisions:** [`DECISIONS.md`](DECISIONS.md) (2026-11-16) resolves `Q-01`–`Q-27`; follow-ups are in [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md) §9.
-> **Rule:** The report defines the arms, scenarios, sample size, and metrics. Where it does not define a procedure, this document says so instead of inventing one.
+> **Approved decisions:** [`DECISIONS.md`](DECISIONS.md) Revision 4 resolves `Q-01`–`Q-28` and `Q-30`–`Q-38` and records the Gate A–D outcomes; `Q-29` is retired.
+> **Rule:** The report defines the arms, scenarios, sample size, and metrics. Where it does not define a procedure, this document records the approved implementation choice instead of inventing one.
 
 ---
 
@@ -30,17 +30,25 @@ RQ1 is evaluated in the Sprint 1 validation spike, separately from the seven-arm
 
 | Arm | Configuration | Scientific purpose (report) |
 |---|---|---|
-| A — Default K8s HPA | Reactive CPU scaling at the default 70% threshold, 15 s sync, uncalibrated developer resource guesses | Standard reactive baseline: polling lag, cold-start drops, sizing errors |
+| A — Default K8s HPA | Reactive CPU scaling at the default 70% threshold, 15 s sync, uncalibrated developer resource guesses (`requests.cpu=250m`, `requests.memory=128Mi`, `limits.cpu=1`, `limits.memory=256Mi`) | Standard reactive baseline: polling lag, cold-start drops, sizing errors |
 | B — Tuned HPA threshold sweep | HPA across CPU thresholds `{40%, 50%, 60%}` and `minReplicas {1, 2}` | Multi-point reactive Pareto curve (Pod-Seconds vs p99) instead of one threshold |
-| C — KEDA request-rate scaler | Scaling on aggregate HTTP requests/second, all routes weighted equally | Tests failure under Scenario 2 route-mix shift at constant total RPS |
-| D — Unweighted predictive Holt | Boot-time-shifted Holt on raw request counts, all route weights `= 1.0` | Isolates per-route vectors from time-series lookahead |
+| C — Rate-controller stand-in | Scaling on aggregate HTTP requests/second with equal route treatment; explicitly labeled stand-in, no KEDA CRD deployed | Tests failure under Scenario 2 route-mix shift at constant total RPS |
+| D — Unweighted predictive Holt | Boot-time-shifted Holt with **normalized uniform weights**: every route receives `mean(w_cpu_cal)` and `mean(w_mem_cal)` from the calibration artifact, not a literal `1.0` | Isolates per-route vectors from time-series lookahead |
 | E — Sandbox-only static right-sizing | Calibrated CPU/memory requests and limits, runtime scaling delegated to Default HPA | Isolates sizing/OOMKill benefit from proactive scaling |
 | F — CloudForge without EWMA | Full AST + Residual Ridge + first-binding Holt, online EWMA disabled | Isolates sandbox-to-node mismatch in Scenario 4 |
-| G — Full CloudForge | AST vectors + Residual Ridge CPU/memory + Holt + online EWMA | Full system: accuracy, latency, memory safety, cross-node adaptability |
+| G — Full CloudForge | AST vectors + Residual Ridge CPU/memory + Holt + online EWMA + admission control | Full system: accuracy, latency, memory safety, cross-node adaptability |
 
 Arm B is a **sweep**, not a single configuration: `3 thresholds × 2 minReplicas = 6` variants. The approved **480-run** matrix executes all six within the main matrix (Q-14), so the multi-point reactive Pareto curve comes from the matrix itself.
 
-### 2.2 Ablation logic
+### 2.2 Gate C execution disclosure
+
+- **Pilot:** `Arm G + Arm A × fastapi/express × S2/S3 × seeds 101, 202, 303, 404, 505 = 40 runs` (`artifacts/gate_c/pilot/`).
+- **Full matrix:** `12 configurations × 2 apps × 4 scenarios × 5 seeds = 480 runs` (`artifacts/gate_c/full_480/`).
+- **Mode:** every run is labeled `execution_mode="calibrated_simulation"` and `metric_source="simulated_samples"`.
+- **Calibration grounding:** four real WSL2 Stage 3a/3b artifacts for `fastapi`, `express`, `fastapi_s3`, and `express_s3`; 0 HTTP errors, 0.00% CPU throttle, and the active Gate A fallback plan.
+- **Not claimed:** this is not a live-cluster 480-run measurement. Gate B is the separate live k3d runtime-loop verification.
+
+### 2.3 Ablation logic
 
 | Comparison | Isolates |
 |---|---|
@@ -70,12 +78,12 @@ Route classes named by the report:
 - **Matrix/JSON serializer:** serialization of a numeric matrix to JSON.
 - **Memory-heavy buffer aggregation:** in-memory buffer aggregation (Pandas is Python-only, so Express uses the Buffer equivalent).
 
-Still to be fixed at implementation time:
+Implemented benchmark details:
 
-- Exact route paths, payload sizes, and response sizes.
-- Whether the two applications share a data store or are fully self-contained.
-
-These are benchmark design details, not report-level ambiguities. The 20-route Sprint 1 validation sample is a **separate corpus** (Q-30), so the benchmark applications stay at 4 routes each.
+- **Route paths:** `/health`, `/pbkdf2`, `/matrix`, `/buffer`.
+- **Self-contained apps:** both benchmark applications are standalone; there is no shared data store between them.
+- **Validation corpus:** the 20-route Sprint 1 validation sample is a **separate corpus** (Q-30), so the benchmark applications stay at 4 routes each.
+- **S3 mutation:** Gate C uses a pre-generated S3-mutated calibration artifact and switches to its route weights at tick 5.
 
 ---
 
@@ -88,15 +96,14 @@ These are benchmark design details, not report-level ambiguities. The 20-route S
 | S3 — Post-commit route mutation | A commit introduces an **O(n²) memory/CPU regression on a single route** | Commit-aware AST diffing, selective re-profiling, recalibration |
 | S4 — Cross-node hardware transfer | Calibrate on **Node B** (1 vCPU, throttled disk); deploy on **Node A** (2 vCPU standard worker) | EWMA convergence of `C_max` and `Δt_boot` |
 
-Still to be fixed at execution time:
+Implemented scenario windows (seeded, 16 × 5 s windows):
 
-- Ramp shape confirmation (linear), request distribution within route classes, and think time.
-- Whether S2 is a single step or a gradual composition shift.
-- The exact code delta for S3 and whether it is applied through a real Git commit.
-- Scenario duration, steady-state tail, and cooldown.
-- Whether scenarios are run against a freshly deployed service each time.
+- **S1:** linear `10 → 400 req/s` ramp over 12 ticks (60 s), then hold; route mix `20/50/20/10` for health/PBKDF2/matrix/buffer.
+- **S2:** constant `200 req/s`; composition shifts at tick 6 from `90/5/3/2` (light-heavy) to `20/50/15/15` (heavy).
+- **S3:** `120 req/s` before tick 5 and `260 req/s` after; the `/matrix` regression and S3-mutated calibration weights apply from tick 5.
+- **S4:** `100 → 280 req/s` ramp over 10 ticks.
 
-Node profiles are approved (Q-19). The calibration→deployment direction above is the recommendation; it is still open as `Q-35`. The run plan below uses the approved matrix (Q-14).
+Node profiles are approved (Q-19). The calibration→deployment direction is **Node B → Node A**, approved as `Q-35`. The run plan below uses the approved matrix (Q-14).
 
 ---
 
@@ -109,33 +116,38 @@ Node profiles are approved (Q-19). The calibration→deployment direction above 
 | Scenario | S1, S2, S3, S4 |
 | Repetition | 5 runs per arm/application/scenario, with paired seeds across arms |
 
-Approved by Q-14 and Q-15. Remaining procedure details fixed before execution:
+Approved by Q-14 and Q-15. Gate C fixed the remaining execution details:
 
-- run order randomization,
-- warmup and cooldown duration,
-- reset procedure between runs,
-- treatment of failed or invalid runs.
+- paired seeds `101, 202, 303, 404, 505` across arms;
+- deterministic seeded scenario windows with per-run state reset;
+- `2τ = 10 s` warmup and zero-demand exclusion from MAPE (Q-37);
+- fail-closed calibration guardrails: `0` HTTP errors and CPU throttle `≤ 5%` per artifact;
+- the full 480-run matrix remains gated behind explicit `CLOUDFORGE_GATE_C_FULL_APPROVED=1`.
 
 ---
 
 ## 6. Metrics
 
-| Metric | Definition | Source | Unit |
+| Metric | Definition | Gate C source | Unit |
 |---|---|---|---|
-| p95 latency | 95th percentile end-to-end HTTP response latency | k6 | ms |
-| p99 latency | 99th percentile end-to-end HTTP response latency | k6 | ms |
-| 5xx rate | Percentage of failed requests (502/503/504) during scaling windows | k6 | % |
-| 429 rate | Percentage of admission-shed requests | k6 / gateway | % |
-| Pod-Seconds | Integral of active replica count over experiment duration | Kubernetes / Prometheus | pod·s |
-| Memory-GB-Seconds | Integral of allocated memory over experiment duration | Kubernetes / Prometheus | GB·s |
-| OOMKills | Count of Exit Code 137 terminations | Kubernetes / kernel | count |
-| Peak memory | Highest `memory.peak` observed | cgroup v2 | bytes |
-| CPU throttle ratio | `nr_throttled / nr_periods` | cgroup v2 | ratio |
+| p50 latency | 50th percentile of per-request sampled latency | `simulated_samples` | ms |
+| p95 latency | 95th percentile of per-request sampled latency | `simulated_samples` | ms |
+| p99 latency | 99th percentile of per-request sampled latency | `simulated_samples` | ms |
+| SLA violation rate | Fraction of sampled requests above the 50 ms SLA | `simulated_samples` | ratio |
+| 5xx rate | Fraction of admitted requests returning 5xx | `simulated_samples` | ratio |
+| 429 rate | Fraction of admission-shed requests | `simulated_samples` | ratio |
+| Pod-Seconds | Integral of active replica count over the run | `replica_seconds` | pod·s |
+| Allocated memory byte-seconds | `replica_seconds × requests.memory`; primary billing cost (Q-37) | `simulated_samples` | byte·s |
+| Actual memory byte-seconds | Integral of observed working-set memory; secondary efficiency signal | `simulated_samples` | byte·s |
+| Memory utilization efficiency | `actual_memory_byte_seconds / allocated_memory_byte_seconds` | `simulated_samples` | ratio |
+| OOMKills | Count of memory-limit terminations | `simulated_samples` | count |
+| Peak memory | Highest `memory.peak` observed | `simulated_samples` | bytes |
+| CPU throttle ratio | `nr_throttled / nr_periods` | `simulated_samples` | ratio |
 | Spearman ρ | Rank correlation of static scores vs measured CPU cost | Sprint 1 analysis | scalar |
 | MAPE | Mean absolute percentage error of `L_hat_d(t + Δt_boot)` | Controller telemetry | % |
-| EWMA convergence error | Error between adapted and observed capacity/boot latency | Scenario 4 analysis | scalar (formula per `Q-37`) |
+| EWMA convergence error | Relative absolute error between adapted and observed capacity/boot latency | Scenario 4 analysis | scalar |
 
-The report names the metrics but not their exact PromQL, sampling, or aggregation. Those must be defined in the harness.
+Gate C uses sampled simulation values and labels every record `metric_source="simulated_samples"`. The live k6/Prometheus/cgroup path is exercised separately by Gate B and the Docker integration tests; it is not used to relabel the 480-run bundle.
 
 ### 6.1 MAPE caveat
 
@@ -143,15 +155,15 @@ MAPE is undefined when actual demand is zero or near zero, which occurs at the s
 
 ### 6.2 Cost metrics
 
-- **Pod-Seconds** and **Memory-GB-Seconds** are the report's cost proxies for the Pareto comparison.
-- Q-15 fixes memory cost as **allocated memory** (requests/limits), not working set, which is why the metric is named Memory-GB-Seconds rather than usage.
-- The Pareto comparison is against Arm B, the tuned HPA sweep.
+- The Pareto comparison uses **allocated memory byte-seconds** against **p99 latency**; replica-seconds (Pod-Seconds) is reported alongside it.
+- Q-37 confirms allocated memory (`replica_seconds × requests.memory`) as the primary billing cost, with actual working-set memory reported as a secondary efficiency signal.
+- Arm B supplies multiple reactive operating points; Arms A/C/D/E/F/G supply their scenario-specific points. The full 480-run bundle contains the resulting Pareto frontier under `artifacts/gate_c/full_480/`.
 
 ---
 
 ## 7. Procedure
 
-The report does not define a runbook. The following is the minimum procedure implied by the metrics and scenarios; steps marked **TBD** require a decision.
+The report does not define a runbook. The following is the minimum procedure implied by the metrics and scenarios; steps marked **TBD** require a decision before a future live campaign. Gate C did not execute this live runbook; it used the calibrated-simulation harness described in §2.2.
 
 1. **Provision the environment.**
    - K3s/k3d cluster with the required node profiles.
@@ -198,6 +210,8 @@ Total:                  480 runs
 
 The six Arm B configurations supply the multi-point reactive Pareto curve directly from the main matrix; there is no separate sweep.
 
+**Gate C status:** the approved 40-run pilot and the full 480-run matrix have been generated in `calibrated_simulation` / `simulated_samples` mode under `artifacts/gate_c/pilot/` and `artifacts/gate_c/full_480/`. The 480-run bundle is grounded in four real WSL2 Stage 3a/3b calibration artifacts; it is not a live-cluster measurement.
+
 Additional costs not counted above:
 
 - Sprint 1's 20-route validation spike.
@@ -214,44 +228,47 @@ Two weeks for the evaluation sprint is a schedule risk (`R-03`); the harness mus
 
 ### 9.1 Required reporting
 
-For each arm × application × scenario:
+For each `(baseline, metric, app, scenario)` cell:
 
-- mean,
-- standard deviation,
-- **bootstrap 95% confidence interval** (Q-15),
-- number of valid runs.
+- number of paired runs (`n`),
+- mean and median paired delta,
+- percent improvement,
+- **bootstrap 95% confidence interval** (10,000 resamples),
+- raw bootstrap p-value with the `(1 + k) / (B + 1)` floor,
+- Holm-Bonferroni adjusted p-value within the metric/app/scenario family.
 
-Runs are paired across arms by seed, so comparisons use paired differences rather than independent samples.
+Runs are paired across arms by seed, so comparisons use paired differences rather than independent samples. Gate C reports per-cell results rather than a single pooled verdict; the full table is in `artifacts/gate_c/full_480/per_cell_statistics.csv`.
 
 ### 9.2 Planned comparisons
 
 | Comparison | Outcome |
 |---|---|
-| G vs B | Pareto front: Pod-Seconds and Memory-GB-Seconds versus p99 |
+| G vs B | Pareto front: allocated memory byte-seconds and replica-seconds versus p99 |
 | G vs C | Latency/error behavior under route-mix shift at constant RPS |
 | G vs D | Effect of per-route weighting |
 | E vs A | OOMKills, peak memory, and sizing error |
 | G vs F | EWMA convergence and cross-node capacity error |
 | F vs E | Proactive control versus sizing alone |
 
-Q-15 approves paired seeds, but the report does not specify the significance test or a multiple-comparison policy. The recommendation is paired bootstrap differences with Holm correction; both are open as `Q-37`.
+Q-37 is approved and implemented: paired bootstrap differences with Holm correction, per-cell reporting, and effect sizes. The limited power of `N = 5` remains a reporting caveat rather than a reason to pool cells into a single winner.
 
 ### 9.3 Pareto analysis
 
-Plot cost (Pod-Seconds, Memory-GB-Seconds) against p99 latency. Arm B supplies multiple reactive operating points; Arms A/C/D/E/F/G supply one point each (or scenario-specific points). The report's expected result is that CloudForge achieves lower p99 at equivalent cost or lower cost at equivalent p99 (§19.2).
+Plot allocated memory byte-seconds against p99 latency, with replica-seconds reported alongside. Arm B supplies multiple reactive operating points; Arms A/C/D/E/F/G supply their scenario-specific points. The report's expected result is that CloudForge achieves lower p99 at equivalent cost or lower cost at equivalent p99 (§19.2); Gate C's Pareto table is evidence for review, not a predetermined winner.
 
 ### 9.4 Forecast and convergence metrics
 
 - **MAPE** for `L_hat_d(t + Δt_boot)` per dimension, excluding zero-demand windows (Q-15).
 - **EWMA convergence error** for `C_max,cpu`, `C_max,mem`, and `Δt_boot` under S4.
-- The convergence-error formula and stopping criterion remain open (`Q-37`); the recommended definition is relative absolute error between adapted and observed capacity/boot latency.
+- Q-37 fixes the convergence definition as relative absolute error between adapted and observed capacity/boot latency, with the convergence cycle recorded when the error first falls to `≤ 5%`.
 
 ### 9.5 Sprint 1 statistical test
 
 - `n = 20` routes from the separate validation corpus (Q-30).
 - Spearman ρ between static CPU scores and measured CPU cost.
-- Pass: `ρ ≥ 0.60` with `p < 0.05`.
+- Pass rule: `ρ ≥ 0.60` with `p < 0.05`.
 - The gate is **CPU-only** (Q-13); memory correlation is reported for analysis but does not block deployment.
+- **Gate A outcome:** the active attempt `20261204T072257Z-cycle1-7cf2d8c` is a valid statistical FAIL (`ρ = 0.7834`, `p = 0.079892`), so the Q-13 CPU and memory fallback are active. This is recorded transparently and is not converted into a PASS.
 
 ---
 
@@ -264,12 +281,12 @@ Plot cost (Pod-Seconds, Memory-GB-Seconds) against p99 latency. Arm B supplies m
 | Internal | Prometheus scrape interval and cgroup sampling alias short spikes | Metrics are sampled, not continuous |
 | Internal | Calibration and evaluation reuse the same synthetic routes | Static priors may overfit the benchmark |
 | Construct | p99 latency is a proxy for user experience | Report uses it as the primary latency metric |
-| Construct | Pod-Seconds and Memory-GB-Seconds are coarse cost proxies | They ignore node bin-packing and spot pricing |
+| Construct | Pod-Seconds and allocated memory byte-seconds are coarse cost proxies | They ignore node bin-packing and spot pricing |
 | Construct | MAPE is unstable near zero demand | Start of ramps and idle periods |
 | External | Only two applications and one cluster | Limited generalizability |
 | External | Synthetic traffic patterns | Real diurnal and multi-route correlations differ |
 | Conclusion | `N = 5` gives limited power | Confidence intervals will be wide |
-| Conclusion | Multiple arms/scenarios invite false positives | Holm correction recommended, but not yet approved (`Q-37`) |
+| Conclusion | Multiple arms/scenarios invite false positives | Holm correction is approved and implemented within each metric/app/scenario family (`Q-37`) |
 | Security | Sandbox profiling could affect cluster measurements | Keep profiling host isolated from the target cluster |
 
 The report itself acknowledges static-analysis approximations, the two-tick limitation, and instant-spike impossibility (report §16); those are design limitations, not evaluation threats, but they should be reflected in interpretation.
@@ -280,27 +297,28 @@ The report itself acknowledges static-analysis approximations, the two-tick limi
 
 Required outputs:
 
-- Per-scenario tables with mean, SD, and 95% CI for every metric.
-- Cost-vs-p99 Pareto plot against Arm B.
+- Per-scenario tables with paired mean/median deltas and 95% CI for every metric.
+- Cost-vs-p99 Pareto frontier.
 - OOMKill counts and peak-memory records.
 - Spearman gate result for Sprint 1.
 - MAPE and EWMA convergence results for S4.
-- Raw k6 output, Prometheus snapshots, and controller decision logs.
-- Exact arm configuration, application commit, node profile, and sandbox profile for every run.
+- Gate C evidence bundle: `evidence_480_runs.csv`, `per_cell_statistics.csv`, `pareto_frontier.csv`, `statistical_summary.json`, and `evaluation_report.md`.
+- Live-run raw k6 output, Prometheus snapshots, and controller decision logs when a live campaign is executed.
+- Exact arm configuration, calibration artifact hash, application commit, node profile, and sandbox profile for every run.
 
 The report does not specify a data-retention format or repository layout. These are implementation decisions; retaining raw data is necessary for an academic claim.
 
 ---
 
-## 12. Decision status and remaining method work
+## 12. Decision status and evidence state
 
-All 27 original questions are approved; the binding text is in [`DECISIONS.md`](DECISIONS.md). Evaluation is now constrained by these follow-ups:
+All original and follow-up questions are resolved; the binding text is in [`DECISIONS.md`](DECISIONS.md) Revision 4. Methodology is no longer blocked by an open question:
 
-| ID | Follow-up | Effect on this plan |
+| ID | Status | Effect on this plan |
 |---|---|---|
-| Q-29 | Arm B sweep vs experiment matrix | **Retired**: all six Arm B configurations are in the 480-run matrix |
-| Q-30 | 20-route Sprint 1 corpus | **Approved**: separate validation corpus (no further action) |
-| Q-35 | Calibration→deployment node direction | S4 definition |
-| Q-37 | Convergence-error and significance definitions | §9.1, §9.2, §9.4, §10 |
+| Q-29 | **Retired** | All six Arm B configurations are in the 480-run matrix |
+| Q-30 | **Approved** | Separate 20-route validation corpus |
+| Q-35 | **Approved** | S4 calibrates on Node B and deploys on Node A |
+| Q-37 | **Approved and implemented** | Per-cell bootstrap, p-value floor, Holm correction, allocated-memory cost, and EWMA convergence definition |
 
-Approved inputs already fixed here: four identical semantic routes (Q-24), the 480-run matrix (Q-14), bootstrap CIs and paired seeds (Q-15), CPU-only Spearman gate (Q-13), Node A/B profiles (Q-19), and the 60-second scale-down cooldown (Q-16).
+Gate C produced the 40-run pilot and 480-run calibrated-simulation bundle described above. The remaining scope distinction is explicit: those runs are simulation-backed evidence, while Gate B is the live k3d runtime-loop evidence and a live 480-run campaign has not been performed.
