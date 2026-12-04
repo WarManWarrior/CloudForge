@@ -1,7 +1,7 @@
 # CloudForge — Approved Decisions
 
 > **Status:** Finalized and approved by the Lead Engineer.
-> **Recorded:** 2026-11-16. **Revision 2:** 2026-11-16 (final technical decisions). **Revision 3:** 2026-11-29 (Sprint 1–8 reconciliation: `Q-28` and `Q-31`–`Q-38` approved; Sprint 1 Layer 0 holdout gate recorded).
+> **Recorded:** 2026-11-16. **Revision 2:** 2026-11-16 (final technical decisions). **Revision 3:** 2026-11-29 (Sprint 1–8 reconciliation: `Q-28` and `Q-31`–`Q-38` approved; Sprint 1 Layer 0 holdout gate recorded). **Revision 4:** 2026-12-04 (post-audit Gate A–D reconciliation: valid Gate A statistical FAIL with Q-13 fallback active, Gate B live k3d PASS, Gate C calibrated-simulation evidence, Gate D hardening invariants).
 > **Source:** Lead Engineer documents *"CloudForge — Decisions and Technical Resolutions"* and *"CloudForge — Final Approved Technical Decisions (Q-01 to Q-27)"*. Where the two differ, **Revision 2 is authoritative**.
 > **Authority:** This file resolves `Q-01`–`Q-27` in [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md). It also records the approval of follow-up `Q-30` and the retirement of `Q-29`. The project report remains authoritative except where a deliberate deviation is recorded here. Any remaining ambiguity is tracked as a **follow-up** (`Q-28` onward) and is not silently assumed.
 
@@ -82,10 +82,15 @@ These values are approved as Day-One defaults and must live in configuration, no
 
 `Q-30` was **approved** prior to Sprint 1, `Q-29` was **retired**, and **`Q-28` and `Q-31`–`Q-38` are now all approved** as of Revision 3 (2026-11-29). No open questions remain.
 
-### Sprint 1 Layer 0 Validation Gate — **PASSED (Cycle 2 Holdout)**
+### Sprint 1 Layer 0 Validation Gate — **VALID STATISTICAL FAIL; Q-13 FALLBACK ACTIVE**
 
-- **Cycle 1 (`corpus/`, 20 routes):** `ρ_cpu = 0.5488` (`p = 0.012224`, FAIL), revealing cross-runtime V8 vs. Uvicorn baseline shift and synchronous `Buffer.alloc` zero-fill CPU cost.
-- **Cycle 2 One-Shot Holdout (`corpus_holdout/`, 20 unseen routes):** Pre-registered Express normalization + `Buffer.alloc` zero-fill weighting with Python `F_cpu`/`F_mem` frozen (`5761136`), yielding **`ρ_cpu = 0.6888` (`p = 0.000784`)** with **0 HTTP errors** (`PASS`).
+- **Active attempt:** `20261204T072257Z-cycle1-7cf2d8c`.
+- **Status:** `valid=true`, `passed=false`, `status=valid_fail`.
+- **CPU result:** `ρ_cpu = 0.7834`, `p(threshold) = 0.079892`; per-framework `ρ = [0.7632, 0.8924]`.
+- **Gate rule:** the pre-registered rule requires `ρ ≥ 0.60` **and** `p < 0.05`; the attempt therefore FAILS.
+- **Q-13 fallback:** `fallback.cpu = true` and `fallback.memory = true`. Memory diagnostic: `ρ_mem = 0.4912`, `p(threshold) = 0.682332`.
+- **Cycle 2:** skipped by Lead Engineer decision (Path 1). The earlier “one-shot holdout PASS” wording is superseded by this transparent attempt-log record; no PASS is claimed.
+- **Evidence:** `artifacts/sprint1/LATEST.json` and the active attempt artifacts.
 
 ### Q-28 — Does `γ = 0.1` replace the report's `γ = 0.2` for `Δt_boot`? — **APPROVED (Option 1)**
 
@@ -171,7 +176,59 @@ Confirmed: `y_mem[t] = ∫ (M(t) − M_idle)+ dt` (byte-seconds) with request-co
 
 ---
 
-## 4. Documentation reconciliation checklist
+## 4. Gate A–D reconciliation (Revision 4, 2026-12-04)
+
+Revision 4 records the post-audit execution outcomes. It does not reopen `Q-01`–`Q-38`; where it differs from earlier prose, this section and the corrected Sprint 1 record above are authoritative.
+
+### Gate A — Layer 0 validation outcome
+
+- The active attempt is `20261204T072257Z-cycle1-7cf2d8c`, a **valid statistical FAIL** (`valid=true`, `passed=false`, `status=valid_fail`).
+- The CPU gate requires `ρ ≥ 0.60` and `p < 0.05`; the attempt reports `ρ_cpu = 0.7834` and `p(threshold) = 0.079892`.
+- `fallback.cpu = true` and `fallback.memory = true` are active. Downstream calibration and evaluation consume this fallback plan rather than inventing priors.
+- Cycle 2 was skipped by Lead Engineer decision (Path 1). This is an attempt-log record, not a PASS.
+
+### Gate B — live k3d runtime-loop verification
+
+- Local `cloudforge-gateb` k3d cluster with `k3s v1.35.5-k3s1`; evidence under `artifacts/gate_b/`.
+- Verified health/metrics endpoints, controller scale-up, boot-window admission fan-out with HTTP `429` and `Retry-After: 5`, boot-latency EWMA, capacity EWMA, per-pod route counters, and egress denial for cloud metadata, public internet, and IPv6 link-local.
+- This is a **live runtime-loop PASS**, separate from the calibrated-simulation evaluation in Gate C.
+
+### Gate C — corrected Q-14 Revision 2 evaluation
+
+The approved 12 configurations are:
+
+| Label | Configuration |
+|---|---|
+| Arm A | Default Kubernetes HPA at 70%, `minReplicas=1`, uncalibrated developer resource guesses (`requests.cpu=250m`, `requests.memory=128Mi`, `limits.cpu=1`, `limits.memory=256Mi`). |
+| Arm B | Six sweep points: CPU thresholds `{40%, 50%, 60%}` × `minReplicas {1, 2}`. |
+| Arm C | Clearly labeled rate-controller stand-in; no KEDA CRD is deployed. |
+| Arm D | Predictive Holt with **normalized uniform weights**: every route receives `mean(w_cpu_cal)` and `mean(w_mem_cal)` from the calibration artifact, not a literal `1.0`. |
+| Arm E | Calibrated resources with default Kubernetes HPA. |
+| Arm F | CloudForge with calibrated resources and first-binding Holt, online EWMA disabled. |
+| Arm G | Full CloudForge with calibrated resources, first-binding Holt, online EWMA, and admission control. |
+
+Evidence and disclosure:
+
+- **Calibration inputs:** four real Stage 3a/3b artifacts generated in WSL2 for `fastapi`, `express`, `fastapi_s3`, and `express_s3` under `artifacts/gate_c/calibration/`; 0 HTTP errors, 0.00% CPU throttle, Gate A fallback active, `route_weights_source="stage3b_residual_ridge"`.
+- **Pilot:** `Arm G + Arm A × fastapi/express × S2/S3 × seeds 101, 202, 303, 404, 505 = 40 runs` under `artifacts/gate_c/pilot/`.
+- **Full matrix:** `12 configurations × 2 apps × 4 scenarios × 5 seeds = 480 runs` under `artifacts/gate_c/full_480/`.
+- **Execution mode:** every run is explicitly labeled `execution_mode="calibrated_simulation"` and `metric_source="simulated_samples"`. This is not a live-cluster 480-run claim.
+- **S3:** base calibration weights are used through tick 4; the S3-mutated calibration weights are applied from tick 5.
+- **Statistics:** per-`(baseline, metric, app, scenario)` cells, paired bootstrap intervals, `p = (1 + k) / (B + 1)` floor, and Holm-Bonferroni correction within each metric/app/scenario family.
+
+### Gate D — security, packaging, config, and CI invariants
+
+- **Input trust boundary:** `app_name`, `namespace`, `secret_name`, env keys, probe paths, image repository/tags, entrypoints, ports, and replica counts are validated; rendered YAML/Dockerfile/CI scalars use JSON-safe serialization.
+- **Build context:** a generated `.dockerignore` is part of Phase 1, and `ensure_build_context()` fails closed unless `.env`, `.env.*`, `.envrc`, and `.git` are excluded.
+- **Admission auth:** `/internal/admission` and `/internal/status` require `X-CloudForge-Token`, compared with `secrets.compare_digest`; missing or empty tokens return `401`.
+- **Manifest hardening:** generated Deployments include a `startupProbe`, `automountServiceAccountToken: false`, ConfigMap/Secret env separation with empty Secret placeholders plus a warning, and calibration provenance annotations.
+- **Config:** `src/cloudforge/config/` is the typed loader and bundled defaults source; root `config/defaults.yaml` is kept byte-identical by test.
+- **Packaging:** Jinja templates, Express middleware, and YAML defaults are package data; `flask` and `starlette` are declared runtime dependencies; wheel build/import smoke passes.
+- **CI:** `uv.lock` is checked in; marker-based unit/integration/docker/k3d/node/package selection replaces brittle `-k` filters; the coverage floor is 75% against a measured 77% unit baseline.
+
+---
+
+## 5. Documentation reconciliation checklist
 
 When these decisions are applied to the architecture documents:
 
@@ -185,3 +242,7 @@ When these decisions are applied to the architecture documents:
 - [x] Resolve the Sprint 1 gap as a separate 20-route validation corpus (Q-30 approved).
 - [x] Update the product name to CloudForge.
 - [x] Resolve Q-28 and Q-31 through Q-38 before their layers are implemented (completed in Revision 3, 2026-11-29).
+- [x] Record Gate A as a valid statistical FAIL with Q-13 CPU/memory fallback (Revision 4).
+- [x] Record Gate B live k3d runtime-loop PASS (Revision 4).
+- [x] Record Gate C Q-14 Revision 2 arms, Arm D normalized uniform weights, and calibrated-simulation disclosure (Revision 4).
+- [x] Record Gate D security, manifest, config, packaging, and CI invariants (Revision 4).

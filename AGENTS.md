@@ -2,14 +2,29 @@
 
 ## Current repo state
 
-- CloudForge is a greenfield Python 3.11+ platform. No application source, package
-  manifest, lockfile, CI workflow, formatter, linter, or application test runner
-  has been committed yet.
-- Do not invent build or test commands. When an application manifest lands, read
-  it, run the commands it defines, and record those commands here.
-- When scaffolding, prefer `pyproject.toml` and a standard Python toolchain. Do
-  not add a `package.json` for CloudForge itself; JavaScript/TypeScript belongs to
+- CloudForge is an implemented Python 3.11+ platform. Application source lives
+  under `src/cloudforge`; `pyproject.toml`, `uv.lock`, the GitHub Actions workflow,
+  Ruff configuration, pytest suites, benchmark apps, corpora, and Gate evidence
+  are committed.
+- Use the commands defined by `pyproject.toml` and CI rather than inventing new
+  ones: `ruff check src tests`, `python -m pytest -m unit -q`,
+  `python -m pytest -m "integration and not docker and not k3d and not node" -q`,
+  `python scripts/wheel_smoke.py`, and `uv lock --check`.
+- CloudForge itself has no `package.json`; JavaScript/TypeScript belongs to
   analyzed Express workloads and benchmark applications.
+
+## Current gate status
+
+- **Gate A:** the active attempt `20261204T072257Z-cycle1-7cf2d8c` is a **valid
+  statistical FAIL** (`valid=true`, `passed=false`, `status=valid_fail`); Q-13 CPU
+  and memory fallback are active.
+- **Gate B:** live k3d runtime-loop smoke **PASS**; evidence is under
+  `artifacts/gate_b/`.
+- **Gate C:** 40-run pilot and 480-run bundle produced in
+  `calibrated_simulation` / `simulated_samples` mode; evidence is under
+  `artifacts/gate_c/`. This is not a live-cluster 480-run claim.
+- **Gate D:** security, manifest, configuration, packaging, and CI hardening
+  merged; see `DECISIONS.md` Revision 4.
 
 ## Authoritative specification
 
@@ -17,9 +32,10 @@ The primary specification is:
 
 `docs/specifications/CloudForge_Project_Report.docx`
 
-`docs/architecture/DECISIONS.md` **Revision 2** is binding wherever it deliberately
+`docs/architecture/DECISIONS.md` **Revision 4** is the current binding decision
+record; Revision 2 remains authoritative for `Q-01`–`Q-27` wherever it deliberately
 differs from the report. All agents must consult the report, the relevant derived
-documents, and the open-question register before implementation.
+documents, and the decision record before implementation.
 
 Derived documentation:
 
@@ -31,8 +47,9 @@ Derived documentation:
 - `docs/architecture/DECISIONS.md`
 - `docs/architecture/OPEN_QUESTIONS.md`
 
-Never silently deviate from these inputs. Q-28 and Q-31 through Q-38 remain open
-and block the layers named in `DECISIONS.md`; recommendations are not approvals.
+Never silently deviate from these inputs. `Q-28` and `Q-31` through `Q-38` were
+approved in Revision 3, and Revision 4 records the Gate A–D outcomes; no question
+in the register remains open.
 
 ## Approved stack and 16-week scope
 
@@ -43,8 +60,10 @@ In scope:
 - Analysis of stateless Python FastAPI/Flask and JS/TS Express web/API tiers.
 - Docker BuildKit, Hadolint, Kubeconform, K3s/k3d, Grafana k6, Linux cgroups v2
   (`cpu.stat`, `memory.current`, `memory.peak`), Prometheus, Grafana, and Argo CD.
-- Layer 0 validation, Layers 1–4, and the 480-run evaluation: 12 configurations
-  (seven arms with Arm B's six sweep points) × 2 apps × 4 scenarios × 5 runs.
+- Layer 0 validation, Layers 1–4, and the Q-14 Revision 2 evaluation:
+  12 configurations (seven arms with Arm B's six sweep points) × 2 apps ×
+  4 scenarios × 5 runs. Gate C evidence is calibrated simulation; live k3d Gate B
+  verification is separate.
 
 Explicitly out of scope unless the Lead Engineer approves an architectural change:
 
@@ -96,16 +115,15 @@ Agents execute routine work without asking for permission on each command:
 
 This autonomy never expands an agent's role. Read-only agents inspect and report
 only. No agent may execute an external or untrusted repository on the host;
-untrusted code stays inside the approved Q-12 sandbox and remains blocked by
-Q-34 until that mechanism is resolved.
+untrusted code stays inside the approved Q-12/Q-34 sandbox.
 
 ### Stop and ask the Lead Engineer only for these triggers
 
 1. **Architectural or specification change:** system architecture, mathematical
    equations or parameters, API/schema contracts, core stack, ownership/interface
    contracts, or 16-week scope boundaries.
-2. **Major course-changing roadblock:** Sprint 1 CPU gate failure (`ρ < 0.60` or
-   `p >= 0.05`) requiring fallback activation; unavailable cgroups v2/runtime,
+2. **Major course-changing roadblock:** a new gate failure requiring fallback
+   activation beyond the recorded Gate A fallback; unavailable cgroups v2/runtime,
    credentials, hardware, or environment preventing the approved evaluation; or a
    mutually exclusive design choice unresolved by `DECISIONS.md`.
 3. **Governance/meta-configuration modification:** `docs/specifications/**`,
