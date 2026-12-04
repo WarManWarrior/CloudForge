@@ -96,3 +96,43 @@ jobs:
         run: |
           test -r /sys/fs/cgroup/cgroup.controllers
           python -m pytest tests/integration/test_sandbox_runner_smoke.py tests/integration/test_stage1_to_phase2_chain.py -q
+
+  gate-b-live-k3d:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CloudForge and dev dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Install k3d and kubectl
+        run: |
+          curl -sSfL https://github.com/k3d-io/k3d/releases/latest/download/k3d-linux-amd64 -o /usr/local/bin/k3d
+          chmod +x /usr/local/bin/k3d
+          curl -sSfL https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl -o /usr/local/bin/kubectl
+          chmod +x /usr/local/bin/kubectl
+          k3d version
+          kubectl version --client
+
+      - name: Run Gate B live k3d smoke
+        env:
+          CLOUDFORGE_GATE_B: "1"
+        run: python -m pytest tests/integration/test_gate_b_live_k3d.py -q -s
+
+      - name: Upload Gate B evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-b-evidence
+          path: artifacts/gate_b
+          if-no-files-found: warn
+

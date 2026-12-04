@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateb-controller
+  namespace: cloudforge-gateb
+  labels:
+    app: gateb-controller
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gateb-controller
+  template:
+    metadata:
+      labels:
+        app: gateb-controller
+    spec:
+      serviceAccountName: gateb-controller
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: cloudforge/gateb-controller:gateb
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: CF_NAMESPACE
+              value: cloudforge-gateb
+            - name: CF_DEPLOYMENT
+              value: gateb-fastapi
+            - name: CF_LABEL_SELECTOR
+              value: app=gateb-fastapi
+            - name: CF_INTERVAL_SECONDS
+              value: "5"
+            - name: CF_N_MIN
+              value: "1"
+            - name: CF_N_MAX
+              value: "5"
+            - name: CF_ADMISSION_CPU_SECONDS
+              value: "0.02"
+            - name: CF_ADMISSION_SERVICE_TIME
+              value: "0.04"
+            - name: CF_CALIBRATION_PATH
+              value: /etc/cloudforge/calibration.json
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: calibration
+              mountPath: /etc/cloudforge
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: calibration
+          configMap:
+            name: gateb-calibration
+        - name: tmp
+          emptyDir: {}

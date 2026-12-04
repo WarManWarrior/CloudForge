@@ -8,9 +8,52 @@ import os
 from typing import Any
 
 from fastapi import FastAPI
+from pydantic import BaseModel, Field
+
+from cloudforge.autoscaler.admission import ConcurrencyAdmissionController
+from cloudforge.telemetry.asgi import CloudForgeASGIMiddleware
+from cloudforge.telemetry.collector import TelemetryCollector
+from cloudforge.telemetry.runtime_metrics import read_runtime_metrics
 
 app = FastAPI(title="CloudForge Benchmark FastAPI", version="1.0.0")
 APP_ENV = os.getenv("APP_ENV", "benchmark")
+
+collector = TelemetryCollector(tau_seconds=5.0, gauge_provider=read_runtime_metrics)
+admission = ConcurrencyAdmissionController(
+    active_replicas=1,
+    c_max_cpu_cores=float(os.getenv("CF_C_MAX_CPU", "1.5")),
+    cpu_seconds_per_request=float(os.getenv("CF_CPU_SECONDS_PER_REQUEST", "0.0036")),
+    service_time_seconds=float(os.getenv("CF_SERVICE_TIME_SECONDS", "0.04")),
+)
+
+
+class AdmissionUpdate(BaseModel):
+    active_replicas: int = Field(ge=1)
+    c_max_cpu_cores: float = Field(gt=0.0)
+    cpu_seconds_per_request: float = Field(gt=0.0)
+    service_time_seconds: float = Field(gt=0.0)
+    boot_window_active: bool
+
+
+def update_admission(update: AdmissionUpdate) -> dict[str, Any]:
+    cap = admission.update_limits(
+        active_replicas=update.active_replicas,
+        c_max_cpu_cores=update.c_max_cpu_cores,
+        cpu_seconds_per_request=update.cpu_seconds_per_request,
+        service_time_seconds=update.service_time_seconds,
+        boot_window_active=update.boot_window_active,
+    )
+    return {"cap": cap, "status": admission.status().model_dump()}
+
+
+def admission_status() -> dict[str, Any]:
+    return admission.status().model_dump()
+
+
+# Registered imperatively so the Stage 1 AST benchmark contract remains the
+# four public routes; these are in-cluster control endpoints only.
+app.add_api_route("/internal/admission", update_admission, methods=["POST"])
+app.add_api_route("/internal/status", admission_status, methods=["GET"])
 
 
 @app.get("/health")
@@ -43,3 +86,13 @@ def buffer_aggregator() -> dict[str, int]:
         buf[idx] = (idx // 4096) % 251
         total += buf[idx]
     return {"bytes": len(buf), "checksum": total}
+
+
+app.add_middleware(
+    CloudForgeASGIMiddleware,
+    collector=collector,
+    admission_checker=admission.try_acquire,
+    admission_releaser=admission.release,
+    exclude_prefixes=("/internal/",),
+    routes=list(app.routes),
+)

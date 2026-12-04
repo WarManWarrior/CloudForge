@@ -1,0 +1,59 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateb-app
+  namespace: cloudforge-gateb
+spec:
+  podSelector:
+    matchLabels:
+      app: gateb-fastapi
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: gateb-controller
+        - podSelector:
+            matchLabels:
+              role: gateb-probe
+        - podSelector:
+            matchLabels:
+              app: gateb-load
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateb-probe
+  namespace: cloudforge-gateb
+spec:
+  podSelector:
+    matchLabels:
+      role: gateb-probe
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: gateb-fastapi
+      ports:
+        - protocol: TCP
+          port: 8000
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

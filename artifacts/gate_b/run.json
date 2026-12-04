@@ -1,0 +1,14 @@
+{
+  "cluster": "cloudforge-gateb",
+  "namespace": "cloudforge-gateb",
+  "started_at": "2026-12-04T09:32:12.556538+00:00",
+  "commit": "66076516befff67e84bb2be1a65740ee46b04768",
+  "branch": "fix/gate-b-live-k3d-smoke",
+  "git_dirty": true,
+  "docker_ncpu": "16",
+  "k3d_version": "k3d version v5.9.0\nk3s version v1.35.5-k3s1 (default)",
+  "images": [
+    "cloudforge/gateb-fastapi:gateb",
+    "cloudforge/gateb-controller:gateb"
+  ]
+}
