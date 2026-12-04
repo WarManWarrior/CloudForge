@@ -7,6 +7,8 @@ import pytest
 from cloudforge.compiler.compiler import compile_phase2
 from cloudforge.compiler.validators import validate_k8s_kubeconform
 from cloudforge.contracts.models import (
+    ANALYZER_VERSION,
+    SCORER_VERSION,
     CalibrationBounds,
     CompilerConfig,
     FeatureTrace,
@@ -51,11 +53,15 @@ def test_real_hadolint_and_kubeconform_pass_all_frameworks(
             orm_materializations=0,
             call_graph_depth=0,
         ),
+        analyzer_version=ANALYZER_VERSION,
+        scorer_version=SCORER_VERSION,
     )
     analysis = RepositoryAnalysisResult(
         frameworks=[framework],
         routes=[route],
         env_keys=["APP_ENV"],
+        analyzer_version=ANALYZER_VERSION,
+        scorer_version=SCORER_VERSION,
     )
     cfg = CompilerConfig(
         app_name=f"demo-{framework}",

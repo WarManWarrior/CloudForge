@@ -1,0 +1,62 @@
+{
+  "producer": "ml-calibration",
+  "protocol_version": "sprint1-layer0-v2",
+  "attempt_id": "20261204T072257Z-cycle1-7cf2d8c",
+  "git_commit": "7cf2d8ce6dacba30c115eefee81f8679e69f68f2",
+  "analyzer_version": "2",
+  "scorer_version": "2",
+  "corpus_hash": "4d7fd26bbbfd2136f0f4875436cb65becd79510c11ef06aedfb84990f5febbcf",
+  "manifest_sha256": "4d7fd26bbbfd2136f0f4875436cb65becd79510c11ef06aedfb84990f5febbcf",
+  "corpus_sources_sha256": "5cf20f11781dff02c4225d8cf6db0e4e4103c65501789faabdfd3b6f01c5d221",
+  "static_routes_sha256": "d4acfe1f4dda45521fa04567fa90e0aecd9779fca46e8d9cd4b3b76ac0b58dff",
+  "raw_measurements_sha256": "22063c8a6cbb45fbe64fae45174b60d1864265d0934f2fb8428247eb0800b1e7",
+  "n_routes": 20,
+  "repetitions": 5,
+  "spearman_rho_cpu": 0.7834018042334863,
+  "p_value_cpu": 0.07989201079892011,
+  "p_value_cpu_rho0": 0.00004401625744467036,
+  "ci_low": 0.4956839876224029,
+  "ci_high": 0.9187808209119236,
+  "rho_threshold": 0.6,
+  "p_threshold": 0.05,
+  "cpu_passed": false,
+  "memory_passed": false,
+  "fragile": true,
+  "passed": false,
+  "fallback_required": true,
+  "fallback": {
+    "cpu": true,
+    "memory": true,
+    "cpu_reason": "pooled rho=0.7834, p(threshold)=0.079892, per-framework=[0.7632, 0.8924]",
+    "memory_reason": "memory rho=0.4912, p(threshold)=0.682332"
+  },
+  "valid": true,
+  "failure_reasons": [],
+  "spearman_rho_mem_diag": 0.491204871377172,
+  "p_value_mem_diag": 0.6823317668233176,
+  "per_framework_diagnostics": [
+    {
+      "framework": "fastapi",
+      "n_routes": 10,
+      "spearman_rho_cpu": 0.7631672440718629,
+      "p_value_cpu": 0.19418058194180582,
+      "ci_low": 0.24675324675324675,
+      "ci_high": 0.9754926419020511,
+      "p_value_threshold": 0.6,
+      "spearman_rho_mem_diag": 0.49953682250364384,
+      "p_value_mem_diag": 0.5721577261809447
+    },
+    {
+      "framework": "express",
+      "n_routes": 10,
+      "spearman_rho_cpu": 0.8924133096001623,
+      "p_value_cpu": 0.030496950304969503,
+      "ci_low": 0.5669825004743583,
+      "ci_high": 0.9905211130872973,
+      "p_value_threshold": 0.6,
+      "spearman_rho_mem_diag": 0.43427157442838255,
+      "p_value_mem_diag": 0.6599659965996599
+    }
+  ],
+  "evaluated_at": "2026-12-04T07:58:11.184629Z"
+}

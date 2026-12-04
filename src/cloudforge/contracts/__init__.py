@@ -1,9 +1,12 @@
 """Pydantic v2 data contracts for CloudForge."""
 
 from cloudforge.contracts.models import (
+    ANALYZER_VERSION,
+    SCORER_VERSION,
     AdmissionStatus,
     ArmComparisonSummary,
     AstDiffResult,
+    AttemptMetadata,
     AutoscalerConfig,
     BenchmarkRunResult,
     CalibrationBounds,
@@ -12,6 +15,7 @@ from cloudforge.contracts.models import (
     CompiledArtifacts,
     CompilerConfig,
     CorpusRouteSpec,
+    FallbackPlan,
     FeatureTrace,
     FrameworkMetricSummary,
     GateManifest,
@@ -34,9 +38,12 @@ from cloudforge.contracts.models import (
 )
 
 __all__ = [
+    "ANALYZER_VERSION",
+    "SCORER_VERSION",
     "AdmissionStatus",
     "ArmComparisonSummary",
     "AstDiffResult",
+    "AttemptMetadata",
     "AutoscalerConfig",
     "BenchmarkRunResult",
     "CalibrationBounds",
@@ -45,6 +52,7 @@ __all__ = [
     "CompiledArtifacts",
     "CompilerConfig",
     "CorpusRouteSpec",
+    "FallbackPlan",
     "FeatureTrace",
     "FrameworkMetricSummary",
     "GateManifest",

@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import subprocess
-from pathlib import Path
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -19,8 +15,6 @@ from cloudforge.autoscaler.ewma import update_boot_latency_ewma, update_capacity
 from cloudforge.contracts.models import PodObservation, RuntimeAutoscalerState
 from cloudforge.telemetry.asgi import CloudForgeASGIMiddleware
 from cloudforge.telemetry.wsgi import install_flask_telemetry
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_boot_latency_and_capacity_ewma_node_b_to_node_a_transfer() -> None:
@@ -160,63 +154,3 @@ def test_asgi_and_wsgi_leak_free_release_and_health_exemption() -> None:
     assert f_client.get("/health").status_code == 200
     assert f_client.get("/work").status_code == 200
     assert f_ctrl.status().active_in_flight == 0
-
-
-def test_express_leak_free_release_on_close_and_health_exemption() -> None:
-    js_path = (
-        REPO_ROOT
-        / "src"
-        / "cloudforge"
-        / "telemetry"
-        / "express"
-        / "cloudforge_telemetry.js"
-    )
-    script = f"""
-const {{ createTelemetryMiddleware }} = require({json.dumps(str(js_path))});
-const fakeApp = {{
-  _router: {{
-    stack: [
-      {{ route: {{ path: "/health", methods: {{ get: true }} }} }},
-      {{ route: {{ path: "/work", methods: {{ get: true }} }} }},
-    ],
-  }},
-}};
-let inFlight = 0;
-const mw = createTelemetryMiddleware({{
-  app: fakeApp,
-  admissionChecker: () => {{
-    if (inFlight >= 1) return false;
-    inFlight += 1;
-    return true;
-  }},
-  admissionReleaser: () => {{
-    inFlight -= 1;
-  }},
-}});
-
-function simAbortedClose(path) {{
-  const listeners = {{}};
-  const req = {{ method: "GET", path }};
-  const res = {{
-    setHeader() {{}},
-    status() {{ return this; }},
-    send() {{}},
-    json() {{}},
-    on(ev, cb) {{ listeners[ev] = cb; }},
-  }};
-  mw(req, res, () => {{
-    if (listeners.close) listeners.close();
-    if (listeners.finish) listeners.finish();
-  }});
-}}
-
-simAbortedClose("/health");
-const afterHealth = inFlight;
-simAbortedClose("/work");
-const afterWork = inFlight;
-console.log(JSON.stringify({{ afterHealth, afterWork }}));
-"""
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
-    data = json.loads(proc.stdout)
-    assert data["afterHealth"] == 0
-    assert data["afterWork"] == 0

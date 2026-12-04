@@ -12,8 +12,10 @@ from cloudforge.contracts.models import (
     CalibrationBounds,
     CalibrationResult,
     CapacityProbePoint,
+    FallbackPlan,
     RouteRecord,
     SandboxCalibrationDataset,
+    Sprint1GateResult,
 )
 from cloudforge.sandbox.schedule import check_matrix_identifiability
 
@@ -66,6 +68,8 @@ def calibrate_from_sandbox(
     routes: list[RouteRecord],
     *,
     used_fallback_priors: bool = False,
+    fallback: FallbackPlan | None = None,
+    gate_result: Sprint1GateResult | None = None,
     w_cpu_uniform: float = 0.001,
     w_mem_uniform: float = 1024.0,
     ridge_lambda_cpu: float = 1.0,
@@ -77,19 +81,33 @@ def calibrate_from_sandbox(
     latency_multiplier: float = 2.0,
 ) -> CalibrationResult:
     """Run Prior-Centered Residual Ridge Regression and derive Kubernetes bounds."""
-    route_by_id = {r.route_id: r for r in routes}
-    missing = [rid for rid in dataset.route_ids if rid not in route_by_id]
-    if missing and not used_fallback_priors:
-        raise ValueError(f"Missing RouteRecord priors for route_ids: {missing}")
+    if gate_result is not None:
+        if not gate_result.valid:
+            raise ValueError("Sprint 1 gate attempt is invalid; re-run the gate")
+        fallback = gate_result.fallback
+    if fallback is None:
+        fallback = FallbackPlan(cpu=used_fallback_priors, memory=used_fallback_priors)
 
-    if used_fallback_priors:
+    route_by_id = {r.route_id: r for r in routes}
+    if not fallback.cpu:
+        missing_cpu = [rid for rid in dataset.route_ids if rid not in route_by_id]
+        if missing_cpu:
+            raise ValueError(f"Missing RouteRecord CPU priors for route_ids: {missing_cpu}")
+    if not fallback.memory:
+        missing_mem = [rid for rid in dataset.route_ids if rid not in route_by_id]
+        if missing_mem:
+            raise ValueError(f"Missing RouteRecord memory priors for route_ids: {missing_mem}")
+
+    if fallback.cpu:
         w_cpu_prior = np.full(len(dataset.route_ids), w_cpu_uniform, dtype=float)
-        w_mem_prior = np.full(len(dataset.route_ids), w_mem_uniform, dtype=float)
     else:
-        # Explicitly use unit-aligned priors (CPU-s/req and byte-s/req), never raw scores.
+        # Explicitly use unit-aligned priors (CPU-s/req), never raw scores.
         w_cpu_prior = np.array(
             [route_by_id[rid].w_cpu_static for rid in dataset.route_ids], dtype=float
         )
+    if fallback.memory:
+        w_mem_prior = np.full(len(dataset.route_ids), w_mem_uniform, dtype=float)
+    else:
         w_mem_prior = np.array(
             [route_by_id[rid].w_mem_static for rid in dataset.route_ids], dtype=float
         )
@@ -149,7 +167,9 @@ def calibrate_from_sandbox(
         m_idle_bytes=m_idle,
         m_peak_bytes=m_peak,
         bounds=bounds,
-        used_fallback_priors=used_fallback_priors,
+        used_fallback_priors=fallback.cpu or fallback.memory,
+        used_fallback_cpu=fallback.cpu,
+        used_fallback_mem=fallback.memory,
         ridge_lambda_cpu=ridge_lambda_cpu,
         ridge_lambda_mem=ridge_lambda_mem,
         cpu_r2_diag=cpu_r2,

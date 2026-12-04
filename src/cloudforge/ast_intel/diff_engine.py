@@ -81,9 +81,39 @@ def diff_analyses(
                 else:
                     unchanged_ids.append(rid)
 
+    version_changed = (
+        base.analyzer_version != target.analyzer_version
+        or base.scorer_version != target.scorer_version
+    )
+    if version_changed:
+        reprofile_ids = sorted(target_routes)
+        unchanged_ids = []
+        entries_by_id = {entry.route_id: entry for entry in entries}
+        for rid in sorted(target_routes):
+            if rid in entries_by_id:
+                index = entries.index(entries_by_id[rid])
+                entries[index] = entries_by_id[rid].model_copy(
+                    update={"reason": "version_changed"}
+                )
+            else:
+                entries.append(
+                    RouteDiffEntry(
+                        route_id=rid,
+                        change_type="modified",
+                        old_hash=target_routes[rid].ast_hash,
+                        new_hash=target_routes[rid].ast_hash,
+                        reason="version_changed",
+                    )
+                )
+
     return AstDiffResult(
         base_commit=base.commit_sha,
         target_commit=target.commit_sha,
+        base_analyzer_version=base.analyzer_version,
+        target_analyzer_version=target.analyzer_version,
+        base_scorer_version=base.scorer_version,
+        target_scorer_version=target.scorer_version,
+        version_changed=version_changed,
         entries=entries,
         reprofile_route_ids=reprofile_ids,
         unchanged_route_ids=unchanged_ids,

@@ -7,6 +7,8 @@ import yaml
 from cloudforge.compiler.compiler import compile_phase1, compile_phase2, select_probe_path
 from cloudforge.compiler.sizing import compute_resource_spec
 from cloudforge.contracts.models import (
+    ANALYZER_VERSION,
+    SCORER_VERSION,
     CalibrationBounds,
     CompilerConfig,
     FeatureTrace,
@@ -38,6 +40,8 @@ def _dummy_route(path: str, framework: str = "fastapi", method: str = "GET") -> 
             orm_materializations=0,
             call_graph_depth=0,
         ),
+        analyzer_version=ANALYZER_VERSION,
+        scorer_version=SCORER_VERSION,
     )
 
 
@@ -77,6 +81,8 @@ def test_phase1_and_phase2_manifests_enforce_security_and_no_cpu_limit() -> None
         frameworks=["fastapi"],
         routes=[_dummy_route("/health")],
         env_keys=["API_TOKEN", "APP_ENV"],
+        analyzer_version=ANALYZER_VERSION,
+        scorer_version=SCORER_VERSION,
     )
     cfg = CompilerConfig(
         app_name="sample-api",

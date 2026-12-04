@@ -8,7 +8,13 @@ import hashlib
 from pathlib import Path
 from typing import Literal
 
-from cloudforge.contracts.models import FeatureTrace, HelperSubtreeRecord, RouteRecord
+from cloudforge.contracts.models import (
+    ANALYZER_VERSION,
+    SCORER_VERSION,
+    FeatureTrace,
+    HelperSubtreeRecord,
+    RouteRecord,
+)
 
 MAX_CALL_GRAPH_DEPTH = 16
 
@@ -459,6 +465,8 @@ def analyze_python_project(
                             w_cpu_static=w_cpu,
                             w_mem_static=w_mem,
                             feature_trace=trace,
+                            analyzer_version=ANALYZER_VERSION,
+                            scorer_version=SCORER_VERSION,
                         )
                     )
     return routes, helpers, route_call_graphs, sorted(all_env_keys)

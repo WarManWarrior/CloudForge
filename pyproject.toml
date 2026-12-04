@@ -45,3 +45,9 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "integration: requires external services or binaries",
+    "docker: requires a local Docker daemon",
+    "k3d: requires a local k3d/Kubernetes cluster",
+    "node: requires a Node.js runtime",
+]

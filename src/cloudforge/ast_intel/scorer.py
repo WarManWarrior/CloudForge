@@ -7,6 +7,8 @@ from pathlib import Path
 from cloudforge.ast_intel.js_analyzer import analyze_express_project
 from cloudforge.ast_intel.python_analyzer import analyze_python_project
 from cloudforge.contracts.models import (
+    ANALYZER_VERSION,
+    SCORER_VERSION,
     FeatureTrace,
     HelperSubtreeRecord,
     RepositoryAnalysisResult,
@@ -114,6 +116,8 @@ def analyze_repository_full(
         helpers=all_helpers,
         route_call_graphs=all_call_graphs,
         env_keys=env_keys,
+        analyzer_version=ANALYZER_VERSION,
+        scorer_version=SCORER_VERSION,
     )
 
 
