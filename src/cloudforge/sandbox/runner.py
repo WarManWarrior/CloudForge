@@ -173,6 +173,8 @@ def _run_k6_window(
         if use_sibling_k6:
             script_copy = tmp_path / "orthogonal_probe.js"
             script_copy.write_text(k6_script.read_text(encoding="utf-8"), encoding="utf-8")
+            script_copy.chmod(0o644)
+            tmp_path.chmod(0o777)
             cmd = [
                 "docker",
                 "run",
@@ -216,7 +218,12 @@ def _run_k6_window(
             ]
 
         t0 = time.monotonic()
-        subprocess.run(cmd, env=run_env, capture_output=True, text=True, check=True)
+        try:
+            subprocess.run(cmd, env=run_env, capture_output=True, text=True, check=True)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(
+                f"k6 window failed ({exc.returncode}): {exc.stderr.strip()}"
+            ) from exc
         elapsed = time.monotonic() - t0
         stop_event.set()
         sampler.join(timeout=3.0)
@@ -274,6 +281,7 @@ def run_sandbox_profiling(
     concurrency_levels: list[int] | None = None,
     baseline_vus: int = 1,
     window_duration_seconds: float = 5.0,
+    cpus: float = 2.0,
     capacity_cfs_quota_cores: float = 0.5,
     capacity_vus_levels: list[int] | None = None,
     network_name: str = "cloudforge-sandbox-isolated",
@@ -299,7 +307,7 @@ def run_sandbox_profiling(
         network_name=network_name,
         host_port=port,
         container_port=container_port,
-        cpus=2.0,
+        cpus=cpus,
         memory_limit="512m",
         env=env,
     )

@@ -438,6 +438,25 @@ class CalibrationResult(BaseModel):
     mem_r2_diag: float
 
 
+class CalibrationArtifact(BaseModel):
+    """Versioned real Stage 3a/3b calibration consumed by Gate C."""
+
+    model_config = ConfigDict(frozen=True)
+
+    app_name: str
+    framework: str
+    kind: str  # base | s3
+    calibration: CalibrationResult
+    fallback: FallbackPlan
+    gate_a_attempt_id: str
+    source_commit: str
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    image_digest: str
+    route_weights_source: str = "stage3b_residual_ridge"
+    http_errors: int = 0
+    max_throttle_ratio: float = 0.0
+
+
 class AutoscalerConfig(BaseModel):
     """Frozen Day-One autoscaler parameters (DECISIONS.md §2, Q-28 Option 1)."""
 
@@ -550,9 +569,15 @@ class BenchmarkRunResult(BaseModel):
     seed: int
     p95_latency_ms: float = Field(ge=0.0)
     p99_latency_ms: float = Field(ge=0.0)
+    p50_latency_ms: float = Field(default=0.0, ge=0.0)
+    latency_sample_count: int = Field(default=0, ge=0)
+    request_count: int = Field(default=0, ge=0)
     sla_violation_rate: float = Field(ge=0.0, le=1.0)
     shed_429_rate: float = Field(ge=0.0, le=1.0)
     error_5xx_rate: float = Field(ge=0.0, le=1.0)
+    oom_kills: int = Field(default=0, ge=0)
+    memory_peak_bytes: int = Field(default=0, ge=0)
+    cpu_throttle_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
     allocated_mem_byte_seconds: float = Field(ge=0.0)
     actual_mem_byte_seconds: float = Field(ge=0.0)
     mem_utilization_efficiency: float = Field(ge=0.0)
@@ -561,6 +586,44 @@ class BenchmarkRunResult(BaseModel):
     ewma_convergence_error: float = Field(ge=0.0)
     ewma_convergence_cycle: int | None = None
     reprofiled_routes_count: int | None = None
+    metric_source: Literal["simulated_samples", "live_k6_prometheus_cgroup"] = (
+        "simulated_samples"
+    )
+    calibration_artifact_sha256: str | None = None
+    s3_regression_tick: int | None = None
+
+
+class PerCellComparison(BaseModel):
+    """Paired statistics for one (baseline, metric, app, scenario) cell."""
+
+    model_config = ConfigDict(frozen=True)
+
+    baseline_arm: str
+    metric: str
+    app_name: Literal["fastapi", "express"]
+    scenario: Literal["S1", "S2", "S3", "S4"]
+    n_pairs: int = Field(ge=1)
+    mean_delta: float
+    median_delta: float
+    pct_improvement: float | None = None
+    ci_95_low: float
+    ci_95_high: float
+    raw_p_value: float = Field(ge=0.0, le=1.0)
+    holm_adjusted_p_value: float = Field(ge=0.0, le=1.0)
+
+
+class ParetoPoint(BaseModel):
+    """Cost/performance point for the Pareto frontier."""
+
+    model_config = ConfigDict(frozen=True)
+
+    arm: str
+    config_label: str
+    app_name: Literal["fastapi", "express"]
+    scenario: Literal["S1", "S2", "S3", "S4"]
+    allocated_mem_byte_seconds: float = Field(ge=0.0)
+    p99_latency_ms: float = Field(ge=0.0)
+    dominated: bool = False
 
 
 class ArmComparisonSummary(BaseModel):

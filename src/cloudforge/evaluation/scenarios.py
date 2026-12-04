@@ -13,6 +13,29 @@ from cloudforge.ast_intel.scorer import analyze_repository_full
 from cloudforge.contracts.models import TelemetryWindow
 
 
+def mutate_s3_app(source: Path, dest: Path) -> None:
+    """Copy a benchmark app and apply the pre-registered O(n^2) /matrix mutation."""
+    shutil.copytree(source, dest)
+    if (dest / "app.py").exists():
+        src_file = dest / "app.py"
+        text = src_file.read_text(encoding="utf-8")
+        text = text.replace(
+            "mat = [[(i * 17 + j * 31) % 997 for j in range(40)] for i in range(40)]",
+            "mat = [[sum((i * k + j) % 997 for k in range(80)) "
+            "for j in range(80)] for i in range(80)]",
+        )
+        src_file.write_text(text, encoding="utf-8")
+    else:
+        src_file = dest / "app.js"
+        text = src_file.read_text(encoding="utf-8")
+        text = text.replace(
+            "for (let j = 0; j < 40; j += 1) {",
+            "for (let j = 0; j < 80; j += 1) { "
+            "for (let k = 0; k < 40; k += 1) { row.push(k); }",
+        )
+        src_file.write_text(text, encoding="utf-8")
+
+
 def verify_s3_selective_reprofiling(
     benchmark_root: Path, app_name: Literal["fastapi", "express"]
 ) -> int:
@@ -22,26 +45,7 @@ def verify_s3_selective_reprofiling(
 
     with tempfile.TemporaryDirectory() as td:
         mut_dir = Path(td) / f"{app_name}_app"
-        shutil.copytree(app_dir, mut_dir)
-        if app_name == "fastapi":
-            src_file = mut_dir / "app.py"
-            text = src_file.read_text(encoding="utf-8")
-            text = text.replace(
-                "mat = [[(i * 17 + j * 31) % 997 for j in range(40)] for i in range(40)]",
-                "mat = [[sum((i * k + j) % 997 for k in range(80)) "
-                "for j in range(80)] for i in range(80)]",
-            )
-            src_file.write_text(text, encoding="utf-8")
-        else:
-            src_file = mut_dir / "app.js"
-            text = src_file.read_text(encoding="utf-8")
-            text = text.replace(
-                "for (let j = 0; j < 40; j += 1) {",
-                "for (let j = 0; j < 80; j += 1) { "
-                "for (let k = 0; k < 40; k += 1) { row.push(k); }",
-            )
-            src_file.write_text(text, encoding="utf-8")
-
+        mutate_s3_app(app_dir, mut_dir)
         mut_analysis = analyze_repository_full(
             mut_dir, commit_sha="s3-mutated", framework_hint=app_name
         )

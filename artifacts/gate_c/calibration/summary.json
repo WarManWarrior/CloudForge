@@ -1,0 +1,70 @@
+{
+  "fastapi": {
+    "app_name": "fastapi",
+    "kind": "base",
+    "sha256": "e1a6eed4e78758111f9feb62b0824052a56b046eba268b7bbfd9d15db026ae80",
+    "gate_a_attempt_id": "20261204T072257Z-cycle1-7cf2d8c",
+    "fallback": {
+      "cpu": true,
+      "memory": true,
+      "cpu_reason": "pooled rho=0.7834, p(threshold)=0.079892, per-framework=[0.7632, 0.8924]",
+      "memory_reason": "memory rho=0.4912, p(threshold)=0.682332"
+    },
+    "http_errors": 0,
+    "max_throttle_ratio": 0.0,
+    "c_max_cpu_cores": 0.8533115765743691,
+    "c_max_mem_bytes": 6277394,
+    "route_weights_source": "stage3b_residual_ridge"
+  },
+  "express": {
+    "app_name": "express",
+    "kind": "base",
+    "sha256": "ae10a4a6958d47f94383ca422a20731daae77de88ddaf03462d9a695e798594b",
+    "gate_a_attempt_id": "20261204T072257Z-cycle1-7cf2d8c",
+    "fallback": {
+      "cpu": true,
+      "memory": true,
+      "cpu_reason": "pooled rho=0.7834, p(threshold)=0.079892, per-framework=[0.7632, 0.8924]",
+      "memory_reason": "memory rho=0.4912, p(threshold)=0.682332"
+    },
+    "http_errors": 0,
+    "max_throttle_ratio": 0.0,
+    "c_max_cpu_cores": 0.9022508883267011,
+    "c_max_mem_bytes": 57177976,
+    "route_weights_source": "stage3b_residual_ridge"
+  },
+  "fastapi_s3": {
+    "app_name": "fastapi",
+    "kind": "s3",
+    "sha256": "a7d1b90f84eaec7132e1ecc92d7f30b82f4fa6d462772f3b13b11fb2379d28d4",
+    "gate_a_attempt_id": "20261204T072257Z-cycle1-7cf2d8c",
+    "fallback": {
+      "cpu": true,
+      "memory": true,
+      "cpu_reason": "pooled rho=0.7834, p(threshold)=0.079892, per-framework=[0.7632, 0.8924]",
+      "memory_reason": "memory rho=0.4912, p(threshold)=0.682332"
+    },
+    "http_errors": 0,
+    "max_throttle_ratio": 0.0,
+    "c_max_cpu_cores": 0.9011600074097551,
+    "c_max_mem_bytes": 7075021,
+    "route_weights_source": "stage3b_residual_ridge"
+  },
+  "express_s3": {
+    "app_name": "express",
+    "kind": "s3",
+    "sha256": "616ffbece530bb806f45385e274c8f77e6919c7180ebda48610b4b6e24d9eb2b",
+    "gate_a_attempt_id": "20261204T072257Z-cycle1-7cf2d8c",
+    "fallback": {
+      "cpu": true,
+      "memory": true,
+      "cpu_reason": "pooled rho=0.7834, p(threshold)=0.079892, per-framework=[0.7632, 0.8924]",
+      "memory_reason": "memory rho=0.4912, p(threshold)=0.682332"
+    },
+    "http_errors": 0,
+    "max_throttle_ratio": 0.0,
+    "c_max_cpu_cores": 0.9014492784436523,
+    "c_max_mem_bytes": 64822956,
+    "route_weights_source": "stage3b_residual_ridge"
+  }
+}
