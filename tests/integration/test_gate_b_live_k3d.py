@@ -218,7 +218,10 @@ payload = json.dumps({{
 request = urllib.request.Request(
     "http://gateb-fastapi:8000/internal/admission",
     data=payload,
-    headers={{"content-type": "application/json"}},
+    headers={{
+        "content-type": "application/json",
+        "x-cloudforge-token": "gateb-local-dev-token",
+    }},
     method="POST",
 )
 with urllib.request.urlopen(request, timeout=3) as response:
@@ -281,6 +284,7 @@ def test_gate_b_live_k3d_end_to_end() -> None:
                 "00-namespace.yaml",
                 "01-rbac.yaml",
                 "02-calibration.yaml",
+                "02b-admission-secret.yaml",
                 "03-app.yaml",
                 "04-controller.yaml",
                 "05-networkpolicy.yaml",

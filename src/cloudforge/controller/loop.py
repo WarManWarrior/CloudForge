@@ -12,9 +12,11 @@ from datetime import datetime
 from kubernetes import client
 from kubernetes import config as kube_config
 
+from cloudforge.auth import ADMISSION_TOKEN_HEADER
 from cloudforge.autoscaler.ewma import update_boot_latency_ewma, update_capacity_ewma
 from cloudforge.autoscaler.holt import step_holt_controller
 from cloudforge.autoscaler.k8s_scaler import KubernetesReplicaScaler
+from cloudforge.config import load_defaults
 from cloudforge.contracts.models import (
     AutoscalerConfig,
     PodObservation,
@@ -30,20 +32,29 @@ class ControllerConfig:
     namespace: str
     deployment: str
     label_selector: str
-    interval_seconds: float = 5.0
-    n_min: int = 1
-    n_max: int = 5
-    theta_safety: float = 0.75
-    alpha: float = 0.4
-    beta: float = 0.2
-    tau_seconds: float = 5.0
+    interval_seconds: float = field(
+        default_factory=lambda: load_defaults().holt.tau_seconds
+    )
+    n_min: int = field(default_factory=lambda: load_defaults().autoscaling.n_min)
+    n_max: int = field(default_factory=lambda: load_defaults().autoscaling.n_max)
+    theta_safety: float = field(
+        default_factory=lambda: load_defaults().autoscaling.theta_safety
+    )
+    alpha: float = field(default_factory=lambda: load_defaults().holt.alpha)
+    beta: float = field(default_factory=lambda: load_defaults().holt.beta)
+    tau_seconds: float = field(
+        default_factory=lambda: load_defaults().holt.tau_seconds
+    )
     c_max_cpu_cores: float = 1.5
     c_max_mem_bytes: int = 268_435_456
     delta_t_boot_seconds: float = 10.0
     w_cpu_cal: dict[str, float] = field(default_factory=dict)
     w_mem_cal: dict[str, float] = field(default_factory=dict)
     admission_cpu_seconds_per_request: float = 0.02
-    admission_service_time_seconds: float = 0.04
+    admission_service_time_seconds: float = field(
+        default_factory=lambda: load_defaults().evaluation.service_time_seconds
+    )
+    admission_token: str = ""
     pod_port: int = 8000
 
 
@@ -107,7 +118,10 @@ class Controller:
         request = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"content-type": "application/json"},
+            headers={
+                "content-type": "application/json",
+                ADMISSION_TOKEN_HEADER: self.config.admission_token,
+            },
             method="POST",
         )
         try:

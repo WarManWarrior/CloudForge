@@ -16,6 +16,20 @@ from cloudforge.contracts.models import (
 ROUTES = ("/health", "/pbkdf2", "/matrix", "/buffer")
 MIB = 1024 * 1024
 
+_TESTS_ROOT = Path(__file__).resolve().parent
+_UNIT_DIR = _TESTS_ROOT / "unit"
+_INTEGRATION_DIR = _TESTS_ROOT / "integration"
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Mark suites by directory so CI can select markers instead of -k filters."""
+    for item in items:
+        path = Path(str(item.path)).resolve()
+        if _UNIT_DIR in path.parents:
+            item.add_marker(pytest.mark.unit)
+        if _INTEGRATION_DIR in path.parents:
+            item.add_marker(pytest.mark.integration)
+
 
 def _artifact(app: str, kind: str) -> CalibrationArtifact:
     route_ids = [f"{app}:GET:{route}" for route in ROUTES]

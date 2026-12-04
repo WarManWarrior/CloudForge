@@ -12,6 +12,7 @@ from typing import Literal
 from cloudforge.autoscaler.admission import compute_concurrency_cap
 from cloudforge.autoscaler.ewma import update_boot_latency_ewma, update_capacity_ewma
 from cloudforge.autoscaler.holt import step_holt_controller
+from cloudforge.config import load_defaults
 from cloudforge.contracts.models import (
     AutoscalerConfig,
     BenchmarkRunResult,
@@ -34,11 +35,14 @@ from cloudforge.evaluation.calibration import (
 )
 from cloudforge.evaluation.scenarios import generate_scenario_windows
 
-SLA_MS = 50.0
-TAU_SECONDS = 5.0
-MAX_REPLICAS = 20
-SERVICE_TIME_SECONDS = 0.04
-CPU_SECONDS_PER_REQUEST = 0.004
+SLA_MS = load_defaults().evaluation.sla_ms
+TAU_SECONDS = load_defaults().evaluation.tau_seconds
+MAX_REPLICAS = load_defaults().evaluation.max_replicas
+SERVICE_TIME_SECONDS = load_defaults().evaluation.service_time_seconds
+CPU_SECONDS_PER_REQUEST = load_defaults().evaluation.cpu_seconds_per_request
+S3_REGRESSION_TICK = load_defaults().evaluation.s3_regression_tick
+_AUTOSCALING = load_defaults().autoscaling
+_CALIBRATION = load_defaults().calibration
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,7 @@ def _percentile(values: list[float], fraction: float) -> float:
 
 
 def _resource_profile(cfg: ArmConfig, calibration) -> ResourceProfile:
+    defaults = load_defaults().calibration
     if cfg.calibrated_resources:
         result = calibration.calibration
         m_idle = result.m_idle_bytes
@@ -74,8 +79,10 @@ def _resource_profile(cfg: ArmConfig, calibration) -> ResourceProfile:
         return ResourceProfile(
             c_max_cpu_cores=result.c_max_cpu_cores,
             c_max_mem_bytes=result.c_max_mem_bytes,
-            memory_request_bytes=math.ceil(m_idle + 1.15 * (m_peak - m_idle)),
-            memory_limit_bytes=math.ceil(1.30 * m_peak),
+            memory_request_bytes=math.ceil(
+                m_idle + defaults.memory_request_headroom * (m_peak - m_idle)
+            ),
+            memory_limit_bytes=math.ceil(defaults.memory_limit_headroom * m_peak),
             m_idle_bytes=m_idle,
             delta_t_boot_seconds=result.delta_t_boot_seconds,
         )
@@ -166,8 +173,8 @@ def simulate_single_run(
         tau_seconds=TAU_SECONDS,
         n_min=cfg.min_replicas,
         n_max=MAX_REPLICAS,
-        gamma_boot=0.2,
-        gamma_cap=0.1,
+        gamma_boot=_AUTOSCALING.gamma_boot,
+        gamma_cap=_AUTOSCALING.gamma_cap,
     )
     state = RuntimeAutoscalerState(
         delta_t_boot_seconds=resources.delta_t_boot_seconds,
@@ -205,7 +212,9 @@ def simulate_single_run(
                     active_replicas = target
                     if cfg.use_ewma:
                         state = update_boot_latency_ewma(
-                            state, resources.delta_t_boot_seconds, gamma_boot=0.2
+                            state,
+                            resources.delta_t_boot_seconds,
+                            gamma_boot=_AUTOSCALING.gamma_boot,
                         )
             else:
                 still_booting.append((ready_at, target))
@@ -224,11 +233,11 @@ def simulate_single_run(
             reprofiled_count = changed
 
         demand_cpu = sum(
-            cpu_weights.get(route_id, 0.001) * rps
+            cpu_weights.get(route_id, _CALIBRATION.w_cpu_uniform) * rps
             for route_id, rps in window.route_rates_rps.items()
         )
         demand_mem = sum(
-            mem_weights.get(route_id, 1024.0) * rps
+            mem_weights.get(route_id, _CALIBRATION.w_mem_uniform) * rps
             for route_id, rps in window.route_rates_rps.items()
         )
         win_rps = sum(window.route_rates_rps.values())
@@ -354,7 +363,7 @@ def simulate_single_run(
                 )
                 for index in range(active_replicas)
             ]
-            state = update_capacity_ewma(state, pod_obs, gamma_cap=0.1)
+            state = update_capacity_ewma(state, pod_obs, gamma_cap=_AUTOSCALING.gamma_cap)
             relative_error = abs(
                 state.c_max_cpu_cores - resources.c_max_cpu_cores
             ) / resources.c_max_cpu_cores
@@ -397,7 +406,7 @@ def simulate_single_run(
         reprofiled_routes_count=reprofiled_count,
         metric_source="simulated_samples",
         calibration_artifact_sha256=calibration_sha256,
-        s3_regression_tick=5 if scenario == "S3" else None,
+        s3_regression_tick=S3_REGRESSION_TICK if scenario == "S3" else None,
     )
 
 

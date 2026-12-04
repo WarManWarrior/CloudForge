@@ -1,31 +1,41 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ app_name }}
-  namespace: {{ namespace }}
+  name: {{ app_name | tojson }}
+  namespace: {{ namespace | tojson }}
   labels:
-    app: {{ app_name }}
-    managed-by: cloudforge
+    app: {{ app_name | tojson }}
+    managed-by: "cloudforge"
+{% if calibration_id or calibration_sha256 %}
+  annotations:
+{% if calibration_id %}
+    cloudforge.io/calibration-id: {{ calibration_id | tojson }}
+{% endif %}
+{% if calibration_sha256 %}
+    cloudforge.io/calibration-sha256: {{ calibration_sha256 | tojson }}
+{% endif %}
+{% endif %}
 spec:
-  replicas: {{ replicas }}
+  replicas: {{ replicas | int }}
   selector:
     matchLabels:
-      app: {{ app_name }}
+      app: {{ app_name | tojson }}
   template:
     metadata:
       labels:
-        app: {{ app_name }}
+        app: {{ app_name | tojson }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: {{ app_name }}
-          image: {{ image_repo }}:{{ image_tag }}
+        - name: {{ app_name | tojson }}
+          image: {{ image_ref | tojson }}
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: {{ port }}
+            - containerPort: {{ port | int }}
               protocol: TCP
           securityContext:
             allowPrivilegeEscalation: false
@@ -35,30 +45,43 @@ spec:
                 - ALL
           resources:
             requests:
-              cpu: {{ resources.cpu_request }}
-              memory: {{ resources.memory_request }}
+              cpu: {{ resources.cpu_request | tojson }}
+              memory: {{ resources.memory_request | tojson }}
             limits:
-              memory: {{ resources.memory_limit }}
+              memory: {{ resources.memory_limit | tojson }}
+          startupProbe:
+            httpGet:
+              path: {{ probe_path | tojson }}
+              port: {{ port | int }}
+            periodSeconds: 5
+            failureThreshold: {{ startup_failure_threshold | int }}
+            timeoutSeconds: 2
           readinessProbe:
             httpGet:
-              path: {{ probe_path }}
-              port: {{ port }}
+              path: {{ probe_path | tojson }}
+              port: {{ port | int }}
             initialDelaySeconds: 2
             periodSeconds: 5
           livenessProbe:
             httpGet:
-              path: {{ probe_path }}
-              port: {{ port }}
+              path: {{ probe_path | tojson }}
+              port: {{ port | int }}
             initialDelaySeconds: 10
             periodSeconds: 15
-{% if env_keys %}
+{% if env_entries %}
           env:
-{% for key in env_keys %}
-            - name: {{ key }}
+{% for entry in env_entries %}
+            - name: {{ entry.name | tojson }}
               valueFrom:
+{% if entry.secret %}
                 secretKeyRef:
-                  name: {{ secret_name }}
-                  key: {{ key }}
+                  name: {{ secret_name | tojson }}
+                  key: {{ entry.name | tojson }}
+{% else %}
+                configMapKeyRef:
+                  name: {{ config_map_name | tojson }}
+                  key: {{ entry.name | tojson }}
+{% endif %}
 {% endfor %}
 {% endif %}
 {% if read_only_root_fs %}

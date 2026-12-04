@@ -6,11 +6,15 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from cloudforge.ast_intel.scorer import analyze_repository
 from cloudforge.sandbox.runner import run_sandbox_profiling
 from cloudforge.sandbox.schedule import check_matrix_identifiability
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+pytestmark = [pytest.mark.integration, pytest.mark.docker]
 
 
 def test_live_sandbox_runner_produces_full_rank_dataset() -> None:

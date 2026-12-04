@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from cloudforge.config import load_defaults
 from cloudforge.contracts.models import CalibrationBounds, ResourceSpec
 
 _MIB = 1024 * 1024
@@ -14,14 +15,17 @@ def compute_resource_spec(bounds: CalibrationBounds) -> ResourceSpec:
 
     Enforces Shetty et al. CPU sizing (set requests.cpu = ceil(C_max,cpu * theta_safety) in
     millicores; leave limits.cpu unconstrained) and empirical memory formulas:
-      requests.memory = ceil(M_idle + 1.15 * (M_peak - M_idle))
-      limits.memory   = ceil(1.30 * M_peak)
+      requests.memory = ceil(M_idle + headroom_req * (M_peak - M_idle))
+      limits.memory   = ceil(headroom_lim * M_peak)
+    Headroom values come from config/defaults.yaml.
     """
+    headroom_req = load_defaults().calibration.memory_request_headroom
+    headroom_lim = load_defaults().calibration.memory_limit_headroom
     cpu_millicores = max(1, math.ceil(bounds.c_max_cpu_cores * bounds.theta_safety * 1000.0))
 
     delta_peak = max(0, bounds.m_peak_bytes - bounds.m_idle_bytes)
-    mem_req_bytes = math.ceil(bounds.m_idle_bytes + 1.15 * delta_peak)
-    mem_lim_bytes = math.ceil(1.30 * bounds.m_peak_bytes)
+    mem_req_bytes = math.ceil(bounds.m_idle_bytes + headroom_req * delta_peak)
+    mem_lim_bytes = math.ceil(headroom_lim * bounds.m_peak_bytes)
 
     mem_req_mi = max(1, math.ceil(mem_req_bytes / _MIB))
     mem_lim_mi = max(mem_req_mi, math.ceil(mem_lim_bytes / _MIB))

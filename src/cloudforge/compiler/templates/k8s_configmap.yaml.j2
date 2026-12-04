@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ config_map_name | tojson }}
+  namespace: {{ namespace | tojson }}
+  labels:
+    app: {{ app_name | tojson }}
+    managed-by: "cloudforge"
+data:
+{% if config_keys %}
+{% for key in config_keys %}
+  {{ key | tojson }}: ""
+{% endfor %}
+{% else %}
+  {}
+{% endif %}

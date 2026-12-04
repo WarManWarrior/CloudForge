@@ -10,12 +10,13 @@ from pathlib import Path
 
 from cloudforge.ast_intel.scorer import analyze_repository_full
 from cloudforge.calibration.calibrator import calibrate_from_sandbox
+from cloudforge.config import load_defaults
 from cloudforge.contracts.models import CalibrationArtifact, FallbackPlan
 from cloudforge.evaluation.scenarios import mutate_s3_app
 from cloudforge.sandbox.profiler import docker_ncpu
 from cloudforge.sandbox.runner import run_sandbox_profiling
 
-MAX_THROTTLE = 0.05
+MAX_THROTTLE = load_defaults().calibration.cpu_throttle_threshold
 
 
 class CalibrationError(RuntimeError):

@@ -6,20 +6,26 @@ import json
 import os
 from pathlib import Path
 
+from cloudforge.config import load_defaults
 from cloudforge.controller.loop import Controller, ControllerConfig
 
 
 def load_config() -> ControllerConfig:
+    defaults = load_defaults()
     calibration_path = Path(os.getenv("CF_CALIBRATION_PATH", "/etc/cloudforge/calibration.json"))
     calibration = json.loads(calibration_path.read_text(encoding="utf-8"))
     return ControllerConfig(
         namespace=os.getenv("CF_NAMESPACE", "cloudforge-gateb"),
         deployment=os.getenv("CF_DEPLOYMENT", "gateb-fastapi"),
         label_selector=os.getenv("CF_LABEL_SELECTOR", "app=gateb-fastapi"),
-        interval_seconds=float(os.getenv("CF_INTERVAL_SECONDS", "5")),
-        n_min=int(os.getenv("CF_N_MIN", "1")),
-        n_max=int(os.getenv("CF_N_MAX", "5")),
-        theta_safety=float(os.getenv("CF_THETA_SAFETY", "0.75")),
+        interval_seconds=float(
+            os.getenv("CF_INTERVAL_SECONDS", str(defaults.holt.tau_seconds))
+        ),
+        n_min=int(os.getenv("CF_N_MIN", str(defaults.autoscaling.n_min))),
+        n_max=int(os.getenv("CF_N_MAX", str(defaults.autoscaling.n_max))),
+        theta_safety=float(
+            os.getenv("CF_THETA_SAFETY", str(defaults.autoscaling.theta_safety))
+        ),
         c_max_cpu_cores=float(
             os.getenv("CF_C_MAX_CPU", str(calibration["c_max_cpu_cores"]))
         ),
@@ -35,8 +41,12 @@ def load_config() -> ControllerConfig:
             os.getenv("CF_ADMISSION_CPU_SECONDS", "0.02")
         ),
         admission_service_time_seconds=float(
-            os.getenv("CF_ADMISSION_SERVICE_TIME", "0.04")
+            os.getenv(
+                "CF_ADMISSION_SERVICE_TIME",
+                str(defaults.evaluation.service_time_seconds),
+            )
         ),
+        admission_token=os.getenv("CF_ADMISSION_TOKEN", ""),
         pod_port=int(os.getenv("CF_POD_PORT", "8000")),
     )
 
