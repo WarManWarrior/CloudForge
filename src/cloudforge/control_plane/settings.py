@@ -45,6 +45,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     env: Literal["development", "test", "production"] = "development"
+    service_role: Literal["api", "runner"] = "api"
     debug: bool = False
     jwt_secret: SecretStr | None = None
     jwt_issuer: str = "cloudforge"
@@ -57,7 +58,9 @@ class Settings(BaseModel):
     artifact_root: Path = Path("var/artifacts")
     workspace_root: Path = Path("var/workspace")
     evidence_root: Path = Path("artifacts")
+    benchmark_root: Path = Path("benchmarks")
     runner_url: str = "http://runner:8001"
+    api_internal_url: str = "http://api:8000"
     runner_token: SecretStr | None = None
     runner_mode: Literal["simulation", "real"] = "simulation"
     chat_provider: Literal["fallback", "gemini", "bedrock"] = "fallback"
@@ -108,6 +111,7 @@ class Settings(BaseModel):
             provider = "fallback"
         settings = cls(
             env=env,
+            service_role=os.getenv("CLOUDFORGE_SERVICE_ROLE", "api").strip().lower(),
             debug=_env_bool("CLOUDFORGE_DEBUG", False),
             jwt_secret=_env_secret("CLOUDFORGE_JWT_SECRET"),
             jwt_issuer=os.getenv("CLOUDFORGE_JWT_ISSUER", "cloudforge"),
@@ -120,7 +124,13 @@ class Settings(BaseModel):
             artifact_root=Path(os.getenv("CLOUDFORGE_ARTIFACT_ROOT", "var/artifacts")),
             workspace_root=Path(os.getenv("CLOUDFORGE_WORKSPACE_ROOT", "var/workspace")),
             evidence_root=Path(os.getenv("CLOUDFORGE_EVIDENCE_ROOT", "artifacts")),
+            benchmark_root=Path(
+                os.getenv("CLOUDFORGE_BENCHMARK_ROOT", "benchmarks")
+            ),
             runner_url=os.getenv("CLOUDFORGE_RUNNER_URL", "http://runner:8001"),
+            api_internal_url=os.getenv(
+                "CLOUDFORGE_API_INTERNAL_URL", "http://api:8000"
+            ).rstrip("/"),
             runner_token=_env_secret("CLOUDFORGE_RUNNER_TOKEN"),
             runner_mode=os.getenv("CLOUDFORGE_RUNNER_MODE", "simulation").strip().lower(),
             chat_provider=provider,
@@ -143,6 +153,23 @@ class Settings(BaseModel):
 
     def validate(self) -> None:
         if self.env == "production":
+            if self.service_role == "runner":
+                if self.runner_token is None:
+                    raise ValueError("CLOUDFORGE_RUNNER_TOKEN is required by the runner")
+                runner_token = self.runner_token.get_secret_value()
+                if (
+                    len(runner_token) < 32
+                    or runner_token.lower() in _WEAK_SECRETS
+                    or runner_token.lower().startswith(_WEAK_PREFIXES)
+                ):
+                    raise ValueError("CLOUDFORGE_RUNNER_TOKEN must be a strong 32+ byte secret")
+                if not self.workspace_root.is_absolute():
+                    raise ValueError("CLOUDFORGE_WORKSPACE_ROOT must be absolute in production")
+                if not self.evidence_root.is_absolute():
+                    raise ValueError("CLOUDFORGE_EVIDENCE_ROOT must be absolute in production")
+                if not self.api_internal_url.startswith("http://api:"):
+                    raise ValueError("runner API callback must use the internal api service")
+                return
             if self.jwt_secret is None:
                 raise ValueError("CLOUDFORGE_JWT_SECRET is required in production")
             secret = self.jwt_secret.get_secret_value()

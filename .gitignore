@@ -24,3 +24,19 @@ venv/
 Thumbs.db
 .idea/
 .vscode/
+
+
+# Local agent design skills (untracked)
+.agents/
+.taste-skill/
+skills-lock.json
+.claude/skills/
+.cursor/skills/
+.codex/skills/
+.gemini/skills/
+
+# Frontend dependency/build output
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/coverage/

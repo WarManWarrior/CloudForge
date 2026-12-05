@@ -51,6 +51,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "artifact_root": tmp_path / "artifacts",
         "workspace_root": tmp_path / "workspace",
         "evidence_root": REPO_ROOT / "artifacts",
+        "benchmark_root": REPO_ROOT / "benchmarks",
         "runner_url": "http://runner:8001",
         "runner_mode": "simulation",
         "chat_provider": "fallback",
@@ -85,6 +86,27 @@ class FakeRunnerClient:
                     metric_source="simulated_samples",
                 )
             ],
+            route_intelligence=[
+                {
+                    "route_id": f"{request.framework}:GET:/health",
+                    "framework": request.framework,
+                    "method": "GET",
+                    "path": "/health",
+                    "handler_name": "health",
+                    "static_cpu_score": 1.0,
+                    "static_mem_score": 1.0,
+                    "w_cpu_static": 0.001,
+                    "w_mem_static": 100.0,
+                    "w_cpu_cal": None,
+                    "w_mem_cal": None,
+                }
+            ],
+            calibration_summary={
+                "available": False,
+                "source": "not_measured",
+                "fallback_cpu": False,
+                "fallback_memory": False,
+            },
         )
 
 
@@ -432,7 +454,7 @@ def test_chat_contract_and_no_secret_leakage(tmp_path: Path) -> None:
     payload = response.json()
     assert set(payload) == {"reply", "suggested_prompts", "deep_links", "provider"}
     assert payload["provider"] == "fallback"
-    assert any("/api/projects/" in link for link in payload["deep_links"])
+    assert any("/projects/" in link for link in payload["deep_links"])
     assert "GEMINI_API_KEY" not in response.text
     assert "github_pat" not in response.text
 
@@ -461,6 +483,176 @@ def test_pipeline_artifacts_and_gate_evidence(tmp_path: Path) -> None:
     evidence = gate.json()
     assert evidence["execution_mode"] == "calibrated_simulation"
     assert evidence["metric_source"] == "simulated_samples"
+    intelligence = client.get(f"/api/runs/{run['id']}/intelligence")
+    assert intelligence.status_code == 200
+    route_payload = intelligence.json()
+    assert route_payload["routes"][0]["path"] == "/health"
+    assert route_payload["calibration"]["available"] is False
+    event_stream = client.get(f"/api/runs/{run['id']}/events")
+    assert event_stream.status_code == 200
+    assert "event: progress" in event_stream.text
+    assert "event: done" in event_stream.text
+
+
+def test_chat_ui_context_rejects_foreign_project_and_run_ids(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    session = client.post(
+        "/api/chat/sessions",
+        json={"project_id": project["id"]},
+        headers=headers,
+    ).json()
+    foreign_project_context = client.post(
+        f"/api/chat/sessions/{session['id']}/messages",
+        json={
+            "message": "Show another project",
+            "ui_context": {
+                "page": "/projects/foreign/routes",
+                "project_id": "foreign-project",
+            },
+        },
+        headers=headers,
+    )
+    assert foreign_project_context.status_code == 404
+    unsafe_page_context = client.post(
+        f"/api/chat/sessions/{session['id']}/messages",
+        json={
+            "message": "Open a page",
+            "ui_context": {"page": "https://evil.example/"},
+        },
+        headers=headers,
+    )
+    assert unsafe_page_context.status_code == 422
+
+
+def test_builtin_project_onboarding_and_policy_allowlist_validation(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    response = client.post(
+        "/api/projects",
+        json={
+            "source_kind": "builtin",
+            "builtin_app": "fastapi",
+            "name": "Built-in FastAPI",
+            "network_policy_egress_allowlist": [
+                {"cidr": "203.0.113.0/24", "ports": [443], "protocol": "TCP"}
+            ],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    project = response.json()
+    assert project["source_kind"] == "builtin"
+    assert project["framework"] == "fastapi"
+    assert project["network_policy_egress_allowlist"] == [
+        {"cidr": "203.0.113.0/24", "ports": [443], "protocol": "TCP"}
+    ]
+
+
+def test_project_runs_gate_summary_and_runner_callback(tmp_path: Path) -> None:
+    client, app, db, settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    run = client.post(f"/api/projects/{project['id']}/runs", headers=headers).json()
+    runs = client.get(f"/api/projects/{project['id']}/runs")
+    assert runs.status_code == 200
+    assert runs.json()[0]["id"] == run["id"]
+    summary = client.get("/api/gates/summary")
+    assert summary.status_code == 200
+    summary_payload = summary.json()
+    assert summary_payload["gate_a"]["attempt_id"] == "20261204T072257Z-cycle1-7cf2d8c"
+    assert summary_payload["gate_c"]["execution_mode"] == "calibrated_simulation"
+    callback = client.post(
+        f"/internal/runs/{run['id']}/events",
+        json={
+            "stage": "stage3a",
+            "status": "started",
+            "detail": "Callback test",
+            "execution_mode": "calibrated_simulation",
+            "metric_source": "simulated_samples",
+        },
+        headers={"X-CloudForge-Runner-Token": settings.runner_token_value()},
+    )
+    assert callback.status_code == 202
+    run_row = db.get_run(run["id"], "", is_admin=True)
+    assert run_row is not None
+    events = db.list_pipeline_events(run["id"], run_row["owner_id"], is_admin=True)
+    assert any(event["detail"] == "Callback test" for event in events)
+
+    assert app
+
+
+def test_admin_runs_audit_artifact_and_pr_endpoints(tmp_path: Path) -> None:
+    client, app, db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    run = client.post(f"/api/projects/{project['id']}/runs", headers=headers).json()
+    artifacts = client.get(f"/api/runs/{run['id']}/artifacts").json()
+    artifact = client.get(f"/api/artifacts/{artifacts[0]['id']}")
+    assert artifact.status_code == 200
+    pr = client.post(
+        f"/api/runs/{run['id']}/pr",
+        json={"github_pat": "ghp_ephemeral", "title": "Review", "body": "Generated"},
+        headers=headers,
+    )
+    assert pr.status_code == 200
+    assert pr.json()["pr_url"].startswith("https://github.com/")
+    admin = db.create_user("admin", hash_password(PASSWORD), "admin")
+    client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
+    admin_headers = {"X-CSRF-Token": client.cookies.get("cf_csrf")}
+    assert client.get("/api/admin/runs").status_code == 200
+    assert client.get("/api/admin/audit").status_code == 200
+    assert (
+        client.patch(
+            f"/api/admin/users/{admin['id']}",
+            json={"disabled": False},
+            headers=admin_headers,
+        ).status_code
+        == 200
+    )
+    assert app.state.pr_service.last_pat == "ghp_ephemeral"
+
+
+def test_chat_session_read_and_safe_deep_links(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    session = client.post(
+        "/api/chat/sessions", json={"project_id": project["id"]}, headers=headers
+    ).json()
+    reply = client.post(
+        f"/api/chat/sessions/{session['id']}/messages",
+        json={
+            "message": "What next?",
+            "ui_context": {"page": f"/projects/{project['id']}/routes"},
+        },
+        headers=headers,
+    )
+    assert reply.status_code == 200
+    assert all(link.startswith("/") for link in reply.json()["deep_links"])
+    fetched = client.get(f"/api/chat/sessions/{session['id']}")
+    assert fetched.status_code == 200
+    assert len(fetched.json()["messages"]) == 2
+
+
+def test_settings_from_env_and_validate_ui_page(monkeypatch, tmp_path: Path) -> None:
+    from cloudforge.control_plane.security import is_safe_deep_link, validate_ui_page
+    from cloudforge.control_plane.settings import Settings
+
+    monkeypatch.setenv("CLOUDFORGE_ENV", "test")
+    monkeypatch.setenv("CLOUDFORGE_DB_PATH", str(tmp_path / "db.sqlite"))
+    settings = Settings.from_env()
+    assert settings.env == "test"
+    assert settings.jwt_secret_value()
+    assert settings.runner_token_value()
+    assert validate_ui_page("/projects/abc/artifacts") == "/projects/abc/artifacts"
+    assert is_safe_deep_link("/projects/abc/artifacts?run=run-1")
+    assert not is_safe_deep_link("/projects/abc/artifacts?redirect=https://evil.example")
+    assert is_safe_deep_link("/evidence")
+    assert not is_safe_deep_link("https://evil.example/")
+
+
 
 
 def test_simulation_series_contract(tmp_path: Path) -> None:
@@ -600,7 +792,7 @@ def test_aws_deploy_files_harden_services() -> None:
     services = compose["services"]
     assert "ports" not in services["api"]
     assert "ports" not in services["runner"]
-    assert services["nginx"]["ports"] == ["80:80", "443:443"]
+    assert services["nginx"]["ports"] == ["80:8080", "443:8443"]
     api = services["api"]
     assert api["read_only"] is True
     assert "ALL" in api["cap_drop"]

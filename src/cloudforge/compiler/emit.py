@@ -118,6 +118,8 @@ def write_compiled_bundle(output_dir: Path, artifacts: CompiledArtifacts) -> lis
         files["configmap.yaml"] = artifacts.k8s_configmap
     if artifacts.k8s_secret:
         files["secret.yaml"] = artifacts.k8s_secret
+    if artifacts.k8s_networkpolicy:
+        files["networkpolicy.yaml"] = artifacts.k8s_networkpolicy
     written = write_artifact_bundle(output_dir, files)
     ensure_build_context(Path(output_dir))
     return written

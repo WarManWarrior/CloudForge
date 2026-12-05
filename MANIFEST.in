@@ -3,3 +3,4 @@ include pyproject.toml
 recursive-include src/cloudforge/compiler/templates *.j2
 recursive-include src/cloudforge/telemetry/express *.js
 recursive-include src/cloudforge/config *.yaml
+recursive-include src/cloudforge/sandbox/resources *.js
