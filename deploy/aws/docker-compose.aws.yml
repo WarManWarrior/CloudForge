@@ -94,7 +94,6 @@ services:
       CLOUDFORGE_WORKSPACE_ROOT: /var/lib/cloudforge/workspace
       CLOUDFORGE_EVIDENCE_ROOT: /app/artifacts
       CLOUDFORGE_DOCKER_CONFIG: /tmp/cloudforge-docker-config
-      CLOUDFORGE_DOCKER_CONFIG: /tmp/cloudforge-docker-config
     expose:
       - "8001"
     volumes:
