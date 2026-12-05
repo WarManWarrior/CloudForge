@@ -12,7 +12,7 @@ from collections import deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import jwt
 from argon2 import PasswordHasher
@@ -29,6 +29,7 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,64}$")
 _GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?$")
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 _GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+_UI_PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$")
 _GATE_RE = re.compile(r"^[ABCD]$")
 _WEAK_PASSWORDS = {
     "password",
@@ -129,6 +130,41 @@ def validate_gate(gate: str) -> str:
     if not _GATE_RE.match(upper):
         raise ValueError("gate must be A, B, C, or D")
     return upper
+
+
+def validate_ui_page(page: str) -> str:
+    """Accept an in-app path only; reject host/scheme and traversal tricks."""
+    if (
+        not isinstance(page, str)
+        or len(page) > 300
+        or not page.startswith("/")
+        or page.startswith("//")
+        or "\\" in page
+        or "://" in page
+        or ".." in page.split("/")
+        or not _UI_PATH_RE.fullmatch(page)
+    ):
+        raise ValueError("ui_context.page must be a same-origin application path")
+    return page
+
+
+def is_safe_deep_link(value: str) -> bool:
+    """Only allow relative same-origin app links in chatbot responses."""
+    try:
+        parts = urlsplit(value)
+        validate_ui_page(parts.path)
+        if parts.scheme or parts.netloc or parts.fragment:
+            return False
+        query = parse_qs(parts.query, strict_parsing=True)
+        if set(query) - {"run"}:
+            return False
+        return all(
+            re.fullmatch(r"[A-Za-z0-9-]{1,64}", item)
+            for values in query.values()
+            for item in values
+        )
+    except ValueError:
+        return False
 
 
 def ensure_under(base: Path, candidate: Path) -> Path:

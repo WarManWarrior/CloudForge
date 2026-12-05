@@ -6,6 +6,7 @@ over HTTP and never mounts or opens the SQLite file.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -45,6 +46,9 @@ CREATE TABLE IF NOT EXISTS projects (
     framework TEXT,
     status TEXT NOT NULL,
     compatibility_json TEXT NOT NULL DEFAULT '{}',
+    source_kind TEXT NOT NULL DEFAULT 'github',
+    builtin_app TEXT,
+    network_policy_egress_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
@@ -74,6 +78,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
     content TEXT NOT NULL DEFAULT '',
     sha256 TEXT NOT NULL,
     media_type TEXT NOT NULL,
+    validator_status_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     FOREIGN KEY (run_id) REFERENCES pipeline_runs(id) ON DELETE CASCADE,
     FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
@@ -124,6 +129,32 @@ CREATE TABLE IF NOT EXISTS audit_events (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pipeline_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    execution_mode TEXT NOT NULL,
+    metric_source TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (run_id) REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS route_reports (
+    run_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    routes_json TEXT NOT NULL,
+    calibration_json TEXT NOT NULL,
+    execution_mode TEXT NOT NULL,
+    metric_source TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (run_id) REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);
 CREATE INDEX IF NOT EXISTS idx_runs_owner ON pipeline_runs(owner_id);
 CREATE INDEX IF NOT EXISTS idx_runs_project ON pipeline_runs(project_id);
@@ -132,6 +163,7 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id);
 CREATE INDEX IF NOT EXISTS idx_gate_owner ON gate_evidence(owner_id);
 CREATE INDEX IF NOT EXISTS idx_chat_owner ON chat_sessions(owner_id);
 CREATE INDEX IF NOT EXISTS idx_refresh_hash ON refresh_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_pipeline_events_run ON pipeline_events(run_id, event_id);
 """
 
 
@@ -174,10 +206,29 @@ class Database:
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(_SCHEMA)
+            self._ensure_column(conn, "projects", "source_kind", "TEXT NOT NULL DEFAULT 'github'")
+            self._ensure_column(conn, "projects", "builtin_app", "TEXT")
+            self._ensure_column(
+                conn,
+                "projects",
+                "network_policy_egress_json",
+                "TEXT NOT NULL DEFAULT '[]'",
+            )
+            self._ensure_column(conn, "artifacts", "validator_status_json", "TEXT NOT NULL DEFAULT '{}'")
         try:
             self.path.chmod(0o600)
         except OSError:
             pass
+
+    @staticmethod
+    def _ensure_column(
+        conn: sqlite3.Connection, table: str, column: str, declaration: str
+    ) -> None:
+        columns = {
+            row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if column not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
     @staticmethod
     def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -267,14 +318,30 @@ class Database:
         framework: str | None,
         status: str,
         compatibility_json: str,
+        source_kind: str = "github",
+        builtin_app: str | None = None,
+        network_policy_egress_json: str = "[]",
     ) -> dict[str, Any]:
         project_id = new_id()
         now = utcnow_iso()
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO projects (id, owner_id, name, repo_url, framework, status, compatibility_json, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (project_id, owner_id, name, repo_url, framework, status, compatibility_json, now, now),
+                "INSERT INTO projects (id, owner_id, name, repo_url, framework, status, compatibility_json, source_kind, builtin_app, network_policy_egress_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    project_id,
+                    owner_id,
+                    name,
+                    repo_url,
+                    framework,
+                    status,
+                    compatibility_json,
+                    source_kind,
+                    builtin_app,
+                    network_policy_egress_json,
+                    now,
+                    now,
+                ),
             )
         return self.get_project(project_id, owner_id, is_admin=True)  # type: ignore[return-value]
 
@@ -303,6 +370,22 @@ class Database:
                 rows = conn.execute(
                     "SELECT * FROM projects WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?",
                     (owner_id, limit),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_project_runs(
+        self, project_id: str, owner_id: str, *, is_admin: bool = False, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT * FROM pipeline_runs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (project_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM pipeline_runs WHERE project_id = ? AND owner_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (project_id, owner_id, limit),
                 ).fetchall()
         return [dict(row) for row in rows]
 
@@ -346,6 +429,15 @@ class Database:
                 (run_id, project_id, owner_id, execution_mode, metric_source, now, now),
             )
         return self.get_run(run_id, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def update_run_mode(
+        self, run_id: str, execution_mode: str, metric_source: str
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE pipeline_runs SET execution_mode = ?, metric_source = ?, updated_at = ? WHERE id = ?",
+                (execution_mode, metric_source, utcnow_iso(), run_id),
+            )
 
     def get_run(self, run_id: str, owner_id: str, *, is_admin: bool = False) -> dict[str, Any] | None:
         with self.connection() as conn:
@@ -406,13 +498,25 @@ class Database:
         sha256: str,
         media_type: str,
         path: str = "",
+        validator_status: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         artifact_id = new_id()
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO artifacts (id, run_id, owner_id, name, path, content, sha256, media_type, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (artifact_id, run_id, owner_id, name, path, content, sha256, media_type, utcnow_iso()),
+                "INSERT INTO artifacts (id, run_id, owner_id, name, path, content, sha256, media_type, validator_status_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    artifact_id,
+                    run_id,
+                    owner_id,
+                    name,
+                    path,
+                    content,
+                    sha256,
+                    media_type,
+                    json.dumps(validator_status or {}, sort_keys=True),
+                    utcnow_iso(),
+                ),
             )
         return self.get_artifact(artifact_id, owner_id, is_admin=True)  # type: ignore[return-value]
 
@@ -559,3 +663,103 @@ class Database:
                 "SELECT * FROM audit_events ORDER BY created_at DESC LIMIT ?", (limit,)
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def add_pipeline_event(
+        self,
+        run_id: str,
+        owner_id: str,
+        stage: str,
+        status: str,
+        detail: str,
+        execution_mode: str,
+        metric_source: str,
+    ) -> dict[str, Any]:
+        with self.connection() as conn:
+            cursor = conn.execute(
+                "INSERT INTO pipeline_events (run_id, owner_id, stage, status, detail, execution_mode, metric_source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    owner_id,
+                    stage,
+                    status,
+                    detail,
+                    execution_mode,
+                    metric_source,
+                    utcnow_iso(),
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM pipeline_events WHERE event_id = ?",
+                (cursor.lastrowid,),
+            ).fetchone()
+        return dict(row)  # type: ignore[arg-type]
+
+    def list_pipeline_events(
+        self,
+        run_id: str,
+        owner_id: str,
+        *,
+        after_event_id: int = 0,
+        is_admin: bool = False,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if is_admin:
+                rows = conn.execute(
+                    "SELECT * FROM pipeline_events WHERE run_id = ? AND event_id > ? ORDER BY event_id LIMIT ?",
+                    (run_id, after_event_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM pipeline_events WHERE run_id = ? AND owner_id = ? AND event_id > ? ORDER BY event_id LIMIT ?",
+                    (run_id, owner_id, after_event_id, limit),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_route_report(
+        self,
+        run_id: str,
+        owner_id: str,
+        routes: list[dict[str, Any]],
+        calibration: dict[str, Any],
+        execution_mode: str,
+        metric_source: str,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO route_reports (run_id, owner_id, routes_json, calibration_json, execution_mode, metric_source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(run_id) DO UPDATE SET routes_json = excluded.routes_json, "
+                "calibration_json = excluded.calibration_json, execution_mode = excluded.execution_mode, "
+                "metric_source = excluded.metric_source, created_at = excluded.created_at",
+                (
+                    run_id,
+                    owner_id,
+                    json.dumps(routes, sort_keys=True),
+                    json.dumps(calibration, sort_keys=True),
+                    execution_mode,
+                    metric_source,
+                    utcnow_iso(),
+                ),
+            )
+
+    def get_route_report(
+        self, run_id: str, owner_id: str, *, is_admin: bool = False
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            if is_admin:
+                row = conn.execute(
+                    "SELECT * FROM route_reports WHERE run_id = ?", (run_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM route_reports WHERE run_id = ? AND owner_id = ?",
+                    (run_id, owner_id),
+                ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["routes"] = json.loads(result.pop("routes_json"))
+        result["calibration"] = json.loads(result.pop("calibration_json"))
+        return result

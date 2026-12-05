@@ -34,10 +34,14 @@ _SMOKE = textwrap.dedent(
         RouteRecord,
     )
     from cloudforge.telemetry.wsgi import install_flask_telemetry  # noqa: F401
+    from importlib.resources import files
 
     defaults = load_defaults()
     assert defaults.evaluation.sla_ms == 50.0
     assert package_defaults_path().is_file(), "bundled defaults.yaml is missing"
+    assert files("cloudforge.sandbox.resources.k6").joinpath(
+        "orthogonal_probe.js"
+    ).is_file(), "packaged k6 probe is missing"
 
     trace = FeatureTrace(
         loop_depth_weights=0.0,

@@ -50,15 +50,24 @@ PLACEHOLDERS = (
 
 SKIP_PARTS = {
     ".git",
+    ".agents",
+    ".taste-skill",
+    ".claude",
+    ".cursor",
+    ".codex",
+    ".gemini",
     "artifacts",
     "docs",
     "corpus",
     "corpus_holdout",
     "build",
     "dist",
+    "node_modules",
+    "frontend/dist",
     "__pycache__",
 }
 SKIP_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".docx", ".pdf", ".zip", ".whl", ".lock"}
+SKIP_FILES = {"skills-lock.json"}
 
 
 def entropy(value: str) -> float:
@@ -89,6 +98,8 @@ def should_skip(path: Path) -> bool:
     rel = path.relative_to(ROOT)
     if any(part in SKIP_PARTS for part in rel.parts):
         return True
+    if path.name in SKIP_FILES:
+        return True
     return path.suffix.lower() in SKIP_SUFFIXES
 
 
@@ -110,6 +121,8 @@ def scan_file(path: Path) -> list[tuple[str, int, str]]:
         for match in GENERIC_ASSIGNMENT.finditer(line):
             value = match.group(1)
             lower = value.lower()
+            if "${" in value or "?set " in value:
+                continue
             if any(token in lower for token in PLACEHOLDERS):
                 continue
             if entropy(value) >= 3.5:

@@ -1,6 +1,13 @@
 .git
 .gitignore
 .gitattributes
+.agents
+.taste-skill
+.claude
+.cursor
+.codex
+.gemini
+skills-lock.json
 .env
 .env.*
 .envrc
@@ -23,4 +30,7 @@ node_modules
 *.log
 *.db
 *.sqlite3
+*.pem
+*.key
+deploy/aws/certs
 .DS_Store

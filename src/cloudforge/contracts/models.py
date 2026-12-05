@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -283,6 +284,33 @@ class AstDiffResult(BaseModel):
     unchanged_route_ids: list[str] = Field(default_factory=list)
 
 
+class NetworkEgressRule(BaseModel):
+    """Explicit IP/CIDR + port allowlist entry for generated workload egress."""
+
+    model_config = ConfigDict(frozen=True)
+
+    cidr: str
+    ports: list[int] = Field(min_length=1, max_length=32)
+    protocol: Literal["TCP", "UDP"] = "TCP"
+
+    @field_validator("cidr")
+    @classmethod
+    def _validate_cidr(cls, value: str) -> str:
+        try:
+            return str(ipaddress.ip_network(value, strict=True))
+        except ValueError as exc:
+            raise ValueError(f"invalid network policy CIDR: {value!r}") from exc
+
+    @field_validator("ports")
+    @classmethod
+    def _validate_ports(cls, values: list[int]) -> list[int]:
+        if any(isinstance(value, bool) or not 1 <= value <= 65535 for value in values):
+            raise ValueError("network policy ports must be between 1 and 65535")
+        if len(set(values)) != len(values):
+            raise ValueError("network policy ports must be unique")
+        return values
+
+
 class CompilerConfig(BaseModel):
     """Configuration for Stage 2 artifact synthesis."""
 
@@ -301,6 +329,9 @@ class CompilerConfig(BaseModel):
     # Optional explicit override for env keys that must live in a Secret even
     # when the name-pattern heuristic would call them non-secret.
     secret_keys: list[str] = Field(default_factory=list)
+    network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
+        default_factory=list, max_length=64
+    )
 
     @field_validator("app_name")
     @classmethod
@@ -412,6 +443,7 @@ class CompiledArtifacts(BaseModel):
     k8s_service: str
     k8s_configmap: str = ""
     k8s_secret: str = ""
+    k8s_networkpolicy: str = ""
     resources: ResourceSpec
     probe_path: str
     probe_warning: str | None = None
@@ -419,6 +451,7 @@ class CompiledArtifacts(BaseModel):
     config_keys: list[str] = Field(default_factory=list)
     secret_keys: list[str] = Field(default_factory=list)
     secret_warning: str | None = None
+    network_policy_warning: str | None = None
     calibration_id: str | None = None
     calibration_sha256: str | None = None
     hadolint_passed: bool = False

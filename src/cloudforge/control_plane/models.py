@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+
+from cloudforge.contracts.models import NetworkEgressRule
 
 
 class RegisterRequest(BaseModel):
@@ -24,18 +26,37 @@ class UserOut(BaseModel):
 
 
 class ProjectCreate(BaseModel):
-    repo_url: str = Field(min_length=10, max_length=300)
+    source_kind: Literal["github", "builtin"] = "github"
+    repo_url: str | None = Field(default=None, min_length=10, max_length=300)
     name: str | None = Field(default=None, max_length=100)
     github_pat: SecretStr | None = None
+    builtin_app: Literal["fastapi", "express"] | None = None
+    network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
+        default_factory=list, max_length=64
+    )
+
+    @model_validator(mode="after")
+    def validate_source(self) -> ProjectCreate:
+        if self.source_kind == "github" and not self.repo_url:
+            raise ValueError("repo_url is required for GitHub onboarding")
+        if self.source_kind == "builtin" and not self.builtin_app:
+            raise ValueError("builtin_app must be fastapi or express")
+        if self.source_kind == "builtin" and self.github_pat is not None:
+            raise ValueError("GitHub PAT is not accepted for built-in projects")
+        return self
 
 
 class ProjectOut(BaseModel):
     id: str
     name: str
     repo_url: str
+    source_kind: Literal["github", "builtin"] = "github"
     framework: str | None
     status: str
     compatibility: dict[str, Any] = Field(default_factory=dict)
+    network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
+        default_factory=list
+    )
     created_at: str
     updated_at: str
 
@@ -60,6 +81,7 @@ class ArtifactOut(BaseModel):
     sha256: str
     media_type: str
     created_at: str
+    validator_status: dict[str, str] = Field(default_factory=dict)
 
 
 class GateEvidenceOut(BaseModel):
@@ -75,8 +97,15 @@ class ChatSessionCreate(BaseModel):
     project_id: str
 
 
+class UIContext(BaseModel):
+    page: str = Field(min_length=1, max_length=300)
+    project_id: str | None = Field(default=None, max_length=64)
+    run_id: str | None = Field(default=None, max_length=64)
+
+
 class ChatMessageRequest(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
+    ui_context: UIContext | None = None
 
 
 class ChatReplyOut(BaseModel):
@@ -123,6 +152,93 @@ class SimulationOut(BaseModel):
     arm: str
     seed: int
     series: list[SimulationPoint]
+
+
+class PipelineEventOut(BaseModel):
+    event_id: int
+    run_id: str
+    stage: str
+    status: str
+    detail: str
+    execution_mode: str
+    metric_source: str
+    created_at: str
+
+
+class RunnerEventIn(BaseModel):
+    stage: str = Field(min_length=1, max_length=64)
+    status: Literal["started", "completed", "simulated", "skipped", "failed"]
+    detail: str = Field(default="", max_length=500)
+    execution_mode: Literal[
+        "calibrated_simulation", "live_k3d", "stage3a_docker_cgroups"
+    ]
+    metric_source: Literal["simulated_samples", "live_k6_prometheus_cgroup"]
+
+
+class GateEvidenceItem(BaseModel):
+    gate: str
+    title: str
+    content: dict[str, Any]
+    sha256: str
+    execution_mode: str
+    metric_source: str
+
+
+class RouteIntelligenceItem(BaseModel):
+    route_id: str
+    framework: str
+    method: str
+    path: str
+    handler_name: str
+    static_cpu_score: float
+    static_mem_score: float
+    w_cpu_static: float
+    w_mem_static: float
+    w_cpu_cal: float | None = None
+    w_mem_cal: float | None = None
+
+
+class CalibrationSummaryOut(BaseModel):
+    available: bool = False
+    source: str = "not_measured"
+    artifact_sha256: str | None = None
+    calibration_id: str | None = None
+    c_max_cpu_cores: float | None = None
+    c_max_mem_bytes: int | None = None
+    m_idle_bytes: int | None = None
+    m_peak_bytes: int | None = None
+    delta_t_boot_seconds: float | None = None
+    fallback_cpu: bool = False
+    fallback_memory: bool = False
+
+
+class RouteIntelligenceOut(BaseModel):
+    run_id: str
+    execution_mode: str
+    metric_source: str
+    routes: list[RouteIntelligenceItem]
+    calibration: CalibrationSummaryOut
+
+
+class GateBSummary(BaseModel):
+    passed: bool
+    cluster: str
+    checks: dict[str, bool]
+
+
+class GateCSummary(BaseModel):
+    total_runs: int
+    execution_mode: str
+    metric_source: str
+    pareto: list[dict[str, Any]]
+    per_cell: list[dict[str, Any]]
+
+
+class GateSummaryOut(BaseModel):
+    gate_a: dict[str, Any] | None = None
+    gate_b: GateBSummary | None = None
+    gate_c: GateCSummary | None = None
+    evidence_hashes: dict[str, str] = Field(default_factory=dict)
 
 
 class PRCreateRequest(BaseModel):

@@ -17,14 +17,17 @@ services:
       - cloudforge
 
   nginx:
-    image: nginx:1.27-alpine
+    build:
+      context: ../..
+      dockerfile: deploy/aws/Dockerfile.frontend
+    image: cloudforge-dashboard:local
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "80:8080"
+      - "443:8443"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./certs:/etc/nginx/certs:ro
+      - "${CLOUDFORGE_CERT_DIR:?set CLOUDFORGE_CERT_DIR}:/etc/nginx/certs:ro"
     tmpfs:
       - /var/cache/nginx
       - /var/run
@@ -32,6 +35,8 @@ services:
     read_only: true
     cap_drop:
       - ALL
+    group_add:
+      - "${NGINX_CERT_GID:-101}"
     security_opt:
       - no-new-privileges:true
     depends_on:
@@ -53,6 +58,7 @@ services:
       - cloudforge-data:/var/lib/cloudforge
       - cloudforge-artifacts:/var/lib/cloudforge/artifacts
       - cloudforge-workspace:/var/lib/cloudforge/workspace
+      - ../../artifacts:/app/artifacts:ro
     tmpfs:
       - /tmp
     read_only: true
@@ -79,20 +85,29 @@ services:
       context: ../..
       dockerfile: deploy/aws/Dockerfile.runner
     restart: unless-stopped
-    env_file:
-      - .env
+    environment:
+      CLOUDFORGE_ENV: production
+      CLOUDFORGE_SERVICE_ROLE: runner
+      CLOUDFORGE_RUNNER_TOKEN: "${CLOUDFORGE_RUNNER_TOKEN:?set CLOUDFORGE_RUNNER_TOKEN in .env}"
+      CLOUDFORGE_RUNNER_MODE: "${CLOUDFORGE_RUNNER_MODE:-real}"
+      CLOUDFORGE_API_INTERNAL_URL: http://api:8000
+      CLOUDFORGE_WORKSPACE_ROOT: /var/lib/cloudforge/workspace
+      CLOUDFORGE_EVIDENCE_ROOT: /app/artifacts
+      CLOUDFORGE_DOCKER_CONFIG: /tmp/cloudforge-docker-config
+      CLOUDFORGE_DOCKER_CONFIG: /tmp/cloudforge-docker-config
     expose:
       - "8001"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - cloudforge-workspace:/var/lib/cloudforge/workspace
+      - ../../artifacts:/app/artifacts:ro
     tmpfs:
       - /tmp
     read_only: true
     cap_drop:
       - ALL
     group_add:
-      - "999"
+      - "${DOCKER_GID:-999}"
     security_opt:
       - no-new-privileges:true
     healthcheck:

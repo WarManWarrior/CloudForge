@@ -45,6 +45,7 @@ cloudforge = [
     "compiler/templates/*.j2",
     "telemetry/express/*.js",
     "config/*.yaml",
+    "sandbox/resources/k6/*.js",
 ]
 
 [tool.ruff]

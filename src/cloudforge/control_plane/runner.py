@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
+import logging
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,8 +18,15 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from cloudforge.compiler.compiler import compile_phase1, compile_phase2
-from cloudforge.contracts.models import CalibrationBounds, CompilerConfig
+from cloudforge.compiler.emit import ensure_build_context
+from cloudforge.contracts.models import (
+    CalibrationBounds,
+    CompilerConfig,
+    NetworkEgressRule,
+)
 from cloudforge.control_plane.settings import Settings
+
+logger = logging.getLogger("cloudforge.runner")
 
 
 class RunnerRequest(BaseModel):
@@ -30,12 +37,16 @@ class RunnerRequest(BaseModel):
     repo_url: str
     framework: Literal["fastapi", "flask", "express"]
     mode: Literal["simulation", "real"] = "simulation"
+    network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
+        default_factory=list, max_length=64
+    )
 
 
 class RunnerArtifact(BaseModel):
     name: str
     content: str
     media_type: str
+    validator_status: dict[str, str] = Field(default_factory=dict)
 
 
 class RunnerGateEvidence(BaseModel):
@@ -48,19 +59,21 @@ class RunnerGateEvidence(BaseModel):
 class RunnerResult(BaseModel):
     status: Literal["completed", "failed"] = "completed"
     stage: str = "complete"
-    execution_mode: Literal["calibrated_simulation", "live_k3d"] = "calibrated_simulation"
+    execution_mode: Literal[
+        "calibrated_simulation", "live_k3d", "stage3a_docker_cgroups"
+    ] = "calibrated_simulation"
     metric_source: Literal["simulated_samples", "live_k6_prometheus_cgroup"] = "simulated_samples"
     artifacts: list[RunnerArtifact] = Field(default_factory=list)
     gate_evidence: list[RunnerGateEvidence] = Field(default_factory=list)
+    route_intelligence: list[dict[str, Any]] = Field(default_factory=list)
+    calibration_summary: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    validator_status: dict[str, str] = Field(default_factory=dict)
     error_id: str | None = None
 
 
 class RunnerError(RuntimeError):
     pass
-
-
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
 
 
 def _default_bounds() -> CalibrationBounds:
@@ -73,9 +86,107 @@ def _default_bounds() -> CalibrationBounds:
     )
 
 
-def _artifact(name: str, content: str) -> RunnerArtifact:
+def _artifact(
+    name: str,
+    content: str,
+    validator_status: dict[str, str] | None = None,
+) -> RunnerArtifact:
     media = "application/json" if name.endswith(".json") else "text/plain"
-    return RunnerArtifact(name=name, content=content, media_type=media)
+    return RunnerArtifact(
+        name=name,
+        content=content,
+        media_type=media,
+        validator_status=validator_status or {},
+    )
+
+
+def _report_stage(
+    settings: Settings,
+    request: RunnerRequest,
+    *,
+    stage: str,
+    status: str,
+    detail: str,
+    execution_mode: str,
+    metric_source: str,
+) -> None:
+    """Best-effort signed callback; API remains the only database writer."""
+    try:
+        response = httpx.post(
+            f"{settings.api_internal_url}/internal/runs/{request.run_id}/events",
+            headers={
+                settings.runner_token_header: settings.runner_token_value(),
+            },
+            json={
+                "stage": stage,
+                "status": status,
+                "detail": detail,
+                "execution_mode": execution_mode,
+                "metric_source": metric_source,
+            },
+            timeout=5.0,
+        )
+        response.raise_for_status()
+    except Exception as exc:
+        logger.warning(
+            "pipeline progress callback failed (%s, %s)",
+            stage,
+            type(exc).__name__,
+        )
+
+
+def _route_intelligence(
+    routes: list[Any],
+    calibration: Any | None,
+) -> list[dict[str, Any]]:
+    calibrated_cpu = calibration.w_cpu_cal if calibration is not None else {}
+    calibrated_mem = calibration.w_mem_cal if calibration is not None else {}
+    return [
+        {
+            "route_id": route.route_id,
+            "framework": route.framework,
+            "method": route.method,
+            "path": route.path,
+            "handler_name": route.handler_name,
+            "static_cpu_score": route.static_cpu_score,
+            "static_mem_score": route.static_mem_score,
+            "w_cpu_static": route.w_cpu_static,
+            "w_mem_static": route.w_mem_static,
+            "w_cpu_cal": calibrated_cpu.get(route.route_id),
+            "w_mem_cal": calibrated_mem.get(route.route_id),
+        }
+        for route in routes
+    ]
+
+
+def _calibration_summary(calibration: Any | None) -> dict[str, Any]:
+    if calibration is None:
+        return {
+            "available": False,
+            "source": "not_measured",
+            "artifact_sha256": None,
+            "calibration_id": None,
+            "c_max_cpu_cores": None,
+            "c_max_mem_bytes": None,
+            "m_idle_bytes": None,
+            "m_peak_bytes": None,
+            "delta_t_boot_seconds": None,
+            "fallback_cpu": False,
+            "fallback_memory": False,
+        }
+    return {
+        "available": True,
+        "source": "stage3b_residual_ridge",
+        "artifact_sha256": None,
+        "calibration_id": None,
+        "c_max_cpu_cores": calibration.c_max_cpu_cores,
+        "c_max_mem_bytes": calibration.c_max_mem_bytes,
+        "m_idle_bytes": calibration.m_idle_bytes,
+        "m_peak_bytes": calibration.m_peak_bytes,
+        "delta_t_boot_seconds": calibration.delta_t_boot_seconds,
+        "fallback_cpu": calibration.used_fallback_cpu,
+        "fallback_memory": calibration.used_fallback_mem,
+    }
 
 
 def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult:
@@ -90,7 +201,35 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
     repo_path = resolved_repo
     from cloudforge.ast_intel.scorer import analyze_repository_full
 
+    execution_mode = (
+        "stage3a_docker_cgroups"
+        if request.mode == "real"
+        else "calibrated_simulation"
+    )
+    metric_source = (
+        "live_k6_prometheus_cgroup"
+        if request.mode == "real"
+        else "simulated_samples"
+    )
+    _report_stage(
+        settings,
+        request,
+        stage="stage1",
+        status="started",
+        detail="Scanning repository routes, handlers, and environment keys.",
+        execution_mode=execution_mode,
+        metric_source=metric_source,
+    )
     analysis = analyze_repository_full(repo_path, framework_hint=request.framework)
+    _report_stage(
+        settings,
+        request,
+        stage="stage1",
+        status="completed",
+        detail=f"Detected {len(analysis.routes)} routes.",
+        execution_mode=execution_mode,
+        metric_source=metric_source,
+    )
     entrypoint = "app.js" if request.framework == "express" else "app:app"
     port = 3000 if request.framework == "express" else 8000
     config = CompilerConfig(
@@ -98,29 +237,99 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         framework=request.framework,
         entrypoint=entrypoint,
         port=port,
+        network_policy_egress_allowlist=request.network_policy_egress_allowlist,
+    )
+    _report_stage(
+        settings,
+        request,
+        stage="stage2_phase1",
+        status="started",
+        detail="Compiling initial Docker, CI, and Docker ignore artifacts.",
+        execution_mode=execution_mode,
+        metric_source=metric_source,
     )
     phase1 = compile_phase1(analysis, config, validate=False)
+    _report_stage(
+        settings,
+        request,
+        stage="stage2_phase1",
+        status="completed",
+        detail="Initial artifacts compiled; external validators were not run in this runner.",
+        execution_mode=execution_mode,
+        metric_source=metric_source,
+    )
+    calibration = None
     if request.mode == "real":
-        compiled = _run_real_pipeline(repo_path, analysis, phase1, config, request)
-        execution_mode = "calibrated_simulation"
-        metric_source = "simulated_samples"
+        compiled, calibration = _run_real_pipeline(
+            settings, repo_path, analysis, phase1, config, request
+        )
     else:
+        _report_stage(
+            settings,
+            request,
+            stage="stage3a",
+            status="simulated",
+            detail="No sandbox measurements were run; this pass uses declared simulation bounds.",
+            execution_mode=execution_mode,
+            metric_source=metric_source,
+        )
+        _report_stage(
+            settings,
+            request,
+            stage="stage3b",
+            status="simulated",
+            detail="No residual-ridge calibration was run for this project.",
+            execution_mode=execution_mode,
+            metric_source=metric_source,
+        )
+        _report_stage(
+            settings,
+            request,
+            stage="stage2_phase2",
+            status="started",
+            detail="Rendering manifests with simulation bounds.",
+            execution_mode=execution_mode,
+            metric_source=metric_source,
+        )
         compiled = compile_phase2(
             analysis, _default_bounds(), config, validate=False, phase1=phase1
         )
-        execution_mode = "calibrated_simulation"
-        metric_source = "simulated_samples"
+        _report_stage(
+            settings,
+            request,
+            stage="stage2_phase2",
+            status="completed",
+            detail="Manifest bundle rendered; validator execution was skipped.",
+            execution_mode=execution_mode,
+            metric_source=metric_source,
+        )
+    validator_status = {
+        "hadolint": "passed" if compiled.hadolint_passed else "skipped",
+        "kubeconform": "passed" if compiled.kubeconform_passed else "skipped",
+    }
     artifacts = [
-        _artifact("Dockerfile", compiled.dockerfile),
-        _artifact(".dockerignore", compiled.dockerignore),
-        _artifact("ci.yml", compiled.ci_workflow),
-        _artifact("deployment.yaml", compiled.k8s_deployment),
-        _artifact("service.yaml", compiled.k8s_service),
+        _artifact("Dockerfile", compiled.dockerfile, validator_status),
+        _artifact(".dockerignore", compiled.dockerignore, validator_status),
+        _artifact("ci.yml", compiled.ci_workflow, validator_status),
+        _artifact("deployment.yaml", compiled.k8s_deployment, validator_status),
+        _artifact("service.yaml", compiled.k8s_service, validator_status),
     ]
     if compiled.k8s_configmap:
-        artifacts.append(_artifact("configmap.yaml", compiled.k8s_configmap))
+        artifacts.append(_artifact("configmap.yaml", compiled.k8s_configmap, validator_status))
     if compiled.k8s_secret:
-        artifacts.append(_artifact("secret.yaml", compiled.k8s_secret))
+        artifacts.append(_artifact("secret.yaml", compiled.k8s_secret, validator_status))
+    if compiled.k8s_networkpolicy:
+        artifacts.append(
+            _artifact("networkpolicy.yaml", compiled.k8s_networkpolicy, validator_status)
+        )
+    if compiled.network_policy_warning:
+        artifacts.append(
+            _artifact(
+                "networkpolicy-warning.txt",
+                compiled.network_policy_warning,
+                validator_status,
+            )
+        )
     evidence = _load_gate_evidence(settings)
     evidence.append(
         RunnerGateEvidence(
@@ -140,26 +349,51 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
     return RunnerResult(
         artifacts=artifacts,
         gate_evidence=evidence,
+        route_intelligence=_route_intelligence(analysis.routes, calibration),
+        calibration_summary=_calibration_summary(calibration),
+        warnings=[warning for warning in (compiled.network_policy_warning,) if warning],
+        validator_status={
+            "hadolint": "passed" if compiled.hadolint_passed else "skipped",
+            "kubeconform": "passed" if compiled.kubeconform_passed else "skipped",
+        },
         execution_mode=execution_mode,  # type: ignore[arg-type]
         metric_source=metric_source,  # type: ignore[arg-type]
     )
 
 
-def _run_real_pipeline(repo_path: Path, analysis, phase1, config, request) -> Any:
+def _run_real_pipeline(
+    settings: Settings, repo_path: Path, analysis, phase1, config, request
+) -> tuple[Any, Any]:
     """Real Stage 3a/3b/2 path; requires Docker/cgroups on the runner host."""
     from cloudforge.calibration.calibrator import calibrate_from_sandbox
-    from cloudforge.sandbox.runner import run_sandbox_profiling
+    from cloudforge.sandbox.runner import (
+        build_image_in_context,
+        run_guarded_docker_command,
+        run_sandbox_profiling,
+    )
 
     image_tag = f"cloudforge-run-{request.run_id[:8]}"
     dockerfile = repo_path / "Dockerfile.cloudforge"
     dockerfile.write_text(phase1.dockerfile, encoding="utf-8")
+    (repo_path / ".dockerignore").write_text(
+        phase1.dockerignore, encoding="utf-8"
+    )
+    ensure_build_context(repo_path)
     try:
-        subprocess.run(
-            ["docker", "build", "-t", image_tag, "-f", str(dockerfile), str(repo_path)],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=True,
+        _report_stage(
+            settings,
+            request,
+            stage="stage3a",
+            status="started",
+            detail="Building the isolated profiling image and collecting cgroup/k6 windows.",
+            execution_mode="stage3a_docker_cgroups",
+            metric_source="live_k6_prometheus_cgroup",
+        )
+        build_image_in_context(
+            image_tag=image_tag,
+            context_dir=repo_path,
+            dockerfile=dockerfile,
+            timeout_seconds=600,
         )
         dataset = run_sandbox_profiling(
             image_tag=image_tag,
@@ -167,7 +401,11 @@ def _run_real_pipeline(repo_path: Path, analysis, phase1, config, request) -> An
             framework=config.framework,
             routes=analysis.routes,
             probe_path=phase1.probe_path,
-            k6_script=_repo_root() / "corpus" / "k6" / "orthogonal_probe.js",
+            k6_script=Path(__file__).resolve().parents[1]
+            / "sandbox"
+            / "resources"
+            / "k6"
+            / "orthogonal_probe.js",
             container_port=config.port,
             concurrency_levels=[2, 5],
             baseline_vus=1,
@@ -175,16 +413,75 @@ def _run_real_pipeline(repo_path: Path, analysis, phase1, config, request) -> An
             capacity_cfs_quota_cores=1.0,
             capacity_vus_levels=[1, 4],
         )
-        calibration = calibrate_from_sandbox(dataset, analysis.routes)
-        return compile_phase2(
-            analysis, calibration.bounds, config, validate=False, phase1=phase1
+        _report_stage(
+            settings,
+            request,
+            stage="stage3a",
+            status="completed",
+            detail="Sandbox cgroup/k6 windows collected; no cluster deployment was performed.",
+            execution_mode="stage3a_docker_cgroups",
+            metric_source="live_k6_prometheus_cgroup",
         )
+        from cloudforge.calibration.benchmark import load_gate_a_fallback
+
+        fallback, _attempt_id = load_gate_a_fallback(Path(settings.evidence_root).parent)
+        _report_stage(
+            settings,
+            request,
+            stage="stage3b",
+            status="started",
+            detail="Fitting residual ridge with the active Gate A fallback plan.",
+            execution_mode="stage3a_docker_cgroups",
+            metric_source="live_k6_prometheus_cgroup",
+        )
+        calibration = calibrate_from_sandbox(
+            dataset, analysis.routes, fallback=fallback
+        )
+        _report_stage(
+            settings,
+            request,
+            stage="stage3b",
+            status="completed",
+            detail="Residual-ridge calibration completed.",
+            execution_mode="stage3a_docker_cgroups",
+            metric_source="live_k6_prometheus_cgroup",
+        )
+        _report_stage(
+            settings,
+            request,
+            stage="stage2_phase2",
+            status="started",
+            detail="Rendering manifests with Stage 3b calibration provenance.",
+            execution_mode="stage3a_docker_cgroups",
+            metric_source="live_k6_prometheus_cgroup",
+        )
+        compiled = compile_phase2(
+            analysis,
+            calibration.bounds,
+            config,
+            validate=False,
+            phase1=phase1,
+        )
+        _report_stage(
+            settings,
+            request,
+            stage="stage2_phase2",
+            status="completed",
+            detail="Calibrated manifest bundle rendered; external validators were skipped.",
+            execution_mode="stage3a_docker_cgroups",
+            metric_source="live_k6_prometheus_cgroup",
+        )
+        return compiled, calibration
     finally:
-        subprocess.run(
-            ["docker", "image", "rm", "-f", image_tag],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            run_guarded_docker_command(
+                ["image", "rm", "-f", image_tag], timeout_seconds=120
+            )
+        except Exception as exc:
+            logger.warning(
+                "profiling image cleanup failed (%s)",
+                type(exc).__name__,
+            )
 
 
 def _load_gate_evidence(settings: Settings) -> list[RunnerGateEvidence]:
@@ -220,7 +517,7 @@ def sha256_text(content: str) -> str:
 class HttpRunnerClient:
     def __init__(self, settings: Settings, client: httpx.Client | None = None) -> None:
         self._settings = settings
-        self._client = client or httpx.Client(timeout=180.0)
+        self._client = client or httpx.Client(timeout=1800.0)
 
     def start_run(self, request: RunnerRequest) -> RunnerResult:
         response = self._client.post(

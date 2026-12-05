@@ -1,0 +1,218 @@
+# CloudForge on AWS EC2 — Console Walkthrough
+
+This runbook deploys the Sprint 9 API, isolated runner, and Sprint 10 static
+React dashboard on one Ubuntu 24.04 EC2 instance. Nginx serves the Vite bundle
+and is the only public container. The API and runner have no published host
+ports; only the runner receives the Docker socket. SQLite is mounted writable
+only by the API.
+
+> **Scope and evidence:** this deployment does not turn Gate C's
+> `calibrated_simulation` / `simulated_samples` bundle into live-cluster evidence.
+> Gate A remains a valid statistical FAIL with the Q-13 CPU/memory fallback
+> active. Gate B's local k3d evidence remains separately labeled.
+
+## 1. Launch the EC2 instance in the AWS Console
+
+1. In **EC2 → Instances → Launch instances**, choose Ubuntu Server 24.04 LTS.
+2. Select an instance with at least 2 vCPU and 8 GiB RAM for the API, frontend,
+   and runner. Real sandbox calibration benefits from additional memory and CPU.
+3. In **Key pair**, do not create a publicly usable SSH workflow. Use Systems
+   Manager Session Manager for administration.
+4. In **Network settings → Security group**, allow inbound:
+   - TCP 80 from `0.0.0.0/0` (HTTP redirect / ACME challenge).
+   - TCP 443 from `0.0.0.0/0` (HTTPS).
+   - Do not add public SSH (TCP 22). Use SSM.
+5. In **Configure storage**, enable EBS encryption. Use an encrypted EBS volume
+   large enough for Docker images, working repositories, artifacts, and the
+   SQLite database; monitor free space.
+6. Attach an IAM instance profile with:
+   - `AmazonSSMManagedInstanceCore`.
+   - Only the CloudWatch permissions required by the deployment.
+   - Optional, least-privilege Bedrock `InvokeModel` access for the selected
+     model and region. Do not configure long-lived AWS access keys.
+7. Launch the instance. Allocate/associate an Elastic IP if a stable address is
+   needed. In **Route 53** or your DNS provider, point the deployment hostname
+   to this instance.
+
+## 2. Connect with Session Manager and install Docker
+
+Open **EC2 → Instances → Connect → Session Manager**. Install Docker Engine,
+Compose, Git, and Certbot using the current Ubuntu 24.04 packages or their
+official vendor instructions. Confirm:
+
+```bash
+docker version
+docker compose version
+git --version
+```
+
+Find the Docker socket group ID:
+
+```bash
+stat -c '%g' /var/run/docker.sock
+```
+
+The runner is intentionally the only application container with Docker socket
+access. Record the returned numeric GID; use it for `DOCKER_GID` in the
+environment file. Do not expose the Docker TCP API.
+
+## 3. Check out CloudForge and prepare environment secrets
+
+Clone the approved CloudForge release/branch on the instance, then enter the
+repository root. Create the deployment environment file:
+
+```bash
+cp deploy/aws/.env.example deploy/aws/.env
+chmod 600 deploy/aws/.env
+```
+
+Edit `deploy/aws/.env` with a secure editor. Set:
+
+- `CLOUDFORGE_ENV=production`
+- `CLOUDFORGE_SERVICE_ROLE=api`
+- `CLOUDFORGE_DEBUG=false`
+- `CLOUDFORGE_JWT_SECRET` to a new random value (at least 32 bytes; generate a
+  unique value per deployment).
+- `CLOUDFORGE_RUNNER_TOKEN` to a separate random value (at least 32 bytes).
+- `CF_ADMISSION_TOKEN` to a separate random value if the Gate B workload is
+  used in this environment.
+- `CLOUDFORGE_CORS_ORIGINS` to the exact `https://<your-domain>` origin.
+- `CLOUDFORGE_CERT_DIR=/etc/cloudforge/certs`.
+- `CLOUDFORGE_BENCHMARK_ROOT=/opt/cloudforge/benchmarks`.
+- `CLOUDFORGE_API_INTERNAL_URL=http://api:8000`.
+- `CLOUDFORGE_CHAT_PROVIDER=gemini` and `GEMINI_API_KEY` **or**
+  `CLOUDFORGE_CHAT_PROVIDER=bedrock` with the EC2 IAM role and `AWS_REGION`.
+- `DOCKER_GID` to the socket GID found above and `NGINX_CERT_GID=101`.
+
+Generate secrets on the instance; never paste or commit them:
+
+```bash
+openssl rand -base64 48
+```
+
+Run the command separately for the JWT, runner, and admission tokens. Do not
+put PATs or AWS access keys in this file. `deploy/aws/.env.example` contains
+placeholders only. The runner receives only its runtime configuration and
+shared runner token; it does not receive the JWT or Gemini secret.
+
+## 4. Issue HTTPS certificates
+
+The supplied Nginx config uses `cloudforge.example` as a deliberate placeholder.
+Before starting the stack, edit both server names and the HTTPS redirect host
+in `deploy/aws/nginx.conf` to the DNS hostname from Step 1.
+
+Recommended certificate path: Certbot on the EC2 host with standalone HTTP
+validation. Issue a certificate before starting Compose:
+
+```bash
+sudo certbot certonly --standalone --cert-name cloudforge \
+  -d <your-domain>
+```
+
+The Compose file mounts the host certificate directory read-only into Nginx.
+Prepare files readable by the Nginx unprivileged container's certificate group
+while keeping the private key non-world-readable:
+
+```bash
+sudo install -d -o root -g 101 -m 0750 /etc/cloudforge/certs
+sudo install -o root -g 101 -m 0640 \
+  /etc/letsencrypt/live/cloudforge/fullchain.pem \
+  /etc/cloudforge/certs/fullchain.pem
+sudo install -o root -g 101 -m 0640 \
+  /etc/letsencrypt/live/cloudforge/privkey.pem \
+  /etc/cloudforge/certs/privkey.pem
+```
+
+Verify the Nginx image's unprivileged UID/GID if changing its image tag. For
+renewals, configure a Certbot deploy hook to copy renewed files with the same
+owner/group/mode and restart only the Nginx service. Test the renewal hook
+before relying on it.
+
+Caddy is an alternative TLS terminator, but do not run Caddy and Nginx as
+competing public TLS listeners. If choosing Caddy, reconfigure Compose so
+Caddy alone publishes 80/443 and forwards to the internal Nginx service.
+
+## 5. Build and start
+
+From the repository root:
+
+```bash
+docker compose \
+  --env-file deploy/aws/.env \
+  -f deploy/aws/docker-compose.aws.yml \
+  build
+
+docker compose \
+  --env-file deploy/aws/.env \
+  -f deploy/aws/docker-compose.aws.yml \
+  up -d
+```
+
+The `init-permissions` one-shot service prepares named volumes. The API mounts
+the SQLite volume and owns database writes. The runner mounts only the shared
+workspace, read-only Gate evidence, and Docker socket; it never mounts the DB.
+Inspect service health and recent logs without dumping environment variables:
+
+```bash
+docker compose --env-file deploy/aws/.env \
+  -f deploy/aws/docker-compose.aws.yml ps
+docker compose --env-file deploy/aws/.env \
+  -f deploy/aws/docker-compose.aws.yml logs --tail=80 api runner nginx
+```
+
+## 6. Bootstrap the first administrator
+
+There is no default admin and no password environment variable. Create the
+account interactively; the CLI prompts twice using `getpass`:
+
+```bash
+docker compose --env-file deploy/aws/.env \
+  -f deploy/aws/docker-compose.aws.yml exec api \
+  python -m cloudforge.cli.admin create-admin --username <admin-name>
+```
+
+Use a unique password meeting the Argon2id password policy. The database stores
+only the encoded Argon2id hash.
+
+## 7. Smoke-test the deployment
+
+1. Open `https://<your-domain>` and confirm the static dashboard loads.
+2. Inspect response headers in browser developer tools:
+   - `Content-Security-Policy` has `script-src 'self'`, self-only stylesheets,
+     and no inline-script or `unsafe-eval` allowance.
+   - `style-src-attr 'unsafe-inline'` is the narrow exception for Recharts' SVG
+     layout/tooltips; no inline script is permitted.
+   - `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+     `Permissions-Policy`, and HSTS are present.
+3. Register/login; verify refresh, logout, CSRF failures, and Admin visibility.
+4. Onboard the built-in FastAPI and Express benchmarks, then a supported public
+   GitHub backend. Confirm monorepo selection and unsupported-stack notices.
+5. Start a pipeline. Confirm stage SSE updates and reconnect/polling fallback.
+6. Inspect route/calibration data and the NetworkPolicy warning. By default,
+   external egress is denied except explicit namespace/DNS rules; configure only
+   reviewed CIDR/port rules required by the workload.
+7. Verify artifact validator badges say `skipped` when validators did not run,
+   and that Phase 2 provenance is visible.
+8. Inspect Gate A/B/C evidence. Gate C must remain labeled
+   `calibrated_simulation` / `simulated_samples`.
+9. Run the Holt simulator and confirm every series includes those simulation
+   labels.
+10. Create a test PR with a least-privilege user PAT. Confirm the modal clears
+    the PAT after submission and the value is absent from browser storage,
+    URLs, logs, database, and responses.
+11. Confirm normal users receive 403/404 for admin or foreign-owner objects.
+
+## 8. Backups, updates, and operations
+
+- Keep encrypted EBS snapshots and test restoring them. Use SQLite's backup API
+  or briefly stop the API before filesystem-level database copies; include the
+  generated-artifacts volume in the backup plan.
+- Keep GitHub PATs transient and rotate JWT/runner/Gemini secrets using a
+  controlled maintenance window. Restart API/runner after secret rotation.
+- Apply updates by pulling an approved release, rebuilding images, and using
+  `docker compose up -d`; retain the previous image tags and an EBS snapshot for
+  rollback.
+- Never publish API or runner ports. Recheck the Security Group after changes;
+  public ingress remains 80/443 only, with administration through SSM.
+- Inspect health, logs, disk, and memory regularly. Logs must not contain
+  cookies, JWTs, PATs, AWS credentials, or request bodies containing secrets.

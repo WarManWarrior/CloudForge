@@ -8,6 +8,10 @@ from pathlib import Path
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from cloudforge.compiler.network_policy import (
+    generate_workload_network_policy,
+    workload_network_policy_warning,
+)
 from cloudforge.compiler.sizing import compute_resource_spec
 from cloudforge.compiler.validators import validate_dockerfile_hadolint, validate_k8s_kubeconform
 from cloudforge.contracts.models import (
@@ -225,6 +229,12 @@ def compile_phase2(
         secret_name=secret_name,
         secret_keys=secret_keys,
     )
+    k8s_networkpolicy = generate_workload_network_policy(
+        app_name=config.app_name,
+        namespace=config.namespace,
+        port=config.port,
+        egress_allowlist=config.network_policy_egress_allowlist,
+    )
 
     secret_warning = None
     if secret_keys:
@@ -239,7 +249,13 @@ def compile_phase2(
     kubeconform_ok = False
     if validate:
         kubeconform_ok, kube_out = validate_k8s_kubeconform(
-            [k8s_deployment, k8s_service, k8s_configmap, k8s_secret]
+            [
+                k8s_deployment,
+                k8s_service,
+                k8s_configmap,
+                k8s_secret,
+                k8s_networkpolicy,
+            ]
         )
         if not kubeconform_ok:
             raise ValueError(f"Kubeconform validation failed:\n{kube_out}")
@@ -253,6 +269,7 @@ def compile_phase2(
         k8s_service=k8s_service,
         k8s_configmap=k8s_configmap,
         k8s_secret=k8s_secret,
+        k8s_networkpolicy=k8s_networkpolicy,
         resources=resources,
         probe_path=phase1.probe_path,
         probe_warning=phase1.probe_warning,
@@ -260,6 +277,9 @@ def compile_phase2(
         config_keys=config_keys,
         secret_keys=secret_keys,
         secret_warning=secret_warning,
+        network_policy_warning=workload_network_policy_warning(
+            config.network_policy_egress_allowlist
+        ),
         calibration_id=calibration.calibration_id,
         calibration_sha256=calibration.artifact_sha256,
         hadolint_passed=phase1.hadolint_passed,
