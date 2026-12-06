@@ -1,0 +1,21 @@
+# CloudForge Paketo build sandbox image.
+# Base DinD image and pack CLI are pinned by digest / SHA-256 and frozen in 11C.
+ARG PAKETO_BASE_IMAGE=docker:dind-rootless@sha256:a35dc0ba082450cbb4d372f2decb416eb71676b4788fbebdb10d1cd70fb9edae
+ARG PACK_VERSION=v0.40.11
+ARG PACK_SHA256=280a53ff6526f1aa26cc903b5c5aab515afef25e3d7abac977fe193331d3b301
+
+FROM ${PAKETO_BASE_IMAGE}
+
+ARG PACK_VERSION
+ARG PACK_SHA256
+
+RUN apk add --no-cache curl ca-certificates tar \
+    && curl -fsSL -o /tmp/pack.tgz \
+       "https://github.com/buildpacks/pack/releases/download/${PACK_VERSION}/pack-${PACK_VERSION}-linux.tgz" \
+    && echo "${PACK_SHA256}  /tmp/pack.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/pack.tgz -C /usr/local/bin pack \
+    && rm -f /tmp/pack.tgz \
+    && pack --version
+
+LABEL org.opencontainers.image.title="cloudforge-paketo" \
+      org.opencontainers.image.description="Pinned rootless DinD + pack for CloudForge Paketo builds"

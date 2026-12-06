@@ -310,3 +310,22 @@ Sprint 11C replaces hardcoded framework conditional branches with capability ada
 - `warmup_profile` — framework-specific boot/probe behavior.
 
 Each adapter carries its own semantic version. Adding Django, Spring Boot, or Go must bump only that adapter’s version; it must not bump global `SCORER_VERSION` or force Python/Express reprofiling. Analysis artifacts record `adapter_id` and `adapter_version`, and changed adapter versions invalidate only routes owned by that adapter. Sprint 11B records this contract; implementation remains Sprint 11C.
+
+## 7. Revision 6 — Sprint 11C capability adapters, BYOD, and Paketo (2026-12-06)
+
+Sprint 11C replaces framework `if/elif` branching with a capability registry under `src/cloudforge/adapters/`:
+
+- `build` — native template, BYOD, or Paketo;
+- `route_discovery` — AST, framework introspection/filesystem, Tree-sitter partial, OpenAPI, health probe, or user k6;
+- `telemetry` — native middleware or uninstrumented;
+- `warmup_profile` — runtime-specific warmup (JVM 45 s default, 30–60 s configurable; Node/Python/Go 5–10 s).
+
+Each adapter carries `adapter_id` and `adapter_version`. New language adapters use uniform priors (`w_cpu_uniform=0.001`, `w_mem_uniform=1024.0`) tagged `prior_kind="uniform_prior"`; they never bump global `SCORER_VERSION` or force Python/Express reprofiling. Per-adapter version changes invalidate only routes owned by that adapter.
+
+BYOD Dockerfiles build inside the Sprint 11B rootless sandbox after the locked hard blocks. Style findings are warnings/badges; the user Dockerfile is never rewritten. `relaxed_security_context` is strictly opt-in, requires explicit acknowledgment for root/writable images, keeps `allowPrivilegeEscalation:false` and `capabilities.drop:[ALL]`, adds `emptyDir` writable mounts, and never sets `runAsUser: 0`.
+
+Paketo Buildpacks are pinned by builder tag + digest and `pack` version + SHA-256, and execute inside an ephemeral rootless DinD sandbox with per-build CPU/memory/PID/timeout/image-size quotas. DinD state uses an ephemeral named volume (not RAM-backed tmpfs); small tmpfs mounts cover `/run/user/1000` and `/tmp`. Artifact-only CI emits the build plan/fallback Dockerfile and never invokes `pack`.
+
+The 12-repo corpus success metric is `valid_repos_passing=11/11` for fixtures #1–#11 (`full_pass`, `phase1_pass`, `phase1_validation_only`, or `phase1_fallback`), with fixture #12 `inert_blocked` and `fixture_12_executed=false`. The 11A report is not modified; 11C writes `artifacts/sprint11c/corpus_report.json`.
+
+Gate A–C evidence and the 11B research import boundary are unchanged.

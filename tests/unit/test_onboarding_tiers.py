@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import yaml
@@ -54,18 +55,58 @@ def test_static_spa_is_phase1_only() -> None:
     assert profile.diagnostic_code == "phase1_only"
 
 
-def test_builder_required_stacks_are_honest() -> None:
-    for fixture_id, framework in (
-        ("06_django_no_dockerfile", "django"),
-        ("07_spring_boot_no_dockerfile", "spring"),
-        ("08_go_http_no_dockerfile", "go"),
-        ("09_nextjs_ssr", "nextjs"),
-    ):
+def test_adapter_supported_stacks_are_ready() -> None:
+    expectations = {
+        "06_django_no_dockerfile": ("django", "django", "native_template"),
+        "07_spring_boot_no_dockerfile": ("spring", "spring-boot", "native_template"),
+        "08_go_http_no_dockerfile": ("go", "go-http", "native_template"),
+        "09_nextjs_ssr": ("nextjs", "nextjs", "paketo"),
+    }
+    for fixture_id, (framework, adapter_id, strategy) in expectations.items():
         profile = classify_repository(CORPUS / fixture_id)
         assert profile.framework == framework
         assert profile.support_tier == "tier2_universal"
-        assert profile.diagnostic_code == "requires_builder_or_dockerfile"
-        assert profile.supported is False
+        assert profile.diagnostic_code in {"ready", "requires_selection"}
+        assert profile.supported is True
+        assert profile.adapter_id == adapter_id
+        assert profile.build_strategy == strategy
+        assert profile.prior_kind == "uniform_prior"
+        assert profile.discovery_source in {
+            "tree_sitter_partial",
+            "framework_introspection",
+            "framework_filesystem",
+        }
+
+
+def test_nestjs_and_fastify_are_detected_as_partial_adapters(tmp_path: Path) -> None:
+    nest = tmp_path / "nest"
+    nest.mkdir()
+    (nest / "package.json").write_text(
+        json.dumps({"dependencies": {"@nestjs/core": "^11.0.0"}}), encoding="utf-8"
+    )
+    profile = classify_repository(nest)
+    assert profile.framework == "nestjs"
+    assert profile.adapter_id == "nestjs"
+    assert profile.prior_kind == "uniform_prior"
+    assert profile.supported is True
+
+    fastify = tmp_path / "fastify"
+    fastify.mkdir()
+    (fastify / "package.json").write_text(
+        json.dumps({"dependencies": {"fastify": "^5.0.0"}}), encoding="utf-8"
+    )
+    profile = classify_repository(fastify)
+    assert profile.framework == "fastify"
+    assert profile.adapter_id == "fastify"
+    assert profile.prior_kind == "uniform_prior"
+
+
+def test_byod_root_only_requires_acknowledgment_but_is_not_auto_relaxed() -> None:
+    profile = classify_repository(CORPUS / "11_byod_root_only")
+    assert profile.diagnostic_code == "byod_buildable"
+    assert profile.supported is True
+    assert profile.requires_relaxed_security_ack is True
+    assert profile.relaxed_security_context is False
 
 
 def test_malicious_fixture_is_blocked_without_execution() -> None:

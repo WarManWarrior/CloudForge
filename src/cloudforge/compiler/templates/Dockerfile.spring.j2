@@ -1,0 +1,27 @@
+{% if build_tool == "gradle" %}
+FROM gradle:8-jdk{{ java_version }} AS builder
+WORKDIR /build
+COPY . .
+RUN gradle build -x test --no-daemon
+{% else %}
+FROM maven:3.9-eclipse-temurin-{{ java_version }} AS builder
+WORKDIR /build
+COPY pom.xml .
+RUN mvn -q -DskipTests dependency:go-offline
+COPY src ./src
+RUN mvn -q -DskipTests package
+{% endif %}
+
+FROM eclipse-temurin:{{ java_version }}-jre
+
+WORKDIR /app
+RUN useradd --create-home --uid 10001 appuser
+{% if build_tool == "gradle" %}
+COPY --from=builder /build/build/libs/*.jar app.jar
+{% else %}
+COPY --from=builder /build/target/*.jar app.jar
+{% endif %}
+
+USER 10001
+EXPOSE {{ port | int }}
+CMD {{ cmd | tojson }}

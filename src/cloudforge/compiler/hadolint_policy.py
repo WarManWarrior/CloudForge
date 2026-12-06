@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 from cloudforge.compiler.emit import ensure_build_context
@@ -37,6 +40,49 @@ def hard_block_reasons(dockerfile_text: str, context_dir: Path | None = None) ->
     return reasons
 
 
+def style_warnings(dockerfile_text: str, *, timeout: int = 30) -> list[str]:
+    """Return Hadolint style findings when the binary is available.
+
+    The four hard blocks remain pure Python and are always enforced. When
+    ``hadolint`` is absent (unit tests, wheel smoke), this returns an empty list
+    and :func:`style_warning_status` reports ``"unavailable"``.
+    """
+    binary = shutil.which("hadolint")
+    if binary is None:
+        return []
+    try:
+        proc = subprocess.run(
+            [binary, "--format", "json", "-"],
+            input=dockerfile_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    try:
+        findings = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        return []
+    warnings: list[str] = []
+    if isinstance(findings, list):
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            code = str(finding.get("code", "DL0000"))
+            message = str(finding.get("message", "style finding"))
+            line = finding.get("line")
+            warnings.append(f"{code} line {line}: {message}" if line else f"{code}: {message}")
+    return sorted(set(warnings))
+
+
+def style_warning_status(dockerfile_text: str) -> str:
+    if shutil.which("hadolint") is None:
+        return "unavailable"
+    return "warned" if style_warnings(dockerfile_text) else "passed"
+
+
 def byod_validation_report(reasons: list[str], warnings: list[str] | None = None) -> str:
     lines = ["# BYOD Dockerfile validation", ""]
     if reasons:
@@ -53,11 +99,12 @@ def byod_validation_report(reasons: list[str], warnings: list[str] | None = None
         [
             "",
             "## Scope",
-            "Sprint 11A validates only. It does not build or execute this Dockerfile.",
-            "Execution remains gated behind Sprint 11B rootless BuildKit.",
+            "CloudForge enforces the hard blocks before any build. Standard style "
+            "findings are advisory; the user Dockerfile is never rewritten.",
+            "BYOD builds execute inside the hardened rootless sandbox when real mode is enabled.",
         ]
     )
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["byod_validation_report", "hard_block_reasons"]
+__all__ = ["byod_validation_report", "hard_block_reasons", "style_warning_status", "style_warnings"]

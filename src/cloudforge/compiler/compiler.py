@@ -9,6 +9,8 @@ from pathlib import Path
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from cloudforge.adapters import adapter_metadata, build_plan
+from cloudforge.compiler.hadolint_policy import byod_validation_report, hard_block_reasons
 from cloudforge.compiler.network_policy import (
     generate_workload_network_policy,
     workload_network_policy_warning,
@@ -32,7 +34,7 @@ from cloudforge.sanitize import (
 )
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
-_PROBE_PRIORITY = ("/healthz", "/health", "/readyz", "/ping")
+_PROBE_PRIORITY = ("/healthz", "/health", "/readyz", "/ping", "/actuator/health", "/api/health")
 _STARTUP_PROBE_PERIOD_SECONDS = 5
 
 
@@ -72,65 +74,6 @@ def select_probe_path(routes: list[RouteRecord]) -> tuple[str, str | None]:
     return "/healthz", warning
 
 
-def _container_command(config: CompilerConfig) -> list[str]:
-    if config.framework == "spa":
-        return []
-    if config.framework == "express":
-        return ["node", config.runtime_entrypoint or config.entrypoint]
-    if config.framework == "flask":
-        return [
-            "gunicorn",
-            "--bind",
-            f"0.0.0.0:{config.port}",
-            "--workers",
-            "1",
-            config.entrypoint,
-        ]
-    return [
-        "uvicorn",
-        config.entrypoint,
-        "--host",
-        "0.0.0.0",
-        "--port",
-        str(config.port),
-        "--workers",
-        "1",
-        "--no-access-log",
-    ]
-
-
-def _python_install_command(manager: str) -> str:
-    if manager == "uv":
-        return "pip install --no-cache-dir uv && uv sync --frozen --no-dev"
-    if manager == "poetry":
-        return (
-            "pip install --no-cache-dir poetry && "
-            "poetry config virtualenvs.create false && "
-            "poetry install --only main --no-interaction"
-        )
-    if manager == "pyproject":
-        return "pip install --no-cache-dir ."
-    return "pip install --no-cache-dir -r requirements.txt"
-
-
-def _node_install_command(manager: str) -> str:
-    if manager == "pnpm":
-        return "corepack enable && pnpm install --frozen-lockfile"
-    if manager == "yarn":
-        return "corepack enable && yarn install --frozen-lockfile"
-    if manager == "npm":
-        return "npm ci"
-    return "npm install --omit=dev --no-audit --no-fund"
-
-
-def _node_build_command(manager: str) -> str:
-    if manager == "pnpm":
-        return "pnpm run build"
-    if manager == "yarn":
-        return "yarn build"
-    return "npm run build"
-
-
 def _n_max_for(config: CompilerConfig) -> int:
     if config.support_tier == "tier2_universal" and not config.stateless_confirmed:
         return 1
@@ -165,6 +108,8 @@ def compile_phase1(
     config: CompilerConfig,
     *,
     validate: bool = False,
+    repo_path: Path | None = None,
+    allow_hadolint: bool = False,
 ) -> Phase1Artifacts:
     """Phase 1: synthesize hardened Dockerfile and CI workflow from Stage 1 analysis.
 
@@ -173,51 +118,77 @@ def compile_phase1(
     smoke test never depend on host binaries.
     """
     env = _jinja_env()
-    if config.framework == "spa":
-        df_template_name = "Dockerfile.spa.j2"
-    elif config.framework == "express":
-        df_template_name = "Dockerfile.express.j2"
-    else:
-        df_template_name = "Dockerfile.python.j2"
+    plan = build_plan(config, repo_path)
     image_ref = image_reference(config.image_repo, config.image_tag)
-    install_command = (
-        _node_install_command(config.manager)
-        if config.framework in {"express", "spa"}
-        else _python_install_command(config.manager)
-    )
-    build_command = config.build_command
-    if (
-        build_command is None
-        and config.framework in {"express", "spa"}
-        and config.manager in {"npm", "pnpm", "yarn"}
-    ):
-        build_command = _node_build_command(config.manager)
-    base_image = config.base_image
-    if base_image is None and config.framework in {"express", "spa"}:
-        base_image = "node:22-slim" if config.native_addons else "node:22-alpine"
-    dockerfile = env.get_template(df_template_name).render(
-        framework=config.framework,
-        port=config.port,
-        cmd=_container_command(config),
-        manager=config.manager,
-        install_command=install_command,
-        build_command=build_command,
-        runtime_entrypoint=config.runtime_entrypoint or config.entrypoint,
-        base_image=base_image,
-        native_addons=config.native_addons,
-    )
-    ci_workflow = env.get_template("ci_workflow.yml.j2").render(
-        framework=config.framework,
-        image_ref=image_ref,
-        manager=config.manager,
-        install_command=install_command,
-        build_command=build_command,
-    )
-    dockerignore = env.get_template("dockerignore.j2").render()
+
+    if plan.strategy == "byod":
+        dockerfile = plan.dockerfile_text or ""
+        dockerignore = ""
+        if repo_path is not None:
+            ignore_path = Path(repo_path) / ".dockerignore"
+            if ignore_path.is_file():
+                dockerignore = ignore_path.read_text(encoding="utf-8", errors="ignore")
+        if not dockerignore:
+            dockerignore = env.get_template("dockerignore.j2").render()
+        reasons = hard_block_reasons(
+            dockerfile, Path(repo_path) if repo_path is not None else None
+        )
+        from cloudforge.compiler.hadolint_policy import (
+            style_warning_status,
+            style_warnings,
+        )
+
+        if allow_hadolint:
+            byod_style_warnings = style_warnings(dockerfile)
+            hadolint_status = style_warning_status(dockerfile)
+        else:
+            byod_style_warnings = []
+            hadolint_status = "skipped"
+        byod_validation = byod_validation_report(reasons, warnings=byod_style_warnings)
+    else:
+        template_name = plan.template_name or "Dockerfile.python.j2"
+        dockerfile = env.get_template(template_name).render(
+            **plan.context, build_strategy=plan.strategy
+        )
+        dockerignore = env.get_template("dockerignore.j2").render()
+        byod_validation = None
+        byod_style_warnings = []
+        hadolint_status = "skipped"
+
+    if plan.strategy == "paketo":
+        from cloudforge.adapters.paketo import PAKETO_BUILDER, PAKETO_BUILDPACKS
+
+        buildpacks_plan = env.get_template("buildpacks_plan.yaml.j2").render(
+            builder=PAKETO_BUILDER,
+            buildpacks=PAKETO_BUILDPACKS,
+            image_ref=image_ref,
+            command=[
+                "pack",
+                "build",
+                image_ref,
+                "--builder",
+                PAKETO_BUILDER,
+                "--path",
+                ".",
+            ],
+        )
+        ci_workflow = env.get_template("ci_workflow_paketo.yml.j2").render(
+            image_ref=image_ref, builder=PAKETO_BUILDER
+        )
+    else:
+        buildpacks_plan = None
+        ci_workflow = env.get_template("ci_workflow.yml.j2").render(
+            **plan.context,
+            image_ref=image_ref,
+            build_strategy=plan.strategy,
+        )
     _validate_ci_workflow(ci_workflow)
 
     env_keys = validate_env_keys(list(analysis.env_keys))
-    if config.framework == "spa":
+    if config.health_path:
+        probe_path = validate_probe_path(config.health_path)
+        probe_warning = None
+    elif config.framework == "spa":
         probe_path, probe_warning = "/", None
     else:
         probe_path, probe_warning = select_probe_path(analysis.routes)
@@ -225,12 +196,16 @@ def compile_phase1(
 
     hadolint_passed = False
     hadolint_warnings: list[str] = []
-    if validate:
+    if plan.strategy == "byod":
+        hadolint_warnings = byod_style_warnings
+        hadolint_passed = hadolint_status == "passed"
+    elif validate:
         hadolint_passed, hadolint_out = validate_dockerfile_hadolint(dockerfile)
         hadolint_warnings = sorted(set(re.findall(r"\bDL\d+\b", hadolint_out)))
         if not hadolint_passed:
             raise ValueError(f"Hadolint validation failed:\n{hadolint_out}")
 
+    metadata = adapter_metadata(config)
     return Phase1Artifacts(
         framework=config.framework,
         dockerfile=dockerfile,
@@ -244,6 +219,14 @@ def compile_phase1(
         ci_workflow_valid=True,
         support_tier=config.support_tier,
         manager=config.manager,
+        byod_validation=byod_validation,
+        build_strategy=plan.strategy,
+        buildpacks_plan=buildpacks_plan,
+        adapter_id=metadata["adapter_id"],
+        adapter_version=metadata["adapter_version"],
+        prior_kind=plan.prior_kind,
+        partial_discovery=plan.partial_discovery,
+        adapter_warnings=list(plan.warnings),
     )
 
 
@@ -253,6 +236,7 @@ def compile_phase2(
     config: CompilerConfig,
     validate: bool = True,
     phase1: Phase1Artifacts | None = None,
+    repo_path: Path | None = None,
 ) -> CompiledArtifacts:
     """Phase 2: synthesize calibrated Kubernetes manifests and run validators."""
     if calibration.app_name is not None and calibration.app_name != config.app_name:
@@ -266,7 +250,9 @@ def compile_phase2(
             f"CompilerConfig framework {config.framework!r}"
         )
 
-    phase1 = phase1 or compile_phase1(analysis, config, validate=validate)
+    phase1 = phase1 or compile_phase1(
+        analysis, config, validate=validate, repo_path=repo_path
+    )
     resources = compute_resource_spec(calibration)
     secret_name = _resource_name(
         config.app_name, config.secret_name or "secrets"
@@ -383,4 +369,11 @@ def compile_phase2(
         controller_config=_controller_config(config, phase1.probe_path),
         n_max=_n_max_for(config),
         relaxed_security_context=config.relaxed_security_context,
+        build_strategy=phase1.build_strategy,
+        buildpacks_plan=phase1.buildpacks_plan,
+        adapter_id=phase1.adapter_id,
+        adapter_version=phase1.adapter_version,
+        prior_kind=phase1.prior_kind,
+        partial_discovery=phase1.partial_discovery,
+        adapter_warnings=phase1.adapter_warnings,
     )

@@ -55,7 +55,19 @@ class RouteRecord(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     route_id: str = Field(..., description="Canonical identifier, e.g. 'fastapi:GET:/health'")
-    framework: Literal["fastapi", "flask", "express"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+    ]
     method: str
     path: str
     handler_name: str
@@ -69,6 +81,21 @@ class RouteRecord(BaseModel):
     feature_trace: FeatureTrace
     analyzer_version: str
     scorer_version: str
+    adapter_id: str = "legacy"
+    adapter_version: str = "0"
+    discovery_source: Literal[
+        "ast_full",
+        "framework_introspection",
+        "framework_filesystem",
+        "tree_sitter_partial",
+        "openapi",
+        "health_probe",
+        "user_k6",
+        "uniform",
+    ] = "ast_full"
+    prior_kind: Literal["ast", "uniform_prior"] = "ast"
+    w_cpu_uniform: float | None = None
+    w_mem_uniform: float | None = None
 
 
 class CorpusRouteSpec(BaseModel):
@@ -77,7 +104,20 @@ class CorpusRouteSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     route_id: str
-    framework: Literal["fastapi", "express"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ]
     method: str
     path: str
     complexity_tier: Literal["trivial", "light", "medium", "heavy_cpu", "heavy_mem"]
@@ -104,7 +144,20 @@ class RawMeasurementRecord(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     route_id: str
-    framework: Literal["fastapi", "express"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ]
     method: str
     path: str
     container_id: str
@@ -137,7 +190,20 @@ class FrameworkMetricSummary(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    framework: Literal["fastapi", "express"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ]
     n_routes: int
     spearman_rho_cpu: float
     p_value_cpu: float
@@ -252,6 +318,9 @@ class RepositoryAnalysisResult(BaseModel):
     env_keys: list[str] = Field(default_factory=list)
     analyzer_version: str
     scorer_version: str
+    adapter_versions: dict[str, str] = Field(default_factory=dict)
+    discovery_sources: dict[str, str] = Field(default_factory=dict)
+    partial_discovery: bool = False
 
 
 class RouteDiffEntry(BaseModel):
@@ -317,11 +386,25 @@ class CompilerConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     app_name: str
-    framework: Literal["fastapi", "flask", "express", "spa"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ]
     image_repo: str = "cloudforge/workload"
     image_tag: str = "latest"
     entrypoint: str = "app:app"
     port: int = 8000
+    health_path: str | None = None
     namespace: str = "default"
     secret_name: str | None = None
     replicas: int = 1
@@ -339,6 +422,10 @@ class CompilerConfig(BaseModel):
     runtime_entrypoint: str | None = None
     base_image: str | None = None
     byod_dockerfile: bool = False
+    adapter_id: str = "legacy"
+    adapter_version: str = "0"
+    build_strategy: Literal["native_template", "byod", "paketo"] = "native_template"
+    warmup_seconds: float = Field(default=5.0, ge=0.0, le=300.0)
     # Optional explicit override for env keys that must live in a Secret even
     # when the name-pattern heuristic would call them non-secret.
     secret_keys: list[str] = Field(default_factory=list)
@@ -390,7 +477,18 @@ class CompilerConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_entrypoint_for_framework(self) -> CompilerConfig:
-        if self.framework == "spa":
+        non_module_entrypoints = {
+            "spa",
+            "django",
+            "spring",
+            "go",
+            "nextjs",
+            "nestjs",
+            "fastify",
+            "byod",
+            "react",
+        }
+        if self.framework in non_module_entrypoints:
             return self
         validate_entrypoint(self.entrypoint, self.framework)
         return self
@@ -413,7 +511,20 @@ class CalibrationBounds(BaseModel):
     delta_t_boot_seconds: float = Field(default=0.0, ge=0.0)
     # Provenance carried from Stage 3b into the rendered manifest annotations.
     app_name: str | None = None
-    framework: Literal["fastapi", "flask", "express"] | None = None
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ] | None = None
     calibration_id: str | None = None
     artifact_sha256: str | None = None
 
@@ -434,7 +545,20 @@ class Phase1Artifacts(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    framework: Literal["fastapi", "flask", "express", "spa"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ]
     dockerfile: str
     ci_workflow: str
     probe_path: str
@@ -447,6 +571,13 @@ class Phase1Artifacts(BaseModel):
     support_tier: str = "tier1_native"
     manager: str = "requirements"
     byod_validation: str | None = None
+    build_strategy: Literal["native_template", "byod", "paketo"] = "native_template"
+    buildpacks_plan: str | None = None
+    adapter_id: str = "legacy"
+    adapter_version: str = "0"
+    prior_kind: str = "ast"
+    partial_discovery: bool = False
+    adapter_warnings: list[str] = Field(default_factory=list)
 
 
 class CompiledArtifacts(BaseModel):
@@ -454,7 +585,20 @@ class CompiledArtifacts(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    framework: Literal["fastapi", "flask", "express", "spa"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ]
     dockerfile: str
     ci_workflow: str
     dockerignore: str = ""
@@ -484,6 +628,13 @@ class CompiledArtifacts(BaseModel):
     phase1_fallback: bool = False
     startup_diagnostic: str | None = None
     backing_services: list[dict[str, object]] = Field(default_factory=list)
+    build_strategy: Literal["native_template", "byod", "paketo"] = "native_template"
+    buildpacks_plan: str | None = None
+    adapter_id: str = "legacy"
+    adapter_version: str = "0"
+    prior_kind: str = "ast"
+    partial_discovery: bool = False
+    adapter_warnings: list[str] = Field(default_factory=list)
 
 
 class OrthogonalStep(BaseModel):
@@ -540,7 +691,20 @@ class SandboxCalibrationDataset(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     app_name: str
-    framework: Literal["fastapi", "flask", "express"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ]
     probe_path: str
     delta_t_boot_seconds: float = Field(ge=0.0)
     route_ids: list[str]
@@ -562,7 +726,20 @@ class CalibrationResult(BaseModel):
 
     producer: Literal["ml-calibration"] = "ml-calibration"
     app_name: str
-    framework: Literal["fastapi", "flask", "express"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+        "react",
+        "spa",
+    ]
     delta_t_boot_seconds: float = Field(ge=0.0)
     route_ids: list[str]
     w_cpu_cal: dict[str, float]

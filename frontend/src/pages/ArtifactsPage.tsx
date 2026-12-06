@@ -191,6 +191,14 @@ export function ArtifactsPage() {
             <ValidatorBadge label="Kubeconform" status={artifactQuery.data?.[0]?.validator_status?.kubeconform ?? "skipped"} />
             <span className="provenance-inline">Phase 2 provenance attached to deployment manifest</span>
           </div>
+          {artifactQuery.data?.find((item) => item.name === "hadolint-warnings.txt") && (
+            <div className="notice notice-warning" role="status">
+              <strong>Hadolint style warnings (advisory)</strong>
+              <p>
+                {artifactQuery.data.find((item) => item.name === "hadolint-warnings.txt")?.content}
+              </p>
+            </div>
+          )}
           <div className="artifact-layout">
             <nav className="artifact-tabs" aria-label="Generated artifacts" role="tablist">
               {artifactTabs.map(([name, label]) => {

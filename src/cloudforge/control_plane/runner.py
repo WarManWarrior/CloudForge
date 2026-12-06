@@ -36,7 +36,19 @@ class RunnerRequest(BaseModel):
     owner_id: str
     repo_path: str
     repo_url: str
-    framework: Literal["fastapi", "flask", "express", "spa", "byod"]
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "spa",
+        "byod",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+    ]
     mode: Literal["simulation", "real"] = "simulation"
     support_tier: Literal[
         "tier1_native", "tier2_universal", "tier3_phase1_only", "phase1_fallback"
@@ -50,6 +62,10 @@ class RunnerRequest(BaseModel):
     health_path: str = "/healthz"
     typescript_build: bool = False
     runtime_entrypoint: str | None = None
+    adapter_id: str = "legacy"
+    adapter_version: str = "0"
+    build_strategy: Literal["native_template", "byod", "paketo"] = "native_template"
+    warmup_seconds: float = 5.0
     network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
         default_factory=list, max_length=64
     )
@@ -264,20 +280,15 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
     if request.support_tier == "tier3_phase1_only":
         execution_mode = "phase1_only"
         metric_source = "not_measured"
-    elif request.support_tier == "tier2_universal":
+    elif request.mode == "real":
+        execution_mode = "stage3a_docker_cgroups"
+        metric_source = "live_k6_prometheus_cgroup"
+    elif request.build_strategy in {"byod", "paketo"}:
         execution_mode = "phase1_validation_only"
         metric_source = "not_measured"
     else:
-        execution_mode = (
-            "stage3a_docker_cgroups"
-            if request.mode == "real"
-            else "calibrated_simulation"
-        )
-        metric_source = (
-            "live_k6_prometheus_cgroup"
-            if request.mode == "real"
-            else "simulated_samples"
-        )
+        execution_mode = "calibrated_simulation"
+        metric_source = "simulated_samples"
     _report_stage(
         settings,
         request,
@@ -287,7 +298,9 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         execution_mode=execution_mode,
         metric_source=metric_source,
     )
-    analysis = analyze_repository_full(repo_path, framework_hint=request.framework)
+    analysis = analyze_repository_full(
+        repo_path, framework_hint=request.framework, health_path=request.health_path
+    )
     _report_stage(
         settings,
         request,
@@ -298,10 +311,7 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         metric_source=metric_source,
     )
     if request.framework == "byod":
-        from cloudforge.compiler.hadolint_policy import (
-            byod_validation_report,
-            hard_block_reasons,
-        )
+        from cloudforge.compiler.hadolint_policy import hard_block_reasons
 
         dockerfile_path = repo_path / "Dockerfile"
         dockerfile_text = dockerfile_path.read_text(encoding="utf-8", errors="ignore")
@@ -317,36 +327,25 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
                 warnings=reasons,
                 error_id="byod-hard-block",
             )
-        dockerignore_path = repo_path / ".dockerignore"
-        dockerignore = (
-            dockerignore_path.read_text(encoding="utf-8", errors="ignore")
-            if dockerignore_path.exists()
-            else ""
-        )
-        validation = byod_validation_report(reasons=[])
-        return RunnerResult(
-            status="completed",
-            stage="phase1_validation_only",
-            execution_mode="phase1_validation_only",
-            metric_source="not_measured",
-            support_tier="tier2_universal",
-            diagnostic_code="phase1_validation_only",
-            artifacts=[
-                _artifact("Dockerfile", dockerfile_text),
-                _artifact(".dockerignore", dockerignore),
-                _artifact("byod-validation.txt", validation),
-            ],
-            calibration_summary=_calibration_summary(None),
-            warnings=["BYOD validation only; no build or execution was performed."],
-            validator_status={"hadolint": "warned", "kubeconform": "skipped"},
+        request = request.model_copy(
+            update={
+                "adapter_id": request.adapter_id or "byod",
+                "adapter_version": request.adapter_version or "1.0.0",
+                "build_strategy": "byod",
+            }
         )
 
     entrypoint = "app.js" if request.framework == "express" else "app:app"
+    if request.framework == "django":
+        from cloudforge.adapters.python_web import django_wsgi_module
+
+        entrypoint = django_wsgi_module(repo_path)
     config = CompilerConfig(
         app_name=f"run-{request.run_id[:8]}",
         framework=request.framework,  # type: ignore[arg-type]
         entrypoint=entrypoint,
         port=request.port,
+        health_path=request.health_path,
         support_tier=request.support_tier,
         manager=request.manager,
         native_addons=request.native_addons,
@@ -355,6 +354,10 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         relaxed_security_context=request.relaxed_security_context,
         runtime_entrypoint=request.runtime_entrypoint,
         network_policy_egress_allowlist=request.network_policy_egress_allowlist,
+        adapter_id=request.adapter_id,
+        adapter_version=request.adapter_version,
+        build_strategy=request.build_strategy,
+        warmup_seconds=request.warmup_seconds,
     )
     _report_stage(
         settings,
@@ -365,7 +368,9 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         execution_mode=execution_mode,
         metric_source=metric_source,
     )
-    phase1 = compile_phase1(analysis, config, validate=False)
+    phase1 = compile_phase1(
+        analysis, config, validate=False, repo_path=repo_path, allow_hadolint=True
+    )
     _report_stage(
         settings,
         request,
@@ -463,7 +468,12 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             metric_source=metric_source,
         )
         compiled = compile_phase2(
-            analysis, _default_bounds(), config, validate=False, phase1=phase1
+            analysis,
+            _default_bounds(),
+            config,
+            validate=False,
+            phase1=phase1,
+            repo_path=repo_path,
         )
         _report_stage(
             settings,
@@ -505,6 +515,10 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         )
     if compiled.controller_config:
         artifacts.append(_artifact("controller-config.env", compiled.controller_config))
+    if compiled.buildpacks_plan:
+        artifacts.append(_artifact("buildpacks-plan.yaml", compiled.buildpacks_plan))
+    if phase1.byod_validation:
+        artifacts.append(_artifact("byod-validation.txt", phase1.byod_validation))
     if compiled.hadolint_warnings:
         artifacts.append(
             _artifact("hadolint-warnings.txt", "\n".join(compiled.hadolint_warnings) + "\n")
@@ -530,7 +544,11 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         gate_evidence=evidence,
         route_intelligence=_route_intelligence(analysis.routes, calibration),
         calibration_summary=_calibration_summary(calibration),
-        warnings=[warning for warning in (compiled.network_policy_warning,) if warning],
+        warnings=[
+            warning
+            for warning in (compiled.network_policy_warning, *compiled.adapter_warnings)
+            if warning
+        ],
         validator_status={
             "hadolint": "passed" if compiled.hadolint_passed else "skipped",
             "kubeconform": "passed" if compiled.kubeconform_passed else "skipped",
@@ -591,11 +609,18 @@ def _run_real_pipeline(
     )
 
     image_tag = f"cloudforge-run-{request.run_id[:8]}"
-    dockerfile = repo_path / "Dockerfile.cloudforge"
-    dockerfile.write_text(phase1.dockerfile, encoding="utf-8")
-    (repo_path / ".dockerignore").write_text(
-        phase1.dockerignore, encoding="utf-8"
-    )
+    build_strategy = config.build_strategy
+    if build_strategy == "byod":
+        dockerfile = repo_path / "Dockerfile"
+    elif build_strategy == "paketo":
+        dockerfile = repo_path / "Dockerfile.paketo"
+    else:
+        dockerfile = repo_path / "Dockerfile.cloudforge"
+        dockerfile.write_text(phase1.dockerfile, encoding="utf-8")
+    if build_strategy != "byod":
+        (repo_path / ".dockerignore").write_text(
+            phase1.dockerignore, encoding="utf-8"
+        )
     ensure_build_context(repo_path)
     try:
         _report_stage(
@@ -607,7 +632,28 @@ def _run_real_pipeline(
             execution_mode="stage3a_docker_cgroups",
             metric_source="live_k6_prometheus_cgroup",
         )
-        _build_profiling_image(settings, repo_path, dockerfile, image_tag)
+        if build_strategy == "paketo":
+            from cloudforge.sandbox.paketo import PaketoBuildLimits, RootlessPaketoBuilder
+
+            RootlessPaketoBuilder(
+                image=settings.paketo_image,
+                builder=settings.paketo_builder,
+                network=settings.build_network,
+                mode=settings.build_mode,
+            ).build(
+                context_dir=repo_path,
+                image_tag=image_tag,
+                output_dir=Path(settings.workspace_root) / "build-output",
+                limits=PaketoBuildLimits(
+                    cpus=settings.paketo_cpu,
+                    memory=settings.paketo_memory,
+                    pids=settings.paketo_pids,
+                    timeout_seconds=settings.paketo_timeout_seconds,
+                    max_image_bytes=settings.paketo_max_image_bytes,
+                ),
+            )
+        else:
+            _build_profiling_image(settings, repo_path, dockerfile, image_tag)
         dataset = run_sandbox_profiling(
             image_tag=image_tag,
             app_name=config.app_name,
@@ -627,6 +673,7 @@ def _run_real_pipeline(
             capacity_vus_levels=[1, 4],
             k6_volume=settings.k6_volume,
             k6_root=settings.k6_root,
+            warmup_seconds=config.warmup_seconds,
         )
         _report_stage(
             settings,
@@ -676,6 +723,7 @@ def _run_real_pipeline(
             config,
             validate=False,
             phase1=phase1,
+            repo_path=repo_path,
         )
         _report_stage(
             settings,

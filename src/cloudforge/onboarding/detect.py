@@ -92,6 +92,10 @@ def detect_framework(root: Path) -> Framework:
     dependencies = _dependency_names(package)
     if "next" in dependencies:
         return "nextjs"
+    if dependencies & {"@nestjs/core", "@nestjs/common"}:
+        return "nestjs"
+    if "fastify" in dependencies:
+        return "fastify"
     if "express" in dependencies:
         return "express"
     if dependencies & {"react", "react-dom", "vite"}:
@@ -124,6 +128,8 @@ def detect_manager(root: Path, framework: Framework) -> Manager:
             return manager
     if (root / "pom.xml").exists():
         return "maven"
+    if (root / "build.gradle").exists() or (root / "build.gradle.kts").exists():
+        return "gradle"
     if (root / "go.mod").exists():
         return "go_modules"
     return "none"
@@ -270,10 +276,12 @@ def detect_port_health(root: Path, framework: Framework) -> tuple[int, str, str,
         "fastapi": (8000, "/healthz"),
         "flask": (8000, "/healthz"),
         "express": (3000, "/healthz"),
+        "nestjs": (3000, "/health"),
+        "fastify": (3000, "/health"),
         "django": (8000, "/health"),
         "spring": (8080, "/actuator/health"),
         "go": (8080, "/healthz"),
-        "nextjs": (3000, "/healthz"),
+        "nextjs": (3000, "/api/health"),
         "react": (8080, "/"),
         "byod": (8000, "/health"),
         "unknown": (8000, "/healthz"),
@@ -281,6 +289,17 @@ def detect_port_health(root: Path, framework: Framework) -> tuple[int, str, str,
     port, health = defaults[framework]
     port_source = "framework_default"
     health_source = "framework_default"
+    if framework == "nextjs":
+        for candidate in (
+            "pages/api/health.ts",
+            "pages/api/health.js",
+            "app/api/health/route.ts",
+            "app/api/health/route.js",
+        ):
+            if (root / candidate).exists():
+                health = "/api/health"
+                health_source = "source_detected"
+                break
     text = _source_text(root) + "\n" + _read_text(root / "Dockerfile")
     explicit_port = (
         _first_match(text, r"\bPORT\s*[=:]\s*[\"']?(\d{2,5})")
@@ -313,6 +332,15 @@ def detect_writable_paths(root: Path, framework: Framework) -> list[str]:
     return paths
 
 
+def detect_byod_relaxed_required(root: Path) -> bool:
+    """Detect root users or world-writable paths without mutating the Dockerfile."""
+    dockerfile = _read_text(Path(root) / "Dockerfile")
+    return bool(
+        re.search(r"^\s*USER\s+(?:root|0)\s*$", dockerfile, re.MULTILINE)
+        or re.search(r"chmod\s+777", dockerfile)
+    )
+
+
 def candidate_roots(root: Path) -> list[Path]:
     roots = [root]
     for parent_name in _CANDIDATE_DIRS:
@@ -338,6 +366,7 @@ def detect_candidates(root: Path) -> list[dict[str, str]]:
 __all__ = [
     "candidate_roots",
     "detect_backing_services",
+    "detect_byod_relaxed_required",
     "detect_candidates",
     "detect_framework",
     "detect_manager",

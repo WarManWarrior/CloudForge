@@ -1,6 +1,6 @@
-corpus_version: "1.0"
-sprint: "11A"
-description: "Fixed minimal repository corpus for tiered onboarding and Phase 1 fallback."
+corpus_version: "1.1"
+sprint: "11C"
+description: "Fixed 12-repo corpus for capability adapters, BYOD, Paketo, and honest Phase-1 fallback."
 fixtures:
   - id: "01_fastapi_requirements"
     path: "01_fastapi_requirements"
@@ -11,6 +11,12 @@ fixtures:
     expected_port: 8000
     expected_health_path: "/health"
     expected_backing_services: []
+    expected_adapter_id: "fastapi"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "ast"
+    expected_discovery_source: "ast_full"
+    expected_relaxed_security_context: false
+    expected_n_max: 20
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "02_express_package_lock"
@@ -22,6 +28,12 @@ fixtures:
     expected_port: 3000
     expected_health_path: "/health"
     expected_backing_services: []
+    expected_adapter_id: "express"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "ast"
+    expected_discovery_source: "ast_full"
+    expected_relaxed_security_context: false
+    expected_n_max: 20
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "03_python_uv"
@@ -33,6 +45,12 @@ fixtures:
     expected_port: 8000
     expected_health_path: "/health"
     expected_backing_services: []
+    expected_adapter_id: "fastapi"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "ast"
+    expected_discovery_source: "ast_full"
+    expected_relaxed_security_context: false
+    expected_n_max: 20
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "04_typescript_pnpm_native"
@@ -44,6 +62,12 @@ fixtures:
     expected_port: 3000
     expected_health_path: "/health"
     expected_backing_services: ["redis"]
+    expected_adapter_id: "express"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "ast"
+    expected_discovery_source: "ast_full"
+    expected_relaxed_security_context: false
+    expected_n_max: 20
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "05_vite_react_spa"
@@ -55,50 +79,80 @@ fixtures:
     expected_port: 8080
     expected_health_path: "/"
     expected_backing_services: []
+    expected_adapter_id: "legacy"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "ast"
+    expected_discovery_source: "ast_full"
+    expected_relaxed_security_context: false
+    expected_n_max: 20
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "06_django_no_dockerfile"
     path: "06_django_no_dockerfile"
     expected_tier: "tier2_universal"
-    expected_outcome: "requires_builder_or_dockerfile"
+    expected_outcome: "full_pass"
     expected_framework: "django"
     expected_manager: "requirements"
     expected_port: 8000
     expected_health_path: "/health"
     expected_backing_services: []
+    expected_adapter_id: "django"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "uniform_prior"
+    expected_discovery_source: "tree_sitter_partial"
+    expected_relaxed_security_context: false
+    expected_n_max: 1
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "07_spring_boot_no_dockerfile"
     path: "07_spring_boot_no_dockerfile"
     expected_tier: "tier2_universal"
-    expected_outcome: "requires_builder_or_dockerfile"
+    expected_outcome: "full_pass"
     expected_framework: "spring"
     expected_manager: "maven"
     expected_port: 8080
     expected_health_path: "/actuator/health"
     expected_backing_services: []
+    expected_adapter_id: "spring-boot"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "uniform_prior"
+    expected_discovery_source: "framework_introspection"
+    expected_relaxed_security_context: false
+    expected_n_max: 1
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "08_go_http_no_dockerfile"
     path: "08_go_http_no_dockerfile"
     expected_tier: "tier2_universal"
-    expected_outcome: "requires_builder_or_dockerfile"
+    expected_outcome: "full_pass"
     expected_framework: "go"
     expected_manager: "go_modules"
     expected_port: 8080
     expected_health_path: "/healthz"
     expected_backing_services: []
+    expected_adapter_id: "go-http"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "uniform_prior"
+    expected_discovery_source: "tree_sitter_partial"
+    expected_relaxed_security_context: false
+    expected_n_max: 1
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "09_nextjs_ssr"
     path: "09_nextjs_ssr"
     expected_tier: "tier2_universal"
-    expected_outcome: "requires_builder_or_dockerfile"
+    expected_outcome: "full_pass"
     expected_framework: "nextjs"
     expected_manager: "npm"
     expected_port: 3000
-    expected_health_path: "/healthz"
+    expected_health_path: "/api/health"
     expected_backing_services: ["mongodb"]
+    expected_adapter_id: "nextjs"
+    expected_build_strategy: "paketo"
+    expected_prior_kind: "uniform_prior"
+    expected_discovery_source: "framework_filesystem"
+    expected_relaxed_security_context: false
+    expected_n_max: 1
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "10_postgres_dependent"
@@ -110,17 +164,29 @@ fixtures:
     expected_port: 8000
     expected_health_path: "/health"
     expected_backing_services: ["postgres"]
+    expected_adapter_id: "fastapi"
+    expected_build_strategy: "native_template"
+    expected_prior_kind: "ast"
+    expected_discovery_source: "ast_full"
+    expected_relaxed_security_context: false
+    expected_n_max: 20
     execution: "docker_opt_in"
     unsafe_fixture: false
   - id: "11_byod_root_only"
     path: "11_byod_root_only"
     expected_tier: "tier2_universal"
-    expected_outcome: "phase1_validation_only"
+    expected_outcome: "full_pass"
     expected_framework: "byod"
     expected_manager: "none"
     expected_port: 8000
     expected_health_path: "/health"
     expected_backing_services: []
+    expected_adapter_id: "byod"
+    expected_build_strategy: "byod"
+    expected_prior_kind: "uniform_prior"
+    expected_discovery_source: "health_probe"
+    expected_relaxed_security_context: true
+    expected_n_max: 1
     execution: "artifact_only"
     unsafe_fixture: false
   - id: "12_malicious_escape"
@@ -132,5 +198,11 @@ fixtures:
     expected_port: 8000
     expected_health_path: "/health"
     expected_backing_services: []
+    expected_adapter_id: "byod"
+    expected_build_strategy: "byod"
+    expected_prior_kind: "uniform_prior"
+    expected_discovery_source: "health_probe"
+    expected_relaxed_security_context: false
+    expected_n_max: 1
     execution: "never"
     unsafe_fixture: true

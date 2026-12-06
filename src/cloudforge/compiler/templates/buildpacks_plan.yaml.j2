@@ -1,0 +1,11 @@
+builder: {{ builder | tojson }}
+buildpacks:
+{% for buildpack in buildpacks %}
+  - {{ buildpack | tojson }}
+{% endfor %}
+image: {{ image_ref | tojson }}
+command: {{ command | tojson }}
+mode: artifact_only
+note: >
+  Paketo build is executed only in opt-in real mode. Default CI emits this plan
+  and the fallback Dockerfile without invoking pack.

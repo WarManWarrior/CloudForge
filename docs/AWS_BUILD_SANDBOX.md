@@ -114,7 +114,32 @@ The default corpus remains artifact-only: fixture
 `12_malicious_escape` is never executed and the report keeps
 `fixture_12_executed=false`.
 
-## 7. Residual risks and rollback
+## 6.1 Paketo Buildpacks sandbox
+
+Paketo builds run in an ephemeral rootless DinD container built from
+`deploy/aws/Dockerfile.paketo`, which pins:
+
+- `docker:dind-rootless` by digest;
+- `pack` by version and SHA-256;
+- `paketobuildpacks/builder-jammy-base` by tag + digest in `.env.example`.
+
+The DinD Docker graph directory is an ephemeral named volume
+(`cf-paketo-state-<uuid>`) that is always removed. `/run/user/1000` and `/tmp`
+are small bounded tmpfs mounts. Default memory is `4g` (the Paketo builder is
+~1.5 GB and must not be squeezed into a 2 GiB RAM-backed state mount).
+
+Build steps: copy the context in with `docker cp`, run `pack build` inside DinD
+with the inner Docker socket, `docker save` the image, enforce
+`CLOUDFORGE_PAKETO_MAX_IMAGE_BYTES`, then `docker load` on the host. The runner
+never invokes `pack` in artifact-only mode.
+
+```bash
+docker build -t cloudforge-paketo:local -f deploy/aws/Dockerfile.paketo deploy/aws
+CLOUDFORGE_PAKETO_REAL=1 python -m pytest -m "docker and integration" \
+  tests/integration/test_paketo_real_build.py -q -s
+```
+
+
 
 - `seccomp=unconfined` and `apparmor=unconfined` are required by rootless
   BuildKit's user-namespace syscalls. They are scoped to the ephemeral builder,

@@ -11,27 +11,46 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-{% if framework in ("express", "spa") %}
+{% if framework in ("express", "spa", "nextjs", "nestjs", "fastify") %}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+{% if install_command %}
       - run: {{ install_command | tojson }}
+{% endif %}
 {% if build_command %}
       - run: {{ build_command | tojson }}
 {% endif %}
 {% if manager == "npm" and framework == "express" %}
       - run: npm test --if-present
 {% endif %}
+{% elif framework == "spring" %}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: {{ java_version | tojson }}
+      - run: mvn -q -DskipTests package
+{% elif framework == "go" %}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: {{ go_version | tojson }}
+      - run: go build ./...
+{% elif framework == "byod" %}
+      - run: docker build -t {{ image_ref | tojson }} .
 {% else %}
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: {{ python_version | default("3.12") | tojson }}
+{% if install_command %}
       - run: {{ install_command | tojson }}
+{% endif %}
       - run: if [ -d tests ]; then python -m pytest -q; else echo "no tests directory"; fi
 {% endif %}
+{% if framework != "byod" and build_strategy != "paketo" %}
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: false
           tags: {{ image_ref | tojson }}
+{% endif %}
