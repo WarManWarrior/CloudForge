@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,7 @@ def test_paketo_container_command_enables_rootless_bootstrap() -> None:
     assert "--cap-add=SETUID" in command
     assert "--cap-add=SETGID" in command
     assert "--security-opt=no-new-privileges:true" not in command
+    assert "--security-opt=systempaths=unconfined" in command
     assert "/dev/net/tun" in command
     assert "/dev/fuse" in command
 
@@ -46,10 +48,14 @@ def test_paketo_container_command_enables_rootless_bootstrap() -> None:
     )
     tmp = next(part for part in tmpfs if part.startswith("--tmpfs=/tmp:"))
     certs = next(part for part in tmpfs if part.startswith("--tmpfs=/certs:"))
+    workspace = next(
+        part for part in tmpfs if part.startswith("--tmpfs=/workspace:")
+    )
     assert "uid=1000" in run and "gid=1000" in run
     assert "uid=1000" in run_user and "gid=1000" in run_user
     assert "mode=1777" in tmp
     assert "uid=1000" in certs and "gid=1000" in certs
+    assert "uid=1000" in workspace and "gid=1000" in workspace
 
 
 def test_paketo_build_includes_logs_on_startup_failure(
@@ -93,3 +99,72 @@ def test_paketo_build_includes_logs_on_startup_failure(
     assert "newuidmap failed" in message
     assert any(call[:2] == ["rm", "-f"] for call in calls)
     assert any(call[:3] == ["volume", "rm", "-f"] for call in calls)
+
+
+def test_paketo_build_streams_context_and_image_without_docker_cp(
+    tmp_path: Path, monkeypatch
+) -> None:
+    guarded: list[list[str]] = []
+    popen: list[list[str]] = []
+
+    class _RunProc:
+        stdout = ""
+        stderr = ""
+
+    def _run(args, **kwargs):
+        guarded.append(args)
+        proc = _RunProc()
+        if args[:2] == ["image", "inspect"]:
+            proc.stdout = "sha256:deadbeef"
+        return proc
+
+    class _FakePopen:
+        def __init__(self, command, **kwargs):
+            popen.append(command)
+            self.returncode = 0
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"fake-image-tar")
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    monkeypatch.setattr(
+        "cloudforge.sandbox.paketo.run_guarded_docker_command", _run
+    )
+    monkeypatch.setattr(
+        "cloudforge.sandbox.paketo.validate_local_docker_context",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        RootlessPaketoBuilder, "_wait_ready", lambda self, name: None
+    )
+    monkeypatch.setattr(
+        "cloudforge.sandbox.paketo.subprocess.Popen", _FakePopen
+    )
+
+    context = tmp_path / "context"
+    context.mkdir()
+    (context / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    result = RootlessPaketoBuilder(mode="host").build(
+        context_dir=context,
+        image_tag="cloudforge-paketo-test",
+        output_dir=tmp_path / "out",
+    )
+
+    assert result.image_digest == "sha256:deadbeef"
+    assert not any(call[:1] == ["cp"] for call in guarded)
+    stream = next(
+        command for command in popen if command[:3] == ["docker", "exec", "-i"]
+    )
+    assert stream[4:6] == ["tar", "-xf"]
+    assert "/workspace" in stream
+    save = next(
+        command
+        for command in popen
+        if command[:2] == ["docker", "exec"]
+        and "docker save" in " ".join(command)
+    )
+    assert "docker save cloudforge-paketo-test" in " ".join(save)

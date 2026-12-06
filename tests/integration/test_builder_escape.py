@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -64,6 +65,12 @@ def _guard_applied() -> bool:
     return False
 
 
+def _assert_not_init_mount_failure(message: str) -> None:
+    lowered = message.lower()
+    assert 'error mounting "proc"' not in lowered
+    assert "runc run failed" not in lowered
+
+
 def test_syntax_directive_is_rejected_before_any_dispatch(tmp_path: Path, monkeypatch) -> None:
     _require_opt_in()
 
@@ -103,7 +110,11 @@ def test_metadata_endpoint_is_unreachable_from_a_build(tmp_path: Path) -> None:
             output_dir=tmp_path / "output",
             limits=BuildLimits(timeout_seconds=120),
         )
-    assert "rootless BuildKit build failed" in str(excinfo.value)
+    message = str(excinfo.value)
+    assert "rootless BuildKit build failed" in message
+    _assert_not_init_mount_failure(message)
+    assert "wget" in message
+    assert re.search(r"exit code:?\s*7", message)
 
 
 def test_disk_fill_hits_the_state_quota_and_cleans_up(tmp_path: Path) -> None:
@@ -116,7 +127,7 @@ def test_disk_fill_hits_the_state_quota_and_cleans_up(tmp_path: Path) -> None:
     output = tmp_path / "output"
     before = shutil.disk_usage(tmp_path).free
     builder = RootlessBuildkitBuilder(mode="host", network="bridge")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError) as excinfo:
         builder.build(
             context_dir=context,
             dockerfile=context / "Dockerfile",
@@ -129,6 +140,10 @@ def test_disk_fill_hits_the_state_quota_and_cleans_up(tmp_path: Path) -> None:
                 timeout_seconds=120,
             ),
         )
+    message = str(excinfo.value)
+    _assert_not_init_mount_failure(message)
+    assert "dd if=/dev/zero" in message
+    assert "no space left on device" in message.lower()
     after = shutil.disk_usage(tmp_path).free
     assert before - after < 64 * 1024 * 1024
     assert not list(output.glob("*.tar"))
