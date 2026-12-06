@@ -28,11 +28,16 @@ services:
       - "443:8443"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - "${CLOUDFORGE_CERT_DIR:?set CLOUDFORGE_CERT_DIR}:/etc/nginx/certs:ro"
+    environment:
+      CLOUDFORGE_DOMAIN: "${CLOUDFORGE_DOMAIN:?set CLOUDFORGE_DOMAIN in .env}"
+      NGINX_ENVSUBST_FILTER: "^CLOUDFORGE_DOMAIN$"
     tmpfs:
       - /var/cache/nginx
       - /var/run
       - /tmp
+      - /etc/nginx/conf.d
     read_only: true
     cap_drop:
       - ALL
@@ -40,6 +45,12 @@ services:
       - "${NGINX_CERT_GID:-101}"
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8081/nginx-health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     depends_on:
       api:
         condition: service_healthy

@@ -37,7 +37,7 @@ def _network_module(config: CompilerConfig) -> dict[str, str]:
     main = _clean(
         """
         data "aws_availability_zones" "available" {
-          state               = "available"
+          state                  = "available"
           all_availability_zones = false
           filter {
             name   = "opt-in-status"
@@ -90,10 +90,10 @@ def _network_module(config: CompilerConfig) -> dict[str, str]:
         }
 
         resource "aws_flow_log" "this" {
-          iam_role_arn         = aws_iam_role.flow_logs.arn
-          log_destination      = aws_cloudwatch_log_group.flow_logs.arn
-          traffic_type         = "ALL"
-          vpc_id               = aws_vpc.this.id
+          iam_role_arn             = aws_iam_role.flow_logs.arn
+          log_destination          = aws_cloudwatch_log_group.flow_logs.arn
+          traffic_type             = "ALL"
+          vpc_id                   = aws_vpc.this.id
           max_aggregation_interval = 60
         }
 
@@ -103,9 +103,9 @@ def _network_module(config: CompilerConfig) -> dict[str, str]:
           assume_role_policy = jsonencode({
             Version = "2012-10-17"
             Statement = [{
-              Effect = "Allow"
+              Effect    = "Allow"
               Principal = { Service = "vpc-flow-logs.amazonaws.com" }
-              Action = "sts:AssumeRole"
+              Action    = "sts:AssumeRole"
             }]
           })
         }
@@ -636,10 +636,10 @@ def _edge_module(config: CompilerConfig) -> dict[str, str]:
           }
 
           default_cache_behavior {
-            target_origin_id       = "alb"
-            viewer_protocol_policy = "redirect-to-https"
-            allowed_methods        = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
-            cached_methods         = ["GET", "HEAD"]
+            target_origin_id           = "alb"
+            viewer_protocol_policy     = "redirect-to-https"
+            allowed_methods            = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+            cached_methods             = ["GET", "HEAD"]
             response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
             forwarded_values {
               query_string = true
@@ -739,9 +739,9 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
           assume_role_policy = jsonencode({
             Version = "2012-10-17"
             Statement = [{
-              Effect = "Allow"
+              Effect    = "Allow"
               Principal = { Service = "eks.amazonaws.com" }
-              Action = "sts:AssumeRole"
+              Action    = "sts:AssumeRole"
             }]
           })
         }
@@ -808,9 +808,9 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
           assume_role_policy = jsonencode({
             Version = "2012-10-17"
             Statement = [{
-              Effect = "Allow"
+              Effect    = "Allow"
               Principal = { Service = "ec2.amazonaws.com" }
-              Action = "sts:AssumeRole"
+              Action    = "sts:AssumeRole"
             }]
           })
         }
@@ -854,9 +854,9 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
           assume_role_policy = jsonencode({
             Version = "2012-10-17"
             Statement = [{
-              Effect = "Allow"
+              Effect    = "Allow"
               Principal = { Federated = aws_iam_openid_connect_provider.this.arn }
-              Action = "sts:AssumeRoleWithWebIdentity"
+              Action    = "sts:AssumeRoleWithWebIdentity"
               Condition = {
                 StringEquals = {
                   "${replace(aws_eks_cluster.this.identity[0].oidc[0].issuer, "https://", "")}:sub" = "system:serviceaccount:karpenter:karpenter"
@@ -895,8 +895,8 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
                 Resource = "*"
               },
               {
-                Effect = "Allow"
-                Action = ["iam:PassRole"]
+                Effect   = "Allow"
+                Action   = ["iam:PassRole"]
                 Resource = aws_iam_role.node.arn
               },
               {
@@ -1096,9 +1096,9 @@ def _data_module(config: CompilerConfig, data: DataServices) -> dict[str, str]:
           assume_role_policy = jsonencode({{
             Version = "2012-10-17"
             Statement = [{{
-              Effect = "Allow"
+              Effect    = "Allow"
               Principal = {{ Service = "monitoring.rds.amazonaws.com" }}
-              Action = "sts:AssumeRole"
+              Action    = "sts:AssumeRole"
             }}]
           }})
         }}
@@ -1131,34 +1131,34 @@ def _data_module(config: CompilerConfig, data: DataServices) -> dict[str, str]:
         }}
 
         resource "aws_db_instance" "postgres" {{
-          count                       = var.enable_postgres ? 1 : 0
-          identifier                  = "${{var.name_prefix}}-postgres"
-          engine                      = "postgres"
-          engine_version              = var.postgres_version
-          instance_class              = var.postgres_instance_class
-          allocated_storage           = 100
-          max_allocated_storage       = 500
-          storage_encrypted           = true
-          kms_key_id                  = aws_kms_key.data.arn
-          multi_az                    = var.environment == "prod"
-          publicly_accessible         = false
-          backup_retention_period     = 7
-          deletion_protection         = var.environment == "prod"
-          auto_minor_version_upgrade  = true
+          count                               = var.enable_postgres ? 1 : 0
+          identifier                          = "${{var.name_prefix}}-postgres"
+          engine                              = "postgres"
+          engine_version                      = var.postgres_version
+          instance_class                      = var.postgres_instance_class
+          allocated_storage                   = 100
+          max_allocated_storage               = 500
+          storage_encrypted                   = true
+          kms_key_id                          = aws_kms_key.data.arn
+          multi_az                            = var.environment == "prod"
+          publicly_accessible                 = false
+          backup_retention_period             = 7
+          deletion_protection                 = var.environment == "prod"
+          auto_minor_version_upgrade          = true
           iam_database_authentication_enabled = true
-          enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
-          monitoring_interval         = 60
-          monitoring_role_arn         = aws_iam_role.rds_monitoring.arn
-          performance_insights_enabled = true
-          performance_insights_kms_key_id = aws_kms_key.data.arn
-          db_subnet_group_name        = aws_db_subnet_group.postgres[0].name
-          parameter_group_name        = aws_db_parameter_group.postgres[0].name
-          vpc_security_group_ids      = [var.data_security_group_id]
-          username                    = var.postgres_username
-          password                    = var.postgres_password
-          apply_immediately           = false
-          copy_tags_to_snapshot       = true
-          skip_final_snapshot         = var.environment != "prod"
+          enabled_cloudwatch_logs_exports     = ["postgresql", "upgrade"]
+          monitoring_interval                 = 60
+          monitoring_role_arn                 = aws_iam_role.rds_monitoring.arn
+          performance_insights_enabled        = true
+          performance_insights_kms_key_id     = aws_kms_key.data.arn
+          db_subnet_group_name                = aws_db_subnet_group.postgres[0].name
+          parameter_group_name                = aws_db_parameter_group.postgres[0].name
+          vpc_security_group_ids              = [var.data_security_group_id]
+          username                            = var.postgres_username
+          password                            = var.postgres_password
+          apply_immediately                   = false
+          copy_tags_to_snapshot               = true
+          skip_final_snapshot                 = var.environment != "prod"
         }}
 
         resource "aws_docdb_subnet_group" "mongo" {{
@@ -1168,19 +1168,19 @@ def _data_module(config: CompilerConfig, data: DataServices) -> dict[str, str]:
         }}
 
         resource "aws_docdb_cluster" "mongo" {{
-          count                   = var.enable_mongodb ? 1 : 0
-          cluster_identifier      = "${{var.name_prefix}}-docdb"
-          engine                  = "docdb"
-          master_username         = var.mongo_username
-          master_password         = var.mongo_password
-          db_subnet_group_name    = aws_docdb_subnet_group.mongo[0].name
-          vpc_security_group_ids  = [var.data_security_group_id]
-          storage_encrypted       = true
-          kms_key_id              = aws_kms_key.data.arn
+          count                           = var.enable_mongodb ? 1 : 0
+          cluster_identifier              = "${{var.name_prefix}}-docdb"
+          engine                          = "docdb"
+          master_username                 = var.mongo_username
+          master_password                 = var.mongo_password
+          db_subnet_group_name            = aws_docdb_subnet_group.mongo[0].name
+          vpc_security_group_ids          = [var.data_security_group_id]
+          storage_encrypted               = true
+          kms_key_id                      = aws_kms_key.data.arn
           enabled_cloudwatch_logs_exports = ["audit", "profiler"]
-          backup_retention_period = 7
-          deletion_protection     = var.environment == "prod"
-          skip_final_snapshot     = var.environment != "prod"
+          backup_retention_period         = 7
+          deletion_protection             = var.environment == "prod"
+          skip_final_snapshot             = var.environment != "prod"
         }}
         """
     )
@@ -1313,16 +1313,16 @@ def _observability_module(config: CompilerConfig) -> dict[str, str]:
           dashboard_name = "${var.name_prefix}-platform"
           dashboard_body = jsonencode({
             widgets = [{
-              type = "metric"
-              x = 0
-              y = 0
-              width = 24
+              type   = "metric"
+              x      = 0
+              y      = 0
+              width  = 24
               height = 6
               properties = {
-                title = "CloudForge platform CPU"
+                title   = "CloudForge platform CPU"
                 metrics = [["ContainerInsights", "node_cpu_utilization"]]
-                period = 60
-                stat = "Average"
+                period  = 60
+                stat    = "Average"
               }
             }]
           })
@@ -1420,17 +1420,17 @@ def _environment_root(
         }}
 
         module "data" {{
-          source                  = "../../modules/data"
-          name_prefix             = var.name_prefix
-          environment             = var.environment
-          isolated_subnet_ids     = module.network.isolated_subnet_ids
-          data_security_group_id  = var.data_security_group_id
-          enable_redis            = {str(data.redis).lower()}
-          redis_engine            = "{data.redis_engine}"
-          enable_postgres         = {str(data.postgres).lower()}
-          enable_mongodb          = {str(data.mongodb).lower()}
-          postgres_password       = var.postgres_password
-          mongo_password          = var.mongo_password
+          source                 = "../../modules/data"
+          name_prefix            = var.name_prefix
+          environment            = var.environment
+          isolated_subnet_ids    = module.network.isolated_subnet_ids
+          data_security_group_id = var.data_security_group_id
+          enable_redis           = {str(data.redis).lower()}
+          redis_engine           = "{data.redis_engine}"
+          enable_postgres        = {str(data.postgres).lower()}
+          enable_mongodb         = {str(data.mongodb).lower()}
+          postgres_password      = var.postgres_password
+          mongo_password         = var.mongo_password
         }}
 
         module "observability" {{
@@ -1496,13 +1496,13 @@ def _environment_root(
     )
     tfvars = _clean(
         f"""
-        aws_region   = "{config.aws_region}"
-        environment  = "{env}"
-        name_prefix  = "cloudforge-{env}"
-        cluster_name = "cloudforge-{env}"
-        hostname     = "{hostname}"
+        aws_region     = "{config.aws_region}"
+        environment    = "{env}"
+        name_prefix    = "cloudforge-{env}"
+        cluster_name   = "cloudforge-{env}"
+        hostname       = "{hostname}"
         container_port = {config.port}
-        health_path  = "{config.health_path or '/healthz'}"
+        health_path    = "{config.health_path or '/healthz'}"
         """
     )
     return {

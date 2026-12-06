@@ -22,12 +22,27 @@ from cloudforge.control_plane.models import (
     SimulationOut,
     SimulationRequest,
 )
-from cloudforge.control_plane.security import require_csrf, require_user, validate_gate
+from cloudforge.control_plane.security import (
+    rate_limit,
+    require_csrf,
+    require_user,
+    validate_gate,
+)
 from cloudforge.control_plane.settings import Settings
 from cloudforge.control_plane.simulations import simulate_holt_series
 
 UserDep = Annotated[dict[str, Any], Depends(require_user)]
 CsrfDep = Annotated[None, Depends(require_csrf)]
+SimulationRateLimitDep = Annotated[
+    None,
+    Depends(
+        rate_limit(
+            "simulation",
+            "simulation_rate_limit",
+            "simulation_rate_burst",
+        )
+    ),
+]
 
 
 def _is_admin(user: dict[str, Any]) -> bool:
@@ -178,6 +193,7 @@ def create_research_router(settings: Settings, database: Database) -> APIRouter:
         payload: SimulationRequest,
         user: UserDep,
         _: CsrfDep,
+        __: SimulationRateLimitDep,
     ) -> SimulationOut:
         try:
             return simulate_holt_series(settings, payload)

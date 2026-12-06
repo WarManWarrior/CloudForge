@@ -98,6 +98,14 @@ class Settings(BaseModel):
     auth_rate_limit: int = Field(default=20, ge=1)
     chat_rate_limit: int = Field(default=30, ge=1)
     project_rate_limit: int = Field(default=10, ge=1)
+    pr_rate_limit: int = Field(default=6, ge=1)
+    pr_rate_burst: int = Field(default=3, ge=0)
+    simulation_rate_limit: int = Field(default=10, ge=1)
+    simulation_rate_burst: int = Field(default=3, ge=0)
+    run_poll_rate_limit: int = Field(default=120, ge=1)
+    run_poll_rate_burst: int = Field(default=30, ge=0)
+    admin_rate_limit: int = Field(default=60, ge=1)
+    admin_rate_burst: int = Field(default=20, ge=0)
     rate_window_seconds: int = Field(default=60, ge=1)
     max_message_length: int = Field(default=4000, ge=1, le=20000)
     max_request_bytes: int = Field(default=2_000_000, ge=1024)
@@ -215,6 +223,14 @@ class Settings(BaseModel):
             auth_rate_limit=_env_int("CLOUDFORGE_AUTH_RATE_LIMIT", 20),
             chat_rate_limit=_env_int("CLOUDFORGE_CHAT_RATE_LIMIT", 30),
             project_rate_limit=_env_int("CLOUDFORGE_PROJECT_RATE_LIMIT", 10),
+            pr_rate_limit=_env_int("CLOUDFORGE_PR_RATE_LIMIT", 6),
+            pr_rate_burst=_env_int("CLOUDFORGE_PR_RATE_BURST", 3),
+            simulation_rate_limit=_env_int("CLOUDFORGE_SIMULATION_RATE_LIMIT", 10),
+            simulation_rate_burst=_env_int("CLOUDFORGE_SIMULATION_RATE_BURST", 3),
+            run_poll_rate_limit=_env_int("CLOUDFORGE_RUN_POLL_RATE_LIMIT", 120),
+            run_poll_rate_burst=_env_int("CLOUDFORGE_RUN_POLL_RATE_BURST", 30),
+            admin_rate_limit=_env_int("CLOUDFORGE_ADMIN_RATE_LIMIT", 60),
+            admin_rate_burst=_env_int("CLOUDFORGE_ADMIN_RATE_BURST", 20),
             rate_window_seconds=_env_int("CLOUDFORGE_RATE_WINDOW_SECONDS", 60),
             max_message_length=_env_int("CLOUDFORGE_MAX_MESSAGE_LENGTH", 4000),
             max_request_bytes=_env_int("CLOUDFORGE_MAX_REQUEST_BYTES", 2_000_000),

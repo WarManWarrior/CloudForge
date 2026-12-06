@@ -312,18 +312,62 @@ class RateLimiter:
         self._events: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
 
-    def check(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
+    def check(
+        self, key: str, limit: int, window_seconds: int, burst: int = 0
+    ) -> tuple[bool, int]:
         now = time.monotonic()
         cutoff = now - window_seconds
+        effective_limit = max(1, limit + max(0, burst))
         with self._lock:
             events = self._events.setdefault(key, deque())
             while events and events[0] < cutoff:
                 events.popleft()
-            if len(events) >= limit:
+            if len(events) >= effective_limit:
                 retry = max(1, int(window_seconds - (now - events[0])) + 1)
                 return False, retry
             events.append(now)
             return True, 0
+
+
+def rate_limited_response(retry: int) -> JSONResponse:
+    return JSONResponse(
+        {"detail": "Too Many Requests", "code": "rate_limited"},
+        status_code=429,
+        headers={"Retry-After": str(retry)},
+    )
+
+
+class RateLimitError(Exception):
+    def __init__(self, retry: int) -> None:
+        self.retry = retry
+
+
+def rate_limit(
+    bucket: str,
+    limit_attr: str,
+    burst_attr: str,
+    *,
+    user_dependency: Any = None,
+):
+    """Create a per-user rate-limit dependency for a route."""
+
+    dependency = user_dependency or require_user
+
+    def _dependency(
+        request: Request,
+        user: dict[str, Any] = Depends(dependency),  # noqa: B008
+    ) -> None:
+        settings: Settings = request.app.state.settings
+        allowed, retry = request.app.state.rate_limiter.check(
+            f"{bucket}:{user['id']}",
+            getattr(settings, limit_attr),
+            settings.rate_window_seconds,
+            burst=getattr(settings, burst_attr),
+        )
+        if not allowed:
+            raise RateLimitError(retry)
+
+    return _dependency
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -346,11 +390,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 f"{name}:{client}", limit, settings.rate_window_seconds
             )
             if not allowed:
-                return JSONResponse(
-                    {"detail": "Too Many Requests"},
-                    status_code=429,
-                    headers={"Retry-After": str(retry)},
-                )
+                return rate_limited_response(retry)
         return await call_next(request)
 
 

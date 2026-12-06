@@ -47,6 +47,7 @@ from cloudforge.control_plane.runner import (
 from cloudforge.control_plane.security import (
     BodySizeLimitMiddleware,
     RateLimiter,
+    RateLimitError,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
     clear_auth_cookies,
@@ -55,6 +56,8 @@ from cloudforge.control_plane.security import (
     hash_password,
     hash_token,
     is_safe_deep_link,
+    rate_limit,
+    rate_limited_response,
     require_admin,
     require_csrf,
     require_user,
@@ -79,6 +82,23 @@ logger = logging.getLogger("cloudforge.control_plane")
 UserDep = Annotated[dict[str, Any], Depends(require_user)]
 AdminDep = Annotated[dict[str, Any], Depends(require_admin)]
 CsrfDep = Annotated[None, Depends(require_csrf)]
+PrRateLimitDep = Annotated[
+    None, Depends(rate_limit("pr", "pr_rate_limit", "pr_rate_burst"))
+]
+RunPollRateLimitDep = Annotated[
+    None, Depends(rate_limit("run_poll", "run_poll_rate_limit", "run_poll_rate_burst"))
+]
+AdminRateLimitDep = Annotated[
+    None,
+    Depends(
+        rate_limit(
+            "admin",
+            "admin_rate_limit",
+            "admin_rate_burst",
+            user_dependency=require_admin,
+        )
+    ),
+]
 
 
 def _user_out(user: dict[str, Any]) -> UserOut:
@@ -421,6 +441,10 @@ def create_app(
             for error in exc.errors()
         ]
         return JSONResponse({"detail": errors}, status_code=422)
+
+    @app.exception_handler(RateLimitError)
+    async def _rate_limited(request: Request, exc: RateLimitError) -> JSONResponse:
+        return rate_limited_response(exc.retry)
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
@@ -815,7 +839,9 @@ def create_app(
         return _run_out(run)
 
     @app.get("/api/runs/{run_id}", response_model=RunOut)
-    def get_run(run_id: str, user: UserDep) -> RunOut:
+    def get_run(
+        run_id: str, user: UserDep, _: RunPollRateLimitDep
+    ) -> RunOut:
         return _run_out(_run_or_404(database, run_id, user))
 
     @app.get(
@@ -923,6 +949,7 @@ def create_app(
         request: Request,
         user: UserDep,
         _: CsrfDep,
+        __: PrRateLimitDep,
     ) -> PRCreateOut:
         run = _run_or_404(database, run_id, user)
         project = _project_or_404(database, run["project_id"], user)
@@ -1070,7 +1097,7 @@ def create_app(
         )
 
     @app.get("/api/admin/users")
-    def admin_users(user: AdminDep) -> list[dict[str, Any]]:
+    def admin_users(user: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
         return database.list_users()
 
     @app.patch("/api/admin/users/{user_id}")
@@ -1080,6 +1107,7 @@ def create_app(
         request: Request,
         admin: AdminDep,
         _: CsrfDep,
+        __: AdminRateLimitDep,
     ) -> dict[str, str]:
         target = database.get_user_by_id(user_id)
         if target is None:
@@ -1103,11 +1131,11 @@ def create_app(
         return {"status": "updated"}
 
     @app.get("/api/admin/runs")
-    def admin_runs(admin: AdminDep) -> list[dict[str, Any]]:
+    def admin_runs(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
         return database.list_runs(admin["id"], is_admin=True)
 
     @app.get("/api/admin/audit")
-    def admin_audit(admin: AdminDep) -> list[dict[str, Any]]:
+    def admin_audit(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
         return database.list_audit()
 
     if settings.research_ui:
