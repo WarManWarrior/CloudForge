@@ -1,0 +1,130 @@
+# CloudForge AWS Build Sandbox
+
+This runbook covers the hardened build sandbox introduced in Sprint 11B. It is a
+Gate D prerequisite for untrusted repository builds and for Sprint 11C's BYOD and
+Paketo work. It does not change the Gate A-C evidence.
+
+## 1. Trust boundary
+
+- The host Docker daemon is used only to launch the pinned rootless BuildKit
+  container and the existing isolated profiling container.
+- An untrusted Dockerfile is executed only inside the ephemeral
+  `moby/buildkit:<pinned>-rootless` container. The host Docker builder is never
+  asked to execute it.
+- The builder has no host capabilities, no Docker socket, and no attachment to the
+  `cloudforge` application network.
+- Build output is a local OCI/docker tar produced by BuildKit, size-capped, then
+  imported with `docker load`. The tar is never executed during import.
+- The profiling container runs with `--cap-drop=ALL`,
+  `--security-opt=no-new-privileges:true`, `--cgroupns=private`, and only the
+  internal `cloudforge-sandbox-isolated` network.
+
+## 2. Per-build quotas
+
+`RootlessBuildkitBuilder` creates one container per build and enforces:
+
+| Limit | Default | Notes |
+|---|---|---|
+| CPU | `2` | `--cpus` |
+| Memory | `2g` | `--memory` |
+| PIDs | `512` | `--pids-limit` |
+| BuildKit state | `1536m` tmpfs | bounded by memory cap |
+| `/tmp` | `256m` tmpfs | bounded by memory cap |
+| `/run` | `64m` tmpfs | rootless runtime dir |
+| Wall clock | `900s` | `subprocess.run(timeout=...)` |
+| Image tar | `2,000,000,000` bytes | rejected after build |
+
+No `--storage-opt size=` is used: standard Ubuntu 24.04 ext4 and WSL2 overlay2
+reject it without XFS + `pquota`. `--read-only` plus bounded tmpfs sizes provide
+the disk bound instead. The disk-fill escape test lowers `state_size` to `64m` so
+`dd` hits `ENOSPC` rather than the host disk.
+
+## 3. Networking
+
+The builder is attached to the dedicated `cloudforge-build` bridge so registry
+and base-image egress works. It is not attached to `cloudforge` and cannot reach
+the API, runner, SQLite, or dashboard.
+
+- Inside Compose, the runner addresses the builder as
+  `tcp://cf-buildkit-<uuid>:1234`.
+- From a host process (for example the opt-in escape test on WSL2/EC2), the
+  builder publishes `-p 127.0.0.1:0:1234` and the runner discovers the port with
+  `docker port`.
+- The builder gRPC port is never published on `0.0.0.0`.
+
+To bump BuildKit, change the pinned image in `deploy/aws/.env.example`, the
+`ARG BUILDKIT_VERSION`/`ARG BUILDKIT_SHA256` values in
+`deploy/aws/Dockerfile.runner`, and rebuild the runner. The `buildctl` release
+tarball is verified against the published SHA-256 before extraction, so the
+client and daemon stay in lockstep. The default SHA-256 is for `linux/amd64`;
+ARM hosts must supply the matching `BUILDKIT_ARCH` and `BUILDKIT_SHA256`.
+
+## 4. Metadata isolation
+
+Two independent controls are required:
+
+1. **EC2 IMDSv2 with hop limit 1.** Console: EC2 -> Actions -> Modify instance
+   metadata options: `IMDSv2=Required`, `HTTP PUT response hop limit=1`,
+   `Metadata endpoint=Enabled`. Verify with
+   `aws ec2 describe-instance-metadata-options`.
+2. **Host `DOCKER-USER` guard.** `scripts/aws/docker-user-guard.sh` inserts, at
+   position 1 before Docker's `RETURN`, drops for:
+   - `169.254.169.254/32`
+   - `169.254.0.0/16`
+   - `fe80::/10` (IPv6 link-local)
+
+   If `/proc/sys/net/ipv6` exists, a missing `ip6tables` fails closed. If IPv6 is
+   disabled in the kernel, the script warns and continues. Persist with
+   `netfilter-persistent save` or a systemd unit.
+
+Verify from a build container:
+
+```bash
+docker run --rm --network cloudforge-build alpine \
+  wget -T 2 -qO- http://169.254.169.254/latest/meta-data/ || echo "metadata denied"
+```
+
+## 5. Pre-build guard
+
+Before any builder container or `buildctl` command, the runner:
+
+1. rejects any `# syntax=` directive,
+2. rejects `ADD http://` / `ADD https://`,
+3. rejects secret-like `ENV`/`ARG` names and values,
+4. requires `.dockerignore` coverage for `.env`, `.env.*`, `.envrc`, and `.git`.
+
+The same guard is applied to the trusted generated-Dockerfile path so a compiler
+change cannot silently bypass the policy. Generated templates no longer emit a
+`# syntax=` directive; the pinned BuildKit frontend is selected by the builder.
+
+## 6. Verification
+
+```bash
+sudo sh ./scripts/aws/check-build-sandbox.sh
+sudo sh ./scripts/aws/docker-user-guard.sh check
+
+CLOUDFORGE_BUILDER_ESCAPE=1 \
+python -m pytest -m "docker and integration" tests/integration/test_builder_escape.py -q -s
+
+CLOUDFORGE_RUNNER_REAL=1 \
+python -m pytest -m "docker and integration" tests/integration/test_runner_real_mode.py -q -s
+```
+
+The default corpus remains artifact-only: fixture
+`12_malicious_escape` is never executed and the report keeps
+`fixture_12_executed=false`.
+
+## 7. Residual risks and rollback
+
+- `seccomp=unconfined` and `apparmor=unconfined` are required by rootless
+  BuildKit's user-namespace syscalls. They are scoped to the ephemeral builder,
+  which has no host capabilities, no Docker socket, and no application-network
+  attachment. A custom seccomp/AppArmor profile is future hardening.
+- `docker load` is a trust boundary, but the image is not executed during import,
+  the tar is size-capped, and the profiler keeps cap-drop/no-new-privileges and
+  the internal network.
+- Rootless BuildKit requires unprivileged user namespaces. Ubuntu 24.04 AppArmor
+  restrictions are checked by the preflight and fail closed with guidance.
+- Rollback is a branch revert; Gate A-C evidence is untouched. For a controlled
+  development rollback, `CLOUDFORGE_SANDBOX_BUILDER=legacy_docker` is permitted
+  only outside production.

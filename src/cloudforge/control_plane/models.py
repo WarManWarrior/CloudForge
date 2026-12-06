@@ -26,6 +26,10 @@ class UserOut(BaseModel):
     role: Literal["user", "admin"]
 
 
+class CapabilitiesOut(BaseModel):
+    research_ui: bool = False
+
+
 class ProjectCreate(BaseModel):
     source_kind: Literal["github", "builtin"] = "github"
     repo_url: str | None = Field(default=None, min_length=10, max_length=300)

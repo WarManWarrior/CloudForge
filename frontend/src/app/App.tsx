@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth";
 import { queryClient } from "./query";
@@ -34,6 +34,11 @@ function AdminGate() {
   return user?.role === "admin" ? <Outlet /> : <Navigate to="/projects" replace />;
 }
 
+function ResearchGate({ children }: { children: ReactNode }) {
+  const { researchUi } = useAuth();
+  return researchUi ? <>{children}</> : <Navigate to="/projects" replace />;
+}
+
 function RouterView() {
   const { user, loading } = useAuth();
   if (loading) return <LoadingState label="Loading CloudForge" />;
@@ -56,7 +61,11 @@ function RouterView() {
         />
         <Route
           path="/evidence"
-          element={<Suspense fallback={<LoadingState />}><EvidencePage /></Suspense>}
+          element={
+            <ResearchGate>
+              <Suspense fallback={<LoadingState />}><EvidencePage /></Suspense>
+            </ResearchGate>
+          }
         />
         <Route element={<AdminGate />}>
           <Route

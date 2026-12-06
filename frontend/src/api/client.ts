@@ -3,6 +3,7 @@ import type {
   AdminUser,
   Artifact,
   AuditEvent,
+  Capabilities,
   ChatReply,
   ChatSession,
   GateEvidence,
@@ -89,6 +90,7 @@ export async function apiFetch<T>(
 
 export const api = {
   me: () => apiFetch<User>("/api/auth/me"),
+  capabilities: () => apiFetch<Capabilities>("/api/capabilities"),
   refresh: () => apiFetch<User>("/api/auth/refresh", { method: "POST" }),
   login: (username: string, password: string) =>
     apiFetch<User>("/api/auth/login", {

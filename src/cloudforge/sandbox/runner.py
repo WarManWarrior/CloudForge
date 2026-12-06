@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -26,6 +27,13 @@ from cloudforge.sandbox.cgroups import (
     read_container_cpu_stat,
     read_container_mem_bytes,
     verify_container_cgroup_v2,
+)
+from cloudforge.sandbox.docker_cli import (
+    docker_env as _docker_env,
+)
+from cloudforge.sandbox.docker_cli import (
+    run_guarded_docker_command,
+    validate_local_docker_context,
 )
 from cloudforge.sandbox.isolation import ensure_isolated_docker_network
 from cloudforge.sandbox.schedule import generate_orthogonal_schedule
@@ -81,58 +89,6 @@ def _capture_container_diagnostic(container_name: str, env: dict[str, str]) -> s
     return redact_startup_diagnostic((proc.stdout or "") + (proc.stderr or ""))
 
 
-def _docker_env() -> dict[str, str]:
-    env = os.environ.copy()
-    if env.get("DOCKER_HOST"):
-        raise RuntimeError("DOCKER_HOST overrides are not allowed for sandbox execution")
-    if env.get("DOCKER_CONTEXT") not in (None, "", "default"):
-        raise RuntimeError("Only the Docker default context is allowed for sandbox execution")
-    user_profile = env.get("USERPROFILE", "")
-    if "DOCKER_CONFIG" not in env:
-        if user_profile:
-            env["DOCKER_CONFIG"] = str(Path(user_profile) / ".docker-cloudforge")
-        else:
-            env["DOCKER_CONFIG"] = env.get(
-                "CLOUDFORGE_DOCKER_CONFIG", "/tmp/cloudforge-docker-config"
-            )
-    return env
-
-
-def validate_local_docker_context(env: dict[str, str] | None = None) -> str:
-    """Fail closed unless Docker uses its default local Unix socket context."""
-    run_env = env or _docker_env()
-    context = subprocess.run(
-        ["docker", "context", "show"],
-        env=run_env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=True,
-    ).stdout.strip()
-    if context != "default":
-        raise RuntimeError(f"Refusing non-default Docker context {context!r}")
-    endpoint = subprocess.run(
-        [
-            "docker",
-            "context",
-            "inspect",
-            "default",
-            "--format",
-            "{{.Endpoints.docker.Host}}",
-        ],
-        env=run_env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=True,
-    ).stdout.strip()
-    if endpoint not in {"unix:///var/run/docker.sock", "unix:///run/docker.sock"}:
-        raise RuntimeError(
-            f"Refusing Docker endpoint {endpoint!r}; expected a local Unix socket"
-        )
-    return endpoint
-
-
 def build_image_in_context(
     *,
     image_tag: str,
@@ -140,8 +96,15 @@ def build_image_in_context(
     dockerfile: Path,
     timeout_seconds: int = 600,
 ) -> None:
-    """Build an image only from a guarded local context using argv (never a shell)."""
+    """Build an image only from a guarded local context using argv (never a shell).
+
+    This trusted path is used for CloudForge-generated Dockerfiles. The same
+    pre-build directive/context guard as the untrusted rootless builder is applied
+    so a generated artifact can never bypass the approved hard blocks.
+    """
     from cloudforge.compiler.emit import ensure_build_context
+    from cloudforge.compiler.hadolint_policy import hard_block_reasons
+    from cloudforge.sandbox.builder import BuildPolicyError
     from cloudforge.sanitize import validate_image_tag
 
     validate_image_tag(image_tag)
@@ -149,6 +112,10 @@ def build_image_in_context(
     dockerfile = Path(dockerfile).resolve()
     if context_dir not in dockerfile.parents:
         raise ValueError("Dockerfile must reside inside the build context")
+    dockerfile_text = dockerfile.read_text(encoding="utf-8", errors="ignore")
+    reasons = hard_block_reasons(dockerfile_text, context_dir)
+    if reasons:
+        raise BuildPolicyError(reasons)
     ensure_build_context(context_dir)
     run_guarded_docker_command(
         [
@@ -160,27 +127,6 @@ def build_image_in_context(
             str(context_dir),
         ],
         timeout_seconds=timeout_seconds,
-    )
-
-
-def run_guarded_docker_command(
-    args: list[str], *, timeout_seconds: int = 120
-) -> subprocess.CompletedProcess[str]:
-    env = _docker_env()
-    validate_local_docker_context(env)
-    docker_dir = Path(env["DOCKER_CONFIG"])
-    docker_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        docker_dir.chmod(0o700)
-    except OSError:
-        pass
-    return subprocess.run(
-        ["docker", *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
-        check=True,
     )
 
 
@@ -280,6 +226,71 @@ def _measure_m_idle(cid: str, env: dict[str, str], seconds: int = 3) -> int:
     return int(sum(samples) / len(samples))
 
 
+def prepare_sibling_k6_command(
+    *,
+    network_name: str,
+    route_objs: list[dict[str, object]],
+    target_idx: int,
+    step: OrthogonalStep,
+    k6_script_text: str,
+    k6_volume: str | None,
+    k6_root: Path,
+) -> tuple[Path, list[str], Path]:
+    """Prepare a sibling k6 run without bind-mounting the runner's private /tmp.
+
+    In Compose the runner's ``/tmp`` is a container tmpfs that the host daemon
+    cannot resolve. A shared named volume keeps the script and summary file
+    resolvable by both the runner and the sibling k6 container. When no volume is
+    configured (host-run tests), a host-resolvable temporary directory is used.
+
+    Returns ``(host_run_dir, docker_command, host_summary_path)``. The caller owns
+    cleanup of ``host_run_dir``.
+    """
+    if k6_volume:
+        run_dir = Path(k6_root) / uuid.uuid4().hex[:12]
+        run_dir.mkdir(parents=True, exist_ok=True)
+        mount_source = k6_volume
+        container_dir = f"/scripts/{run_dir.name}"
+    else:
+        run_dir = Path(tempfile.mkdtemp())
+        mount_source = str(run_dir)
+        container_dir = "/scripts"
+    script_copy = run_dir / "orthogonal_probe.js"
+    script_copy.write_text(k6_script_text, encoding="utf-8")
+    script_copy.chmod(0o644)
+    try:
+        run_dir.chmod(0o777)
+    except OSError:
+        pass
+    summary_path = run_dir / "summary.json"
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        network_name,
+        "-v",
+        f"{mount_source}:/scripts",
+        "-e",
+        f"ROUTES_JSON={json.dumps(route_objs)}",
+        "-e",
+        f"TARGET_INDEX={target_idx}",
+        "-e",
+        f"TARGET_VUS={step.target_vus}",
+        "-e",
+        f"BASELINE_VUS={step.baseline_vus}",
+        "-e",
+        f"K6_DURATION={int(step.duration_seconds)}s",
+        "grafana/k6",
+        "run",
+        "--quiet",
+        "--summary-export",
+        f"{container_dir}/summary.json",
+        f"{container_dir}/orthogonal_probe.js",
+    ]
+    return run_dir, cmd, summary_path
+
+
 def _run_k6_window(
     cid: str,
     routes: list[RouteRecord],
@@ -291,6 +302,8 @@ def _run_k6_window(
     env: dict[str, str],
     use_sibling_k6: bool,
     network_name: str,
+    k6_volume: str | None = None,
+    k6_root: Path | None = None,
 ) -> ObservationWindow:
     route_objs = [
         {
@@ -320,56 +333,42 @@ def _run_k6_window(
     sampler = threading.Thread(target=sample_memory, daemon=True)
     sampler.start()
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmp_path = Path(tmpdir)
-        summary_path = tmp_path / "summary.json"
-        if use_sibling_k6:
-            script_copy = tmp_path / "orthogonal_probe.js"
-            script_copy.write_text(k6_script.read_text(encoding="utf-8"), encoding="utf-8")
-            script_copy.chmod(0o644)
-            tmp_path.chmod(0o777)
-            cmd = [
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                network_name,
-                "-v",
-                f"{tmp_path}:/scripts",
-                "-e",
-                f"ROUTES_JSON={json.dumps(route_objs)}",
-                "-e",
-                f"TARGET_INDEX={target_idx}",
-                "-e",
-                f"TARGET_VUS={step.target_vus}",
-                "-e",
-                f"BASELINE_VUS={step.baseline_vus}",
-                "-e",
-                f"K6_DURATION={int(step.duration_seconds)}s",
-                "grafana/k6",
-                "run",
-                "--quiet",
-                "--summary-export",
-                "/scripts/summary.json",
-                "/scripts/orthogonal_probe.js",
-            ]
-            run_env = env
-        else:
-            run_env = env.copy()
-            run_env["ROUTES_JSON"] = json.dumps(route_objs)
-            run_env["TARGET_INDEX"] = str(target_idx)
-            run_env["TARGET_VUS"] = str(step.target_vus)
-            run_env["BASELINE_VUS"] = str(step.baseline_vus)
-            run_env["K6_DURATION"] = f"{int(step.duration_seconds)}s"
-            cmd = [
-                "k6",
-                "run",
-                "--quiet",
-                "--summary-export",
-                str(summary_path),
-                str(k6_script),
-            ]
+    resolved_volume = (k6_volume or os.getenv("CLOUDFORGE_K6_VOLUME", "")).strip() or None
+    resolved_root = Path(
+        k6_root or os.getenv("CLOUDFORGE_K6_ROOT", "/var/lib/cloudforge/k6")
+    )
 
+    created_dir: Path
+    if use_sibling_k6:
+        created_dir, cmd, summary_path = prepare_sibling_k6_command(
+            network_name=network_name,
+            route_objs=route_objs,
+            target_idx=target_idx,
+            step=step,
+            k6_script_text=k6_script.read_text(encoding="utf-8"),
+            k6_volume=resolved_volume,
+            k6_root=resolved_root,
+        )
+        run_env = env
+    else:
+        created_dir = Path(tempfile.mkdtemp())
+        summary_path = created_dir / "summary.json"
+        run_env = env.copy()
+        run_env["ROUTES_JSON"] = json.dumps(route_objs)
+        run_env["TARGET_INDEX"] = str(target_idx)
+        run_env["TARGET_VUS"] = str(step.target_vus)
+        run_env["BASELINE_VUS"] = str(step.baseline_vus)
+        run_env["K6_DURATION"] = f"{int(step.duration_seconds)}s"
+        cmd = [
+            "k6",
+            "run",
+            "--quiet",
+            "--summary-export",
+            str(summary_path),
+            str(k6_script),
+        ]
+
+    try:
         t0 = time.monotonic()
         try:
             subprocess.run(cmd, env=run_env, capture_output=True, text=True, check=True)
@@ -382,6 +381,10 @@ def _run_k6_window(
         sampler.join(timeout=3.0)
 
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    finally:
+        stop_event.set()
+        sampler.join(timeout=3.0)
+        shutil.rmtree(created_dir, ignore_errors=True)
 
     cpu_end = read_container_cpu_stat(cid, env)
     m_peak = read_container_mem_bytes(cid, "memory.peak", env)
@@ -438,6 +441,8 @@ def run_sandbox_profiling(
     capacity_cfs_quota_cores: float = 0.5,
     capacity_vus_levels: list[int] | None = None,
     network_name: str = "cloudforge-sandbox-isolated",
+    k6_volume: str | None = None,
+    k6_root: Path | None = None,
 ) -> SandboxCalibrationDataset:
     """Execute Stage 3a isolated sandbox profiling and return SandboxCalibrationDataset."""
     env = _docker_env()
@@ -487,6 +492,8 @@ def run_sandbox_profiling(
                 env=env,
                 use_sibling_k6=use_sibling_k6,
                 network_name=network_name,
+                k6_volume=k6_volume,
+                k6_root=k6_root,
             )
             windows.append(win)
         m_peak_orthogonal = read_container_mem_bytes(cid, "memory.peak", env)
@@ -542,6 +549,8 @@ def run_sandbox_profiling(
                 env=env,
                 use_sibling_k6=use_sibling_k6,
                 network_name=network_name,
+                k6_volume=k6_volume,
+                k6_root=k6_root,
             )
             if baseline_p95 is None:
                 baseline_p95 = max(0.01, win.p95_latency_ms)

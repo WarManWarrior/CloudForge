@@ -13,6 +13,7 @@ import type { User } from "../api/types";
 interface AuthValue {
   user: User | null;
   loading: boolean;
+  researchUi: boolean;
   login: (username: string, password: string) => Promise<User>;
   register: (username: string, password: string) => Promise<User>;
   logout: () => Promise<void>;
@@ -24,6 +25,7 @@ const AuthContext = createContext<AuthValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [researchUi, setResearchUi] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -51,6 +53,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void reload().finally(() => setLoading(false));
   }, [reload]);
 
+  useEffect(() => {
+    if (!user) {
+      setResearchUi(false);
+      return;
+    }
+    let cancelled = false;
+    api
+      .capabilities()
+      .then((capabilities) => {
+        if (!cancelled) setResearchUi(Boolean(capabilities.research_ui));
+      })
+      .catch(() => {
+        if (!cancelled) setResearchUi(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
   const login = useCallback(async (username: string, password: string) => {
     const loggedIn = await api.login(username, password);
     setUser(loggedIn);
@@ -71,8 +92,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ user, loading, login, register, logout, reload }),
-    [user, loading, login, register, logout, reload],
+    () => ({ user, loading, researchUi, login, register, logout, reload }),
+    [user, loading, researchUi, login, register, logout, reload],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

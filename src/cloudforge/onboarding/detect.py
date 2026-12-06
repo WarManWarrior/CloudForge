@@ -148,7 +148,9 @@ def detect_runtime_entrypoint(root: Path) -> str | None:
     for candidate in ("src/server.ts", "src/app.ts", "src/index.ts", "server.ts", "app.ts"):
         path = root / candidate
         if path.exists():
-            return str(Path("dist") / f"{path.stem}.js")
+            # Container entrypoints always use POSIX separators, including when
+            # the analyzer runs on Windows.
+            return f"dist/{path.stem}.js"
     return "dist/server.js"
 
 

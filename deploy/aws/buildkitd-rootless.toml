@@ -1,0 +1,7 @@
+[grpc]
+  address = ["tcp://0.0.0.0:1234"]
+
+[worker.oci]
+  enabled = true
+  platforms = ["linux/amd64"]
+  max-parallelism = 2

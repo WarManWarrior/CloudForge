@@ -63,6 +63,20 @@ class Settings(BaseModel):
     api_internal_url: str = "http://api:8000"
     runner_token: SecretStr | None = None
     runner_mode: Literal["simulation", "real"] = "simulation"
+    research_ui: bool = True
+    sandbox_builder: Literal["rootless_buildkit", "legacy_docker"] = "rootless_buildkit"
+    buildkit_image: str = "moby/buildkit:v0.24.0-rootless"
+    build_network: str = "cloudforge-build"
+    build_mode: Literal["host", "compose"] = "host"
+    build_cpu: float = 2.0
+    build_memory: str = "2g"
+    build_pids: int = 512
+    build_state_size: str = "1536m"
+    build_tmp_size: str = "256m"
+    build_timeout_seconds: int = 900
+    build_max_image_bytes: int = 2_000_000_000
+    k6_volume: str | None = None
+    k6_root: Path = Path("/var/lib/cloudforge/k6")
     chat_provider: Literal["fallback", "gemini", "bedrock"] = "fallback"
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-2.0-flash"
@@ -133,6 +147,30 @@ class Settings(BaseModel):
             ).rstrip("/"),
             runner_token=_env_secret("CLOUDFORGE_RUNNER_TOKEN"),
             runner_mode=os.getenv("CLOUDFORGE_RUNNER_MODE", "simulation").strip().lower(),
+            research_ui=_env_bool("CLOUDFORGE_ENABLE_RESEARCH_UI", env != "production"),
+            sandbox_builder=os.getenv(
+                "CLOUDFORGE_SANDBOX_BUILDER", "rootless_buildkit"
+            ).strip().lower(),
+            buildkit_image=os.getenv(
+                "CLOUDFORGE_BUILDKIT_IMAGE", "moby/buildkit:v0.24.0-rootless"
+            ).strip(),
+            build_network=os.getenv(
+                "CLOUDFORGE_BUILD_NETWORK", "cloudforge-build"
+            ).strip(),
+            build_mode=os.getenv("CLOUDFORGE_BUILD_MODE", "host").strip().lower(),
+            build_cpu=float(os.getenv("CLOUDFORGE_BUILD_CPU", "2")),
+            build_memory=os.getenv("CLOUDFORGE_BUILD_MEMORY", "2g").strip(),
+            build_pids=_env_int("CLOUDFORGE_BUILD_PIDS", 512),
+            build_state_size=os.getenv(
+                "CLOUDFORGE_BUILD_STATE_SIZE", "1536m"
+            ).strip(),
+            build_tmp_size=os.getenv("CLOUDFORGE_BUILD_TMP_SIZE", "256m").strip(),
+            build_timeout_seconds=_env_int("CLOUDFORGE_BUILD_TIMEOUT_SECONDS", 900),
+            build_max_image_bytes=_env_int(
+                "CLOUDFORGE_BUILD_MAX_IMAGE_BYTES", 2_000_000_000
+            ),
+            k6_volume=(os.getenv("CLOUDFORGE_K6_VOLUME") or "").strip() or None,
+            k6_root=Path(os.getenv("CLOUDFORGE_K6_ROOT", "/var/lib/cloudforge/k6")),
             chat_provider=provider,
             gemini_api_key=_env_secret("GEMINI_API_KEY"),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.0-flash"),
@@ -153,6 +191,10 @@ class Settings(BaseModel):
 
     def validate(self) -> None:
         if self.env == "production":
+            if self.sandbox_builder == "legacy_docker":
+                raise ValueError(
+                    "CLOUDFORGE_SANDBOX_BUILDER=legacy_docker is not allowed in production"
+                )
             if self.service_role == "runner":
                 if self.runner_token is None:
                     raise ValueError("CLOUDFORGE_RUNNER_TOKEN is required by the runner")

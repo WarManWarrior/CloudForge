@@ -143,6 +143,43 @@ jobs:
           test -r /sys/fs/cgroup/cgroup.controllers
           python -m pytest -m "docker and not k3d and not node" -q
 
+  builder-escape:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CloudForge and dev dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Install pinned buildctl from the matching BuildKit image
+        run: |
+          docker pull moby/buildkit:v0.24.0-rootless
+          id=$(docker create moby/buildkit:v0.24.0-rootless)
+          docker cp "$id:/usr/bin/buildctl" /tmp/buildctl
+          docker rm "$id"
+          sudo install -m 0755 /tmp/buildctl /usr/local/bin/buildctl
+          buildctl --version
+
+      - name: Apply host metadata/link-local guard
+        run: sudo sh ./scripts/aws/docker-user-guard.sh apply
+
+      - name: Verify cgroups v2 and run opt-in escape vectors
+        env:
+          CLOUDFORGE_BUILDER_ESCAPE: "1"
+        run: |
+          test -r /sys/fs/cgroup/cgroup.controllers
+          python -m pytest -m "docker and integration" \
+            tests/integration/test_builder_escape.py -q -s
+
   gate-b-live-k3d:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

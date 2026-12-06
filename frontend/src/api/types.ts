@@ -31,6 +31,10 @@ export interface User {
   role: Role;
 }
 
+export interface Capabilities {
+  research_ui: boolean;
+}
+
 export interface CompatibilityReport {
   supported: boolean;
   framework: string | null;

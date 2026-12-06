@@ -288,3 +288,25 @@ Envoy sidecar integration, cAdvisor metrics, and ephemeral databases remain futu
 - Sprint 11A does **not** execute untrusted user Dockerfiles, `docker-compose.yml` files, or external auto-builders. Those are gated behind Sprint 11B (rootless BuildKit, IMDSv2 hop limit = 1, `DOCKER-USER` drop, `# syntax=` ban, escape test).
 - The malicious corpus fixture (#12) is inert and never executed in 11A.
 - Phase 1-only and `phase1_fallback` artifacts are never presented as calibrated; the UI and API keep `execution_mode`, `metric_source`, `support_tier`, and `phase1_fallback` explicit.
+
+### 6.5 Dual-track product and detachable research boundary (Revision 5 addendum)
+
+CloudForge is a production DevOps platform with a B.Tech academic evaluation layer. The research layer is isolated behind a one-way dependency boundary:
+
+- Research-owned paths/endpoints/UI: `src/cloudforge/evaluation/`, `src/cloudforge/cli/sprint1.py`, `src/cloudforge/cli/evaluate.py`, `src/cloudforge/validation/sprint1_report.py`, `src/cloudforge/control_plane/simulations.py`, `artifacts/gate_*`, `GET /api/gates/summary`, `GET /api/projects/{id}/gates/{gate}`, `POST /api/simulations/holt`, and `frontend/src/pages/EvidencePage.tsx`.
+- Production core modules must not import research modules. Research modules may import production contracts. The only permitted composition point is a conditional import in `control_plane/app.py` (or a dedicated research router) when research UI is enabled.
+- Toggle: `CLOUDFORGE_ENABLE_RESEARCH_UI`. Default `false` in `production`, `true` in `development`/`test`. When false, research endpoints return `404`, the dashboard hides the Evidence route/navigation, and the Guide does not emit `/evidence` deep links.
+- `GET /api/capabilities` exposes the `research_ui` flag to the authenticated SPA.
+- The Gate A fallback loader (`src/cloudforge/calibration/benchmark.py`) is a documented read-only exception: the production runner needs the frozen Gate A fallback plan, while its scenario helper lives under `evaluation/`.
+- A unit test enforces the import boundary with an explicit allowlist for the composition root, the documented fallback loader, and research modules.
+
+### 6.6 Capability-based adapters and per-adapter versioning (Sprint 11C)
+
+Sprint 11C replaces hardcoded framework conditional branches with capability adapters under `src/cloudforge/adapters/`:
+
+- `build` — image/template strategy;
+- `route_discovery` — framework AST extraction;
+- `telemetry` — ASGI/WSGI/Express/native middleware;
+- `warmup_profile` — framework-specific boot/probe behavior.
+
+Each adapter carries its own semantic version. Adding Django, Spring Boot, or Go must bump only that adapter’s version; it must not bump global `SCORER_VERSION` or force Python/Express reprofiling. Analysis artifacts record `adapter_id` and `adapter_version`, and changed adapter versions invalidate only routes owned by that adapter. Sprint 11B records this contract; implementation remains Sprint 11C.

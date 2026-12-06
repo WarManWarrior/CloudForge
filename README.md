@@ -36,6 +36,23 @@ python -m cloudforge.cli.corpus \
 
 Default CI is artifact-only (no Docker/Node/Java/Go execution); the Postgres fallback fixture can be exercised with `--docker`.
 
+## Hardened build sandbox (Sprint 11B)
+
+- Untrusted builds run in an ephemeral rootless BuildKit container with per-build
+  CPU, memory, PID, tmpfs, wall-clock, and image-size quotas. The host Docker
+  builder is never used for untrusted Dockerfiles.
+- Metadata/link-local access is blocked by host `DOCKER-USER` rules plus EC2
+  IMDSv2 hop limit `1`; `cloudforge-build` remains separate from the application
+  network.
+- A pre-build guard hard-blocks `# syntax=`, remote `ADD`, secret-like `ENV`/`ARG`,
+  and missing `.dockerignore` coverage before any Docker command.
+- Compose uses a shared `cloudforge-k6` named volume so real-mode k6 can read its
+  script and export its summary; the runner never bind-mounts its container
+  `/tmp`.
+- Research evidence and Holt endpoints are detached behind
+  `CLOUDFORGE_ENABLE_RESEARCH_UI` (false in production). See
+  [`docs/AWS_BUILD_SANDBOX.md`](docs/AWS_BUILD_SANDBOX.md).
+
 ## Gate status
 
 ### Gate A — Layer 0 validation: valid statistical FAIL, fallback active

@@ -6,13 +6,14 @@ services:
       - /bin/sh
       - -c
       - |
-        mkdir -p /data /artifacts /workspace
-        chown -R 10001:999 /data /artifacts /workspace
+        mkdir -p /data /artifacts /workspace /k6
+        chown -R 10001:999 /data /artifacts /workspace /k6
         chmod 700 /data
     volumes:
       - cloudforge-data:/data
       - cloudforge-artifacts:/artifacts
       - cloudforge-workspace:/workspace
+      - cloudforge-k6:/k6
     networks:
       - cloudforge
 
@@ -90,15 +91,30 @@ services:
       CLOUDFORGE_SERVICE_ROLE: runner
       CLOUDFORGE_RUNNER_TOKEN: "${CLOUDFORGE_RUNNER_TOKEN:?set CLOUDFORGE_RUNNER_TOKEN in .env}"
       CLOUDFORGE_RUNNER_MODE: "${CLOUDFORGE_RUNNER_MODE:-real}"
+      CLOUDFORGE_ENABLE_RESEARCH_UI: "${CLOUDFORGE_ENABLE_RESEARCH_UI:-false}"
       CLOUDFORGE_API_INTERNAL_URL: http://api:8000
       CLOUDFORGE_WORKSPACE_ROOT: /var/lib/cloudforge/workspace
       CLOUDFORGE_EVIDENCE_ROOT: /app/artifacts
       CLOUDFORGE_DOCKER_CONFIG: /tmp/cloudforge-docker-config
+      CLOUDFORGE_SANDBOX_BUILDER: rootless_buildkit
+      CLOUDFORGE_BUILD_MODE: compose
+      CLOUDFORGE_BUILDKIT_IMAGE: "${CLOUDFORGE_BUILDKIT_IMAGE:-moby/buildkit:v0.24.0-rootless}"
+      CLOUDFORGE_BUILD_NETWORK: cloudforge-build
+      CLOUDFORGE_BUILD_CPU: "2"
+      CLOUDFORGE_BUILD_MEMORY: 2g
+      CLOUDFORGE_BUILD_PIDS: "512"
+      CLOUDFORGE_BUILD_STATE_SIZE: 1536m
+      CLOUDFORGE_BUILD_TMP_SIZE: 256m
+      CLOUDFORGE_BUILD_TIMEOUT_SECONDS: "900"
+      CLOUDFORGE_BUILD_MAX_IMAGE_BYTES: "2000000000"
+      CLOUDFORGE_K6_VOLUME: cloudforge-k6
+      CLOUDFORGE_K6_ROOT: /var/lib/cloudforge/k6
     expose:
       - "8001"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - cloudforge-workspace:/var/lib/cloudforge/workspace
+      - cloudforge-k6:/var/lib/cloudforge/k6
       - ../../artifacts:/app/artifacts:ro
     tmpfs:
       - /tmp
@@ -120,12 +136,18 @@ services:
         condition: service_completed_successfully
     networks:
       - cloudforge
+      - cloudforge-build
 
 volumes:
   cloudforge-data:
   cloudforge-artifacts:
   cloudforge-workspace:
+  cloudforge-k6:
+    name: cloudforge-k6
 
 networks:
   cloudforge:
+    driver: bridge
+  cloudforge-build:
+    name: cloudforge-build
     driver: bridge
