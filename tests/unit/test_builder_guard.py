@@ -84,6 +84,7 @@ def test_builder_command_grants_rootless_tmpfs_and_does_not_auto_remove() -> Non
     assert "--cap-add=SETUID" in command
     assert "--cap-add=SETGID" in command
     assert "--security-opt=no-new-privileges:true" not in command
+    assert "--security-opt=systempaths=unconfined" in command
     tmpfs = [part for part in command if part.startswith("--tmpfs=")]
     state = next(
         part for part in tmpfs if "/home/user/.local/share/buildkit" in part
@@ -91,9 +92,13 @@ def test_builder_command_grants_rootless_tmpfs_and_does_not_auto_remove() -> Non
     local_tmp = next(
         part for part in tmpfs if "/home/user/.local/tmp" in part
     )
+    docker_home = next(
+        part for part in tmpfs if part.startswith("--tmpfs=/home/user/.docker:")
+    )
     run_mount = next(part for part in tmpfs if part.startswith("--tmpfs=/run:"))
     tmp_mount = next(part for part in tmpfs if part.startswith("--tmpfs=/tmp:"))
     assert "uid=1000" in state and "gid=1000" in state
     assert "uid=1000" in local_tmp and "gid=1000" in local_tmp
+    assert "uid=1000" in docker_home and "gid=1000" in docker_home
     assert "uid=1000" in run_mount and "gid=1000" in run_mount
     assert "mode=1777" in tmp_mount

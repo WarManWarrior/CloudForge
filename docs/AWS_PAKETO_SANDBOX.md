@@ -30,12 +30,14 @@ docker run -d --name cf-paketo-<id> \
   --network <build-network> \
   --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID \
   --security-opt=seccomp=unconfined --security-opt=apparmor=unconfined \
+  --security-opt=systempaths=unconfined \
   --read-only \
   --device /dev/net/tun --device /dev/fuse \
   --tmpfs=/run:rw,size=64m,uid=1000,gid=1000 \
   --tmpfs=/run/user/1000:rw,size=64m,uid=1000,gid=1000 \
   --tmpfs=/tmp:rw,size=256m,mode=1777 \
   --tmpfs=/certs:rw,size=1m,uid=1000,gid=1000 \
+  --tmpfs=/workspace:rw,size=256m,uid=1000,gid=1000 \
   -v cf-paketo-state-<id>:/home/rootless/.local/share/docker \
   --cpus=2 --memory=4g --pids-limit=1024 \
   cloudforge-paketo:local
@@ -49,14 +51,31 @@ Notes:
 - `no-new-privileges` is deliberately not set on this container because it
   prevents `newuidmap`/`newgidmap` from acquiring the capabilities they need.
   The build sandbox is still rootless, read-only, and has no host Docker socket.
+- `systempaths=unconfined` is required so rootless `runc` can mount a fresh
+  `/proc` for nested build containers; Docker's default masked `/proc` paths
+  otherwise fail with `error mounting "proc" ... operation not permitted`.
 - `/dev/net/tun` is required by rootlesskit's `slirp4netns` network driver and
   `/dev/fuse` by the inner overlay snapshotter.
 - `/certs` is a small writable tmpfs so the entrypoint can generate its TLS
   certificates on a read-only root filesystem. TLS remains enabled; the inner
   Docker API is consumed through `/run/user/1000/docker.sock`.
+- `/workspace` is a bounded writable tmpfs used for the streamed build context
+  and transient image export staging.
 - `--rm` is intentionally omitted from `docker run -d`. Cleanup is guaranteed in
   the builder's `finally` block with `docker rm -f` and
   `docker volume rm -f`.
+
+## Context and image I/O
+
+The consumer container runs with a read-only root filesystem, so `docker cp` is
+not used. Instead:
+
+1. the context is streamed as a tar archive into
+   `docker exec -i <container> tar -xf - -C /workspace`;
+2. `pack build` runs against `/workspace` through the inner Docker socket;
+3. `docker save <image>` is streamed from `docker exec` directly into the host
+   output tar, with `max_image_bytes` enforced while writing. The transfer fails
+   closed, removes the partial tar, and aborts if the cap is exceeded.
 
 ## Startup diagnostics
 

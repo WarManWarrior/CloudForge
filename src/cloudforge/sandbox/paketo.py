@@ -10,12 +10,16 @@ under a size cap.
 from __future__ import annotations
 
 import os
+import subprocess
+import tarfile
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from cloudforge.sandbox.docker_cli import (
+    docker_env,
     run_guarded_docker_command,
     validate_local_docker_context,
 )
@@ -89,6 +93,8 @@ class RootlessPaketoBuilder:
             "--cap-add=SETGID",
             "--security-opt=seccomp=unconfined",
             "--security-opt=apparmor=unconfined",
+            # Rootless runc needs an unmasked /proc to mount a fresh procfs.
+            "--security-opt=systempaths=unconfined",
             "--read-only",
             # slirp4netns and the inner overlay snapshotter need these devices.
             "--device",
@@ -100,6 +106,8 @@ class RootlessPaketoBuilder:
             f"--tmpfs=/tmp:rw,size={limits.tmp_size},mode=1777",
             # The entrypoint generates TLS certs under /certs by default.
             "--tmpfs=/certs:rw,size=1m,uid=1000,gid=1000",
+            # The build context and exported image are streamed through here.
+            "--tmpfs=/workspace:rw,size=256m,uid=1000,gid=1000",
             "-v",
             f"{state_volume}:/home/rootless/.local/share/docker",
             f"--cpus={limits.cpus}",
@@ -133,6 +141,122 @@ class RootlessPaketoBuilder:
         output = (proc.stdout + "\n" + proc.stderr).strip()
         return output[-4000:] if output else "no container logs"
 
+    def _stream_context(
+        self, name: str, context_dir: Path, timeout_seconds: int = 300
+    ) -> None:
+        env = docker_env()
+        validate_local_docker_context(env)
+        with tempfile.TemporaryFile() as err_file:
+            proc = subprocess.Popen(
+                [
+                    "docker",
+                    "exec",
+                    "-i",
+                    name,
+                    "tar",
+                    "-xf",
+                    "-",
+                    "-C",
+                    "/workspace",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=err_file,
+                env=env,
+            )
+            if proc.stdin is None:  # pragma: no cover - Popen contract
+                raise RuntimeError("failed to open Paketo context stdin")
+            try:
+                with tarfile.open(fileobj=proc.stdin, mode="w|") as archive:
+                    for path in sorted(context_dir.rglob("*")):
+                        archive.add(path, arcname=path.relative_to(context_dir))
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
+            finally:
+                try:
+                    proc.stdin.close()
+                except (BrokenPipeError, OSError):
+                    pass
+            try:
+                returncode = proc.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                proc.kill()
+                proc.wait()
+                raise RuntimeError(
+                    "timed out streaming build context into Paketo DinD"
+                ) from exc
+            err_file.seek(0)
+            stderr = err_file.read().decode(errors="replace").strip()
+        if returncode != 0:
+            raise RuntimeError(
+                "failed to stream build context into Paketo DinD: " + stderr
+            )
+
+    def _export_image(
+        self,
+        name: str,
+        image_tag: str,
+        tar_path: Path,
+        limits: PaketoBuildLimits,
+    ) -> None:
+        env = docker_env()
+        validate_local_docker_context(env)
+        command = [
+            "docker",
+            "exec",
+            name,
+            "sh",
+            "-c",
+            f"{_INNER_DOCKER} docker save {image_tag}",
+        ]
+        with tempfile.TemporaryFile() as err_file:
+            proc = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=err_file, env=env
+            )
+            if proc.stdout is None:  # pragma: no cover - Popen contract
+                raise RuntimeError("failed to open Paketo image stdout")
+            total = 0
+            try:
+                with tar_path.open("wb") as output:
+                    while True:
+                        chunk = proc.stdout.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > limits.max_image_bytes:
+                            proc.kill()
+                            proc.wait()
+                            raise RuntimeError(
+                                "Paketo image exceeds max_image_bytes "
+                                f"({total} > {limits.max_image_bytes})"
+                            )
+                        output.write(chunk)
+            except BaseException:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                tar_path.unlink(missing_ok=True)
+                raise
+            try:
+                returncode = proc.wait(timeout=300)
+            except subprocess.TimeoutExpired as exc:
+                proc.kill()
+                proc.wait()
+                tar_path.unlink(missing_ok=True)
+                raise RuntimeError("timed out exporting Paketo image") from exc
+            err_file.seek(0)
+            stderr = err_file.read().decode(errors="replace").strip()
+        if returncode != 0:
+            tar_path.unlink(missing_ok=True)
+            raise RuntimeError("Paketo image export failed: " + stderr)
+        if total == 0:
+            tar_path.unlink(missing_ok=True)
+            raise RuntimeError("Paketo produced no image tar")
+
     def build(
         self,
         *,
@@ -165,10 +289,7 @@ class RootlessPaketoBuilder:
                     f"rootless Paketo DinD failed to start: {exc}\n"
                     f"--- docker logs ---\n{logs}"
                 ) from exc
-            run_guarded_docker_command(
-                ["cp", f"{context_dir}/.", f"{name}:/workspace"],
-                timeout_seconds=300,
-            )
+            self._stream_context(name, context_dir)
             pack_command = (
                 f"{_INNER_DOCKER} pack build {image_tag} "
                 f"--builder {self.builder} --path /workspace"
@@ -177,27 +298,7 @@ class RootlessPaketoBuilder:
                 ["exec", name, "sh", "-c", pack_command],
                 timeout_seconds=limits.timeout_seconds,
             )
-            run_guarded_docker_command(
-                [
-                    "exec",
-                    name,
-                    "sh",
-                    "-c",
-                    f"{_INNER_DOCKER} docker save {image_tag} -o /workspace/image.tar",
-                ],
-                timeout_seconds=300,
-            )
-            run_guarded_docker_command(
-                ["cp", f"{name}:/workspace/image.tar", str(tar_path)],
-                timeout_seconds=300,
-            )
-            size = tar_path.stat().st_size if tar_path.is_file() else 0
-            if size == 0:
-                raise RuntimeError("Paketo produced no image tar")
-            if size > limits.max_image_bytes:
-                raise RuntimeError(
-                    f"Paketo image exceeds max_image_bytes ({size} > {limits.max_image_bytes})"
-                )
+            self._export_image(name, image_tag, tar_path, limits)
             run_guarded_docker_command(["load", "-i", str(tar_path)], timeout_seconds=300)
             digest = run_guarded_docker_command(
                 ["image", "inspect", "--format", "{{.Id}}", image_tag],

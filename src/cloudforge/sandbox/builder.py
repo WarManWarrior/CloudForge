@@ -135,10 +135,13 @@ class RootlessBuildkitBuilder:
             "--cap-add=SETGID",
             "--security-opt=seccomp=unconfined",
             "--security-opt=apparmor=unconfined",
+            # Rootless runc needs an unmasked /proc to mount a fresh procfs.
+            "--security-opt=systempaths=unconfined",
             "--read-only",
             f"--tmpfs=/tmp:rw,size={limits.tmp_size},mode=1777",
             "--tmpfs=/run:rw,size=64m,uid=1000,gid=1000",
             "--tmpfs=/home/user/.local/tmp:rw,size=64m,uid=1000,gid=1000",
+            "--tmpfs=/home/user/.docker:rw,size=16m,uid=1000,gid=1000",
             "--tmpfs=/home/user/.local/share/buildkit:rw,"
             f"size={limits.state_size},uid=1000,gid=1000",
             f"--cpus={limits.cpus}",

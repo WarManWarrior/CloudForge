@@ -127,15 +127,17 @@ Paketo builds run in an ephemeral rootless DinD container built from
 - `paketobuildpacks/builder-jammy-base` by tag + digest in `.env.example`.
 
 The DinD Docker graph directory is an ephemeral named volume
-(`cf-paketo-state-<uuid>`) that is always removed. `/run/user/1000` and `/tmp`
-are small bounded tmpfs mounts. Default memory is `4g` (the Paketo builder is
-~1.5 GB and must not be squeezed into a 2 GiB RAM-backed state mount).
+(`cf-paketo-state-<uuid>`) that is always removed. `/run/user/1000`, `/workspace`,
+and `/tmp` are small bounded tmpfs mounts. Default memory is `4g` (the Paketo
+builder is ~1.5 GB and must not be squeezed into a 2 GiB RAM-backed state mount).
 
-Build steps: copy the context in with `docker cp`, run `pack build` inside DinD
-with the inner Docker socket, `docker save` the image, enforce
-`CLOUDFORGE_PAKETO_MAX_IMAGE_BYTES`, then `docker load` on the host. The runner
-never invokes `pack` in artifact-only mode. See `docs/AWS_PAKETO_SANDBOX.md` for
-the full launch flags, `SETUID`/`SETGID` rationale, and startup diagnostics.
+Build steps: stream the build context into `/workspace` with
+`docker exec -i ... tar -xf -`, run `pack build` inside DinD with the inner Docker
+socket, stream `docker save` back to the host tar while enforcing
+`CLOUDFORGE_PAKETO_MAX_IMAGE_BYTES`, then `docker load` the image. No `docker cp`
+is used against the read-only consumer container. The runner never invokes `pack`
+in artifact-only mode. See `docs/AWS_PAKETO_SANDBOX.md` for the full launch flags,
+`SETUID`/`SETGID` rationale, and startup diagnostics.
 
 ```bash
 docker build -t cloudforge-paketo:local -f deploy/aws/Dockerfile.paketo deploy/aws
@@ -145,15 +147,16 @@ CLOUDFORGE_PAKETO_REAL=1 python -m pytest -m "docker and integration" \
 
 
 
-- `seccomp=unconfined` and `apparmor=unconfined` are required by rootless
-  BuildKit's user-namespace syscalls. They are scoped to the ephemeral builder,
+- `seccomp=unconfined`, `apparmor=unconfined`, and
+  `systempaths=unconfined` are required by rootless BuildKit's user-namespace
+  syscalls and nested `/proc` mounts. They are scoped to the ephemeral builder,
   which has no host capabilities, no Docker socket, and no application-network
   attachment. A custom seccomp/AppArmor profile is future hardening.
-- `no-new-privileges` is deliberately not set on the rootless builder: it blocks
+- `no-new-privileges` is deliberately not set on the rootless builders: it blocks
   `newuidmap`/`newgidmap` from acquiring the `SETUID`/`SETGID` capabilities needed
-  to create the nested user namespace. The builder still drops all other
-  capabilities, runs read-only, and has no host mounts or Docker socket. The
-  profiler and Paketo sandboxes keep `no-new-privileges:true`.
+  to create the nested user namespace. The builders still drop all other
+  capabilities, run read-only, and have no host mounts or Docker socket. The
+  profiler sandbox keeps `no-new-privileges:true`.
 - `docker load` is a trust boundary, but the image is not executed during import,
   the tar is size-capped, and the profiler keeps cap-drop/no-new-privileges and
   the internal network.
