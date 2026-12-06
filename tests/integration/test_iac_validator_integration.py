@@ -56,11 +56,13 @@ def test_rendered_bundle_passes_real_static_validators(fixture: str) -> None:
     path = CORPUS / fixture
     profile = classify_repository(path)
     framework = "spa" if profile.framework == "react" else profile.framework
+    slug = fixture.replace("_", "-")
     config = CompilerConfig(
-        app_name=f"iac-{fixture}",
+        app_name=f"iac-{slug}",
         framework=framework,  # type: ignore[arg-type]
         port=profile.port or 8000,
         health_path=profile.health_path,
+        entrypoint=profile.runtime_entrypoint or "app:app",
         support_tier=profile.support_tier,
         manager=profile.manager if profile.manager != "none" else "requirements",
         adapter_id=profile.adapter_id,
@@ -70,7 +72,7 @@ def test_rendered_bundle_passes_real_static_validators(fixture: str) -> None:
             BackingServiceInput.model_validate(service.model_dump())
             for service in profile.backing_services
         ],
-        hostname=f"{fixture}.example.com",
+        hostname=f"{slug}.example.com",
         environment="prod",
     )
     analysis = analyze_repository_full(

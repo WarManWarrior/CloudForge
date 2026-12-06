@@ -9,6 +9,8 @@ FROM ${PAKETO_BASE_IMAGE}
 ARG PACK_VERSION
 ARG PACK_SHA256
 
+# The dind-rootless base runs as UID 1000, which cannot write apk's database.
+USER root
 RUN apk add --no-cache curl ca-certificates tar \
     && curl -fsSL -o /tmp/pack.tgz \
        "https://github.com/buildpacks/pack/releases/download/${PACK_VERSION}/pack-${PACK_VERSION}-linux.tgz" \
@@ -16,6 +18,7 @@ RUN apk add --no-cache curl ca-certificates tar \
     && tar -xzf /tmp/pack.tgz -C /usr/local/bin pack \
     && rm -f /tmp/pack.tgz \
     && pack --version
+USER rootless
 
 LABEL org.opencontainers.image.title="cloudforge-paketo" \
       org.opencontainers.image.description="Pinned rootless DinD + pack for CloudForge Paketo builds"
