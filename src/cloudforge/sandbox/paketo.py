@@ -71,23 +71,35 @@ class RootlessPaketoBuilder:
             "CLOUDFORGE_PAKETO_PACK_VERSION", "v0.40.11"
         )
 
-    def _container_command(self, name: str, state_volume: str, limits: PaketoBuildLimits):
+    def _container_command(
+        self, name: str, state_volume: str, limits: PaketoBuildLimits
+    ) -> list[str]:
         return [
             "run",
             "-d",
-            "--rm",
             "--name",
             name,
             "--network",
             self.network,
             "--cap-drop=ALL",
-            "--security-opt=no-new-privileges:true",
+            # rootlesskit needs newuidmap/newgidmap to write the nested user
+            # namespace map. Those helpers require SETUID/SETGID, and
+            # no-new-privileges prevents them from acquiring those caps.
+            "--cap-add=SETUID",
+            "--cap-add=SETGID",
             "--security-opt=seccomp=unconfined",
             "--security-opt=apparmor=unconfined",
             "--read-only",
-            f"--tmpfs=/run:size={limits.run_size}",
-            "--tmpfs=/run/user/1000:size=64m",
-            f"--tmpfs=/tmp:size={limits.tmp_size}",
+            # slirp4netns and the inner overlay snapshotter need these devices.
+            "--device",
+            "/dev/net/tun",
+            "--device",
+            "/dev/fuse",
+            f"--tmpfs=/run:rw,size={limits.run_size},uid=1000,gid=1000",
+            "--tmpfs=/run/user/1000:rw,size=64m,uid=1000,gid=1000",
+            f"--tmpfs=/tmp:rw,size={limits.tmp_size},mode=1777",
+            # The entrypoint generates TLS certs under /certs by default.
+            "--tmpfs=/certs:rw,size=1m,uid=1000,gid=1000",
             "-v",
             f"{state_volume}:/home/rootless/.local/share/docker",
             f"--cpus={limits.cpus}",
@@ -111,6 +123,16 @@ class RootlessPaketoBuilder:
             time.sleep(0.5)
         raise RuntimeError(f"rootless Paketo DinD did not become ready: {last_error}")
 
+    def _startup_diagnostics(self, name: str) -> str:
+        try:
+            proc = run_guarded_docker_command(
+                ["logs", name], timeout_seconds=30, check=False
+            )
+        except Exception as exc:  # pragma: no cover - diagnostics are best effort
+            return f"docker logs unavailable: {exc}"
+        output = (proc.stdout + "\n" + proc.stderr).strip()
+        return output[-4000:] if output else "no container logs"
+
     def build(
         self,
         *,
@@ -131,10 +153,18 @@ class RootlessPaketoBuilder:
         validate_local_docker_context()
 
         try:
-            run_guarded_docker_command(
-                self._container_command(name, state_volume, limits), timeout_seconds=120
-            )
-            self._wait_ready(name)
+            try:
+                run_guarded_docker_command(
+                    self._container_command(name, state_volume, limits),
+                    timeout_seconds=120,
+                )
+                self._wait_ready(name)
+            except Exception as exc:
+                logs = self._startup_diagnostics(name)
+                raise RuntimeError(
+                    f"rootless Paketo DinD failed to start: {exc}\n"
+                    f"--- docker logs ---\n{logs}"
+                ) from exc
             run_guarded_docker_command(
                 ["cp", f"{context_dir}/.", f"{name}:/workspace"],
                 timeout_seconds=300,

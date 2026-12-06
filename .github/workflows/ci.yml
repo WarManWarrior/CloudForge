@@ -217,6 +217,15 @@ jobs:
       - name: Build pinned Paketo sandbox image
         run: docker build -t cloudforge-paketo:local -f deploy/aws/Dockerfile.paketo deploy/aws
 
+      - name: Report and relax AppArmor unprivileged user namespace restriction
+        run: |
+          value=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true)
+          echo "kernel.apparmor_restrict_unprivileged_userns=${value:-unavailable}"
+          if [ "$value" = "1" ]; then
+            echo "Ubuntu 24.04 restricts unprivileged user namespaces; relaxing for rootless Paketo DinD."
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: Run opt-in BYOD and Paketo builds
         env:
           CLOUDFORGE_BYOD_REAL: "1"
@@ -226,7 +235,7 @@ jobs:
           test -r /sys/fs/cgroup/cgroup.controllers
           python -m pytest -m "docker and integration" \
             tests/integration/test_byod_real_build.py \
-            tests/integration/test_paketo_real_build.py -q -s
+            tests/integration/test_paketo_real_build.py -v -s
 
   iac-validator-integration:
     if: github.event_name == 'workflow_dispatch'
