@@ -802,7 +802,12 @@ def test_aws_deploy_files_harden_services() -> None:
     runner = services["runner"]
     assert "cloudforge-data:/var/lib/cloudforge" not in runner["volumes"]
     assert any("/var/run/docker.sock" in volume for volume in runner["volumes"])
-    nginx = (REPO_ROOT / "deploy" / "aws" / "nginx.conf").read_text(encoding="utf-8")
+    nginx = (
+        (REPO_ROOT / "deploy" / "aws" / "nginx.conf").read_text(encoding="utf-8")
+        + (REPO_ROOT / "deploy" / "aws" / "default.conf.template").read_text(
+            encoding="utf-8"
+        )
+    )
     for token in (
         "limit_req_zone",
         "autoindex off",

@@ -53,9 +53,6 @@ def validate_terraform_fmt(files: dict[str, str], terraform_bin: str | None = No
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         _write_tree(files, root)
-        # Normalize the temporary copy, then assert the generated bundle is
-        # idempotently formatted (the check still fails on invalid HCL).
-        _run([binary, "fmt", "-recursive", str(root / "infra")])
         proc = _run([binary, "fmt", "-check", "-recursive", str(root / "infra")])
         output = (proc.stdout + "\n" + proc.stderr).strip()
         return ValidationResult(

@@ -1,0 +1,218 @@
+server {
+    listen 8080 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 8080;
+    server_name ${CLOUDFORGE_DOMAIN};
+    return 308 https://${CLOUDFORGE_DOMAIN}$request_uri;
+}
+
+server {
+    listen 8443 ssl default_server;
+    server_name _;
+    ssl_certificate /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+    return 444;
+}
+
+server {
+    listen 127.0.0.1:8081;
+    server_name _;
+
+    location = /nginx-health {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+}
+
+server {
+    listen 8443 ssl;
+    http2 on;
+    server_name ${CLOUDFORGE_DOMAIN};
+
+    ssl_certificate /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+
+    if ($host != "${CLOUDFORGE_DOMAIN}") {
+        return 444;
+    }
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    # Recharts needs inline SVG style attributes for responsive layout. Script/style elements remain self-only.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "geolocation=(), camera=(), microphone=()" always;
+
+    autoindex off;
+
+    location @rate_limited {
+        default_type "";
+        add_header Retry-After 60 always;
+        add_header Content-Type application/json always;
+        return 429 '{"detail":"Too Many Requests","code":"rate_limited"}';
+    }
+
+    location ~ /\.(?!well-known) {
+        deny all;
+    }
+
+    location = /.git {
+        deny all;
+    }
+
+    location ^~ /.git/ {
+        deny all;
+    }
+
+    location ~* \.db$ {
+        deny all;
+    }
+
+    location ~* \.sqlite3?$ {
+        deny all;
+    }
+
+    location = /.env {
+        deny all;
+    }
+
+    location = /healthz {
+        proxy_pass http://api:8000/healthz;
+        proxy_set_header Host $host;
+    }
+
+    # The real health endpoint is loopback-only (127.0.0.1:8081); never serve it
+    # on the public virtual host or fall back to the SPA index for it.
+    location = /nginx-health {
+        return 404;
+    }
+
+    location ~ ^/api/runs/[^/]+/events$ {
+        proxy_pass http://api:8000;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+        proxy_set_header Connection "";
+        proxy_set_header Last-Event-ID $http_last_event_id;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ~ ^/api/runs/[^/]+/pr$ {
+        limit_req zone=pr_limit burst=5 nodelay;
+        error_page 429 = @rate_limited;
+        proxy_pass http://api:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ~ ^/api/runs/[^/]+$ {
+        limit_req zone=run_poll_limit burst=60 nodelay;
+        error_page 429 = @rate_limited;
+        proxy_pass http://api:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location /api/runs/ {
+        proxy_pass http://api:8000;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+        proxy_set_header Connection "";
+        proxy_set_header Last-Event-ID $http_last_event_id;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ~ ^/api/auth/ {
+        limit_req zone=auth_limit burst=10 nodelay;
+        error_page 429 = @rate_limited;
+        proxy_pass http://api:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ~ ^/api/chat/ {
+        limit_req zone=chat_limit burst=20 nodelay;
+        error_page 429 = @rate_limited;
+        proxy_pass http://api:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ~ ^/api/simulations/holt$ {
+        limit_req zone=simulation_limit burst=5 nodelay;
+        error_page 429 = @rate_limited;
+        proxy_pass http://api:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ~ ^/api/admin/ {
+        limit_req zone=admin_limit burst=20 nodelay;
+        error_page 429 = @rate_limited;
+        proxy_pass http://api:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ~ ^/api/projects(/[^/]+)?/runs?$ {
+        limit_req zone=project_limit burst=5 nodelay;
+        error_page 429 = @rate_limited;
+        proxy_pass http://api:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location /api/ {
+        proxy_pass http://api:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location / {
+        root /usr/share/nginx/html;
+        try_files $uri $uri/ /index.html;
+        expires -1;
+    }
+
+    location /assets/ {
+        root /usr/share/nginx/html;
+        try_files $uri =404;
+        expires 1y;
+    }
+}

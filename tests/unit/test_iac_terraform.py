@@ -80,15 +80,26 @@ def test_data_toggles_default_off_and_valkey_when_detected() -> None:
     off = render_bundle(_config(), _bounds()).terraform_files[
         "infra/environments/prod/main.tf"
     ]
-    assert "enable_redis            = false" in off
-    assert "enable_postgres         = false" in off
-    assert "enable_mongodb          = false" in off
+    assert any(
+        "enable_redis" in line and "= false" in line for line in off.splitlines()
+    )
+    assert any(
+        "enable_postgres" in line and "= false" in line for line in off.splitlines()
+    )
+    assert any(
+        "enable_mongodb" in line and "= false" in line for line in off.splitlines()
+    )
 
     on = render_bundle(
         _config(BackingServiceInput(name="redis", engine="valkey")), _bounds()
     ).terraform_files["infra/environments/prod/main.tf"]
-    assert "enable_redis            = true" in on
-    assert 'redis_engine            = "valkey"' in on
+    assert any(
+        "enable_redis" in line and "= true" in line for line in on.splitlines()
+    )
+    assert any(
+        "redis_engine" in line and "= \"valkey\"" in line
+        for line in on.splitlines()
+    )
 
 
 def test_backend_is_a_commented_placeholder() -> None:

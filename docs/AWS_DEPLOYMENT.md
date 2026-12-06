@@ -77,6 +77,7 @@ Edit `deploy/aws/.env` with a secure editor. Set:
 - `CF_ADMISSION_TOKEN` to a separate random value if the Gate B workload is
   used in this environment.
 - `CLOUDFORGE_CORS_ORIGINS` to the exact `https://<your-domain>` origin.
+- `CLOUDFORGE_DOMAIN` to the bare DNS hostname (no scheme).
 - `CLOUDFORGE_CERT_DIR=/etc/cloudforge/certs`.
 - `CLOUDFORGE_BENCHMARK_ROOT=/opt/cloudforge/benchmarks`.
 - `CLOUDFORGE_API_INTERNAL_URL=http://api:8000`.
@@ -97,9 +98,25 @@ shared runner token; it does not receive the JWT or Gemini secret.
 
 ## 4. Issue HTTPS certificates
 
-The supplied Nginx config uses `cloudforge.example` as a deliberate placeholder.
-Before starting the stack, edit both server names and the HTTPS redirect host
-in `deploy/aws/nginx.conf` to the DNS hostname from Step 1.
+The Nginx server blocks are rendered from
+`deploy/aws/default.conf.template` at container startup. Set
+`CLOUDFORGE_DOMAIN` to the DNS hostname from Step 1 in `deploy/aws/.env`
+(for example `CLOUDFORGE_DOMAIN=app.example.com`). The Compose service uses
+`NGINX_ENVSUBST_FILTER=^CLOUDFORGE_DOMAIN$` so Nginx variables such as `$host`,
+`$remote_addr`, and `$proxy_add_x_forwarded_for` are never substituted.
+`CLOUDFORGE_CORS_ORIGINS` must be the matching `https://<domain>` origin.
+
+The unprivileged Nginx container exposes a loopback-only health endpoint at
+`127.0.0.1:8081/nginx-health`; Compose uses it for the service healthcheck. It
+is not published publicly and does not proxy through the API.
+
+Edge rate limits are IP-level and intentionally looser than the per-user
+control-plane buckets (PR `6/min` burst `3`, simulation `10/min` burst `3`,
+run polling `120/min` burst `30`, admin `60/min` burst `20`, shared `60s`
+window): PR `10r/m`, simulation `20r/m`, run polling `3r/s`, admin `1r/s`.
+The matching `CLOUDFORGE_*_RATE_LIMIT`/`_BURST` values in `deploy/aws/.env`
+are the per-user control-plane defaults; keep the edge ceilings looser than
+those.
 
 Recommended certificate path: Certbot on the EC2 host with standalone HTTP
 validation. Issue a certificate before starting Compose:

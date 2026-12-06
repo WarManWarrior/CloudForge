@@ -40,10 +40,13 @@ if (errors.length) {
   console.log("frontend security source checks: clean");
 }
 
-const nginxConfig = await readFile(
-  resolve(process.cwd(), "../deploy/aws/nginx.conf"),
-  "utf8",
-);
+const nginxConfig = [
+  await readFile(resolve(process.cwd(), "../deploy/aws/nginx.conf"), "utf8"),
+  await readFile(
+    resolve(process.cwd(), "../deploy/aws/default.conf.template"),
+    "utf8",
+  ),
+].join("\n");
 const scriptPolicy = nginxConfig.match(/script-src[^;"]+/)?.[0] ?? "";
 const stylePolicy = nginxConfig.match(/style-src[^;"]+/)?.[0] ?? "";
 const styleAttributePolicy = nginxConfig.match(/style-src-attr[^;"]+/)?.[0] ?? "";
@@ -54,19 +57,19 @@ const previewConfig = await readFile(
 const configuredCsp = previewConfig.match(/const csp\s*=\s*"([^"]+)"/)?.[1] ?? "";
 const productionCsp = nginxConfig.match(/Content-Security-Policy "([^"]+)"/)?.[1] ?? "";
 if (!scriptPolicy.includes("'self'") || /unsafe-inline|unsafe-eval/.test(scriptPolicy)) {
-  console.error("deploy/aws/nginx.conf: script-src must be self-only with no inline/eval allowance");
+  console.error("deploy/aws/nginx configuration: script-src must be self-only with no inline/eval allowance");
   process.exitCode = 1;
 }
 if (!stylePolicy.includes("'self'")) {
-  console.error("deploy/aws/nginx.conf: style-src must allow only same-origin stylesheets");
+  console.error("deploy/aws/nginx configuration: style-src must allow only same-origin stylesheets");
   process.exitCode = 1;
 }
 if (styleAttributePolicy !== "style-src-attr 'unsafe-inline'") {
-  console.error("deploy/aws/nginx.conf: Recharts style attributes must use the narrowly scoped style-src-attr policy");
+  console.error("deploy/aws/nginx configuration: Recharts style attributes must use the narrowly scoped style-src-attr policy");
   process.exitCode = 1;
 }
 if (configuredCsp !== productionCsp) {
-  console.error("frontend CSP smoke header does not match deploy/aws/nginx.conf");
+  console.error("frontend CSP smoke header does not match deploy/aws/nginx configuration");
   process.exitCode = 1;
 }
 
