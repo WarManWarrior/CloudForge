@@ -1,4 +1,4 @@
-# CloudForge on AWS EC2 — Console Walkthrough
+# CloudForge on AWS EC2 â€” Console Walkthrough
 
 This runbook deploys the Sprint 9 API, isolated runner, and Sprint 10 static
 React dashboard on one Ubuntu 24.04 EC2 instance. Nginx serves the Vite bundle
@@ -13,12 +13,12 @@ only by the API.
 
 ## 1. Launch the EC2 instance in the AWS Console
 
-1. In **EC2 → Instances → Launch instances**, choose Ubuntu Server 24.04 LTS.
+1. In **EC2 â†’ Instances â†’ Launch instances**, choose Ubuntu Server 24.04 LTS.
 2. Select an instance with at least 2 vCPU and 8 GiB RAM for the API, frontend,
    and runner. Real sandbox calibration benefits from additional memory and CPU.
 3. In **Key pair**, do not create a publicly usable SSH workflow. Use Systems
    Manager Session Manager for administration.
-4. In **Network settings → Security group**, allow inbound:
+4. In **Network settings â†’ Security group**, allow inbound:
    - TCP 80 from `0.0.0.0/0` (HTTP redirect / ACME challenge).
    - TCP 443 from `0.0.0.0/0` (HTTPS).
    - Do not add public SSH (TCP 22). Use SSM.
@@ -36,7 +36,7 @@ only by the API.
 
 ## 2. Connect with Session Manager and install Docker
 
-Open **EC2 → Instances → Connect → Session Manager**. Install Docker Engine,
+Open **EC2 â†’ Instances â†’ Connect â†’ Session Manager**. Install Docker Engine,
 Compose, Git, and Certbot using the current Ubuntu 24.04 packages or their
 official vendor instructions. Confirm:
 
@@ -160,6 +160,50 @@ docker compose --env-file deploy/aws/.env \
   -f deploy/aws/docker-compose.aws.yml logs --tail=80 api runner nginx
 ```
 
+## 5.1 Harden instance metadata and the untrusted build sandbox
+
+Untrusted repository builds are executed only inside an ephemeral rootless
+BuildKit container. Two independent controls keep build containers away from the
+EC2 instance role and the host:
+
+```bash
+# IMDSv2 only, hop limit 1 (Console: EC2 -> Actions -> Modify instance metadata options)
+aws ec2 modify-instance-metadata-options \
+  --instance-id <instance-id> \
+  --http-tokens required \
+  --http-put-response-hop-limit 1 \
+  --http-endpoint enabled
+
+aws ec2 describe-instance-metadata-options \
+  --instance-id <instance-id> \
+  --query 'InstanceMetadataOptions.{HttpTokens,HttpPutResponseHopLimit,HttpEndpoint}'
+# expected: required, 1, enabled
+
+# Deny metadata/link-local destinations for every Docker-forwarded packet.
+sudo sh ./scripts/aws/docker-user-guard.sh apply
+sudo sh ./scripts/aws/docker-user-guard.sh check
+sudo netfilter-persistent save
+```
+
+The runner writes rollout/build output under the shared workspace volume and
+uses the `cloudforge-k6` named volume for sibling k6 scripts and summaries; it
+never bind-mounts its container `/tmp`. Only `runner` and ephemeral builders are
+attached to `cloudforge-build`; the builder never joins the application network.
+
+Run the preflight after rebuilding images:
+
+```bash
+sudo sh ./scripts/aws/check-build-sandbox.sh
+```
+
+The detailed runbook, residual risks, and escape-test procedure are in
+`docs/AWS_BUILD_SANDBOX.md`.
+
+**Research UI toggle.** Production sets
+`CLOUDFORGE_ENABLE_RESEARCH_UI=false`. The Gate evidence and Holt simulation
+endpoints then return `404`, the dashboard hides the Evidence route, and the
+Guide does not emit `/evidence` links. Development/test default to `true`.
+
 ## 6. Bootstrap the first administrator
 
 There is no default admin and no password environment variable. Create the
@@ -204,7 +248,7 @@ only the encoded Argon2id hash.
 12. Confirm the project/artifact views show the detected support tier and backing
     services. Tier 3/Phase 1-only runs and `phase1_fallback` runs must not show
     calibrated values; inspect the redacted `startup-diagnostic.txt` for a fallback.
-    While Gate A’s Q-13 fallback is active, do not describe Tier 1 as better
+    While Gate Aâ€™s Q-13 fallback is active, do not describe Tier 1 as better
     calibrated than Tier 2; its edge is static route discovery and zero-hop telemetry.
 
 ## 8. Backups, updates, and operations

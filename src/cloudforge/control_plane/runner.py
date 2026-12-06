@@ -542,6 +542,43 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
     )
 
 
+def _build_profiling_image(
+    settings: Settings, repo_path: Path, dockerfile: Path, image_tag: str
+) -> None:
+    """Build the profiling image inside the hardened rootless sandbox."""
+    from cloudforge.sandbox.builder import BuildLimits, RootlessBuildkitBuilder
+    from cloudforge.sandbox.runner import build_image_in_context
+
+    if settings.sandbox_builder == "legacy_docker":
+        build_image_in_context(
+            image_tag=image_tag,
+            context_dir=repo_path,
+            dockerfile=dockerfile,
+            timeout_seconds=settings.build_timeout_seconds,
+        )
+        return
+    builder = RootlessBuildkitBuilder(
+        image=settings.buildkit_image,
+        network=settings.build_network,
+        mode=settings.build_mode,
+    )
+    builder.build(
+        context_dir=repo_path,
+        dockerfile=dockerfile,
+        image_tag=image_tag,
+        output_dir=Path(settings.workspace_root) / "build-output",
+        limits=BuildLimits(
+            cpus=settings.build_cpu,
+            memory=settings.build_memory,
+            pids=settings.build_pids,
+            state_size=settings.build_state_size,
+            tmp_size=settings.build_tmp_size,
+            timeout_seconds=settings.build_timeout_seconds,
+            max_image_bytes=settings.build_max_image_bytes,
+        ),
+    )
+
+
 def _run_real_pipeline(
     settings: Settings, repo_path: Path, analysis, phase1, config, request
 ) -> RealPipelineOutcome:
@@ -549,7 +586,6 @@ def _run_real_pipeline(
     from cloudforge.calibration.calibrator import calibrate_from_sandbox
     from cloudforge.sandbox.runner import (
         SandboxBootError,
-        build_image_in_context,
         run_guarded_docker_command,
         run_sandbox_profiling,
     )
@@ -571,12 +607,7 @@ def _run_real_pipeline(
             execution_mode="stage3a_docker_cgroups",
             metric_source="live_k6_prometheus_cgroup",
         )
-        build_image_in_context(
-            image_tag=image_tag,
-            context_dir=repo_path,
-            dockerfile=dockerfile,
-            timeout_seconds=600,
-        )
+        _build_profiling_image(settings, repo_path, dockerfile, image_tag)
         dataset = run_sandbox_profiling(
             image_tag=image_tag,
             app_name=config.app_name,
@@ -594,6 +625,8 @@ def _run_real_pipeline(
             window_duration_seconds=3.0,
             capacity_cfs_quota_cores=1.0,
             capacity_vus_levels=[1, 4],
+            k6_volume=settings.k6_volume,
+            k6_root=settings.k6_root,
         )
         _report_stage(
             settings,

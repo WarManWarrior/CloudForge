@@ -36,6 +36,7 @@ export function RoutesPage() {
   const gatesQuery = useQuery({
     queryKey: ["gate-summary"],
     queryFn: api.gateSummary,
+    retry: false,
   });
 
   if (projectQuery.isLoading || runsQuery.isLoading) return <LoadingState />;

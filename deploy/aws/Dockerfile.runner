@@ -1,12 +1,29 @@
 # CloudForge runner image. Only this service receives the Docker socket.
+# The buildctl client is pinned to the same BuildKit version as the rootless
+# builder image and verified against the published SHA-256 before extraction.
+ARG BUILDKIT_VERSION=v0.24.0
+ARG BUILDKIT_SHA256=af8064eca16077b4d6937745988ba2d2dfa439540874cdcd918318315f3ba1d3
+ARG BUILDKIT_ARCH=amd64
+
 FROM python:3.12-slim
+
+ARG BUILDKIT_VERSION
+ARG BUILDKIT_SHA256
+ARG BUILDKIT_ARCH
 
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends docker.io \
+    && apt-get install -y --no-install-recommends docker.io ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd -f -g 999 docker \
     && useradd --create-home --uid 10001 --gid 999 runner
+
+RUN curl -fsSL -o /tmp/buildkit.tar.gz \
+      "https://github.com/moby/buildkit/releases/download/${BUILDKIT_VERSION}/buildkit-${BUILDKIT_VERSION}.linux-${BUILDKIT_ARCH}.tar.gz" \
+    && echo "${BUILDKIT_SHA256}  /tmp/buildkit.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/buildkit.tar.gz -C /usr/local bin/buildctl \
+    && rm -f /tmp/buildkit.tar.gz \
+    && buildctl --version
 
 COPY pyproject.toml README.md MANIFEST.in ./
 COPY src ./src

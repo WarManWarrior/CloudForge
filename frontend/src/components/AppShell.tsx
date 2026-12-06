@@ -18,9 +18,12 @@ const primaryNavigation = [
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, logout } = useAuth();
+  const { user, logout, researchUi } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const navigation = primaryNavigation.filter(
+    (item) => researchUi || item.to !== "/evidence",
+  );
 
   async function handleLogout() {
     await logout();
@@ -48,7 +51,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
         <p className="nav-label">Workspace</p>
         <nav className="primary-nav">
-          {primaryNavigation.map(({ to, label, icon: Icon, end }) => (
+          {navigation.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}

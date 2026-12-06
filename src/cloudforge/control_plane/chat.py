@@ -31,7 +31,8 @@ def _deep_links(context: dict[str, Any]) -> list[str]:
     if project_id:
         links.append(f"/projects/{project_id}/routes")
         links.append(f"/projects/{project_id}/artifacts")
-        links.append("/evidence")
+        if context.get("research_ui", True):
+            links.append("/evidence")
     if run_id:
         links.append(f"/projects/{project_id}/artifacts?run={run_id}")
     return links

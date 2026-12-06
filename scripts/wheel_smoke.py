@@ -34,6 +34,10 @@ _SMOKE = textwrap.dedent(
         RouteRecord,
     )
     from cloudforge.onboarding import classify_repository  # noqa: F401
+    from cloudforge.sandbox.builder import (  # noqa: F401
+        BuildLimits,
+        RootlessBuildkitBuilder,
+    )
     from cloudforge.telemetry.wsgi import install_flask_telemetry  # noqa: F401
     from importlib.resources import files
 
@@ -46,6 +50,8 @@ _SMOKE = textwrap.dedent(
     assert files("cloudforge.compiler").joinpath(
         "templates/Dockerfile.spa.j2"
     ).is_file(), "packaged SPA Dockerfile template is missing"
+    assert BuildLimits().state_size == "1536m"
+    assert RootlessBuildkitBuilder(mode="host").buildkit_port == 1234
 
     trace = FeatureTrace(
         loop_depth_weights=0.0,
