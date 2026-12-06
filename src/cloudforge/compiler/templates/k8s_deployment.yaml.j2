@@ -6,14 +6,16 @@ metadata:
   labels:
     app: {{ app_name | tojson }}
     managed-by: "cloudforge"
-{% if calibration_id or calibration_sha256 %}
   annotations:
+    cloudforge.io/n-max: "{{ n_max | int }}"
+    cloudforge.io/port: "{{ port | int }}"
+    cloudforge.io/health-path: {{ probe_path | tojson }}
+    cloudforge.io/security-context: {{ ("relaxed" if relaxed_security_context else "hardened") | tojson }}
 {% if calibration_id %}
     cloudforge.io/calibration-id: {{ calibration_id | tojson }}
 {% endif %}
 {% if calibration_sha256 %}
     cloudforge.io/calibration-sha256: {{ calibration_sha256 | tojson }}
-{% endif %}
 {% endif %}
 spec:
   replicas: {{ replicas | int }}
@@ -27,7 +29,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext:
-        runAsNonRoot: true
+        runAsNonRoot: {{ "false" if relaxed_security_context else "true" }}
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -39,7 +41,7 @@ spec:
               protocol: TCP
           securityContext:
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: {{ "true" if read_only_root_fs else "false" }}
+            readOnlyRootFilesystem: {{ "false" if relaxed_security_context else ("true" if read_only_root_fs else "false") }}
             capabilities:
               drop:
                 - ALL
@@ -84,11 +86,13 @@ spec:
 {% endif %}
 {% endfor %}
 {% endif %}
-{% if read_only_root_fs %}
           volumeMounts:
-            - name: tmp-dir
-              mountPath: /tmp
+{% for writable_path in writable_paths %}
+            - name: writable-{{ loop.index }}
+              mountPath: {{ writable_path | tojson }}
+{% endfor %}
       volumes:
-        - name: tmp-dir
+{% for writable_path in writable_paths %}
+        - name: writable-{{ loop.index }}
           emptyDir: {}
-{% endif %}
+{% endfor %}

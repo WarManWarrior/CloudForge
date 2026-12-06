@@ -51,11 +51,21 @@ export function RunProgress({ runId }: { runId: string }) {
   const currentStage = runQuery.data?.stage ?? events.at(-1)?.stage ?? "queued";
   const completed = runQuery.data?.status === "completed";
   const failed = runQuery.data?.status === "failed";
-  const statusText = completed
-    ? "Run complete"
-    : failed
-      ? "Run needs attention"
-      : "Pipeline in progress";
+  const phase1Only =
+    runQuery.data?.execution_mode === "phase1_only" ||
+    runQuery.data?.execution_mode === "phase1_validation_only";
+  const phase1Fallback =
+    runQuery.data?.phase1_fallback === true ||
+    runQuery.data?.execution_mode === "phase1_fallback";
+  const statusText = phase1Fallback
+    ? "Phase 1 fallback — no calibration measured"
+    : phase1Only
+      ? "Phase 1 artifacts only"
+      : completed
+        ? "Run complete"
+        : failed
+          ? "Run needs attention"
+          : "Pipeline in progress";
 
   return (
     <section className="run-progress" aria-label="Pipeline stage progress">
@@ -66,9 +76,13 @@ export function RunProgress({ runId }: { runId: string }) {
         </div>
         <span className="live-indicator">
           <Radio size={14} aria-hidden="true" />
-          {runQuery.data?.execution_mode === "calibrated_simulation"
-            ? "Calibrated simulation"
-            : "Live evidence"}
+          {phase1Fallback
+            ? "Phase 1 fallback"
+            : phase1Only
+              ? "Phase 1 only"
+              : runQuery.data?.execution_mode === "calibrated_simulation"
+                ? "Calibrated simulation"
+                : "Live evidence"}
         </span>
       </div>
       <ol className="stage-list">
@@ -114,6 +128,15 @@ export function RunProgress({ runId }: { runId: string }) {
         <p className="mode-disclosure">
           This run is calibrated simulation data, not a live-cluster measurement.
           Metric source: <code>{runQuery.data.metric_source}</code>.
+        </p>
+      )}
+      {(phase1Only || phase1Fallback) && (
+        <p className="mode-disclosure">
+          {phase1Fallback
+            ? "Sandbox boot failed; Phase 1 artifacts were emitted without calibration."
+            : "Phase 1 artifacts only; no sandbox calibration was measured."}{" "}
+          Metric source: <code>{runQuery.data?.metric_source ?? "not_measured"}</code>.
+          {runQuery.data?.startup_diagnostic && " A redacted startup diagnostic is attached."}
         </p>
       )}
     </section>

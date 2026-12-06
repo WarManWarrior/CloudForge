@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 import yaml
@@ -72,8 +73,10 @@ def select_probe_path(routes: list[RouteRecord]) -> tuple[str, str | None]:
 
 
 def _container_command(config: CompilerConfig) -> list[str]:
+    if config.framework == "spa":
+        return []
     if config.framework == "express":
-        return ["node", config.entrypoint]
+        return ["node", config.runtime_entrypoint or config.entrypoint]
     if config.framework == "flask":
         return [
             "gunicorn",
@@ -94,6 +97,58 @@ def _container_command(config: CompilerConfig) -> list[str]:
         "1",
         "--no-access-log",
     ]
+
+
+def _python_install_command(manager: str) -> str:
+    if manager == "uv":
+        return "pip install --no-cache-dir uv && uv sync --frozen --no-dev"
+    if manager == "poetry":
+        return (
+            "pip install --no-cache-dir poetry && "
+            "poetry config virtualenvs.create false && "
+            "poetry install --only main --no-interaction"
+        )
+    if manager == "pyproject":
+        return "pip install --no-cache-dir ."
+    return "pip install --no-cache-dir -r requirements.txt"
+
+
+def _node_install_command(manager: str) -> str:
+    if manager == "pnpm":
+        return "corepack enable && pnpm install --frozen-lockfile"
+    if manager == "yarn":
+        return "corepack enable && yarn install --frozen-lockfile"
+    if manager == "npm":
+        return "npm ci"
+    return "npm install --omit=dev --no-audit --no-fund"
+
+
+def _node_build_command(manager: str) -> str:
+    if manager == "pnpm":
+        return "pnpm run build"
+    if manager == "yarn":
+        return "yarn build"
+    return "npm run build"
+
+
+def _n_max_for(config: CompilerConfig) -> int:
+    if config.support_tier == "tier2_universal" and not config.stateless_confirmed:
+        return 1
+    return config.n_max
+
+
+def _controller_config(config: CompilerConfig, probe_path: str) -> str:
+    lines = [
+        f"CF_N_MIN={config.replicas if config.replicas > 0 else 1}",
+        f"CF_N_MAX={_n_max_for(config)}",
+        "CF_THETA_SAFETY=0.75",
+        f"CF_POD_PORT={config.port}",
+        f"CF_HEALTH_PATH={probe_path}",
+        "CF_CALIBRATION_PATH=/etc/cloudforge/calibration.json",
+    ]
+    if config.support_tier == "tier2_universal":
+        lines.append(f"CF_STATELESS_CONFIRMED={str(config.stateless_confirmed).lower()}")
+    return "\n".join(lines) + "\n"
 
 
 def _validate_ci_workflow(ci_workflow: str) -> None:
@@ -118,29 +173,61 @@ def compile_phase1(
     smoke test never depend on host binaries.
     """
     env = _jinja_env()
-    df_template_name = (
-        "Dockerfile.express.j2" if config.framework == "express" else "Dockerfile.python.j2"
-    )
+    if config.framework == "spa":
+        df_template_name = "Dockerfile.spa.j2"
+    elif config.framework == "express":
+        df_template_name = "Dockerfile.express.j2"
+    else:
+        df_template_name = "Dockerfile.python.j2"
     image_ref = image_reference(config.image_repo, config.image_tag)
+    install_command = (
+        _node_install_command(config.manager)
+        if config.framework in {"express", "spa"}
+        else _python_install_command(config.manager)
+    )
+    build_command = config.build_command
+    if (
+        build_command is None
+        and config.framework in {"express", "spa"}
+        and config.manager in {"npm", "pnpm", "yarn"}
+    ):
+        build_command = _node_build_command(config.manager)
+    base_image = config.base_image
+    if base_image is None and config.framework in {"express", "spa"}:
+        base_image = "node:22-slim" if config.native_addons else "node:22-alpine"
     dockerfile = env.get_template(df_template_name).render(
         framework=config.framework,
         port=config.port,
         cmd=_container_command(config),
+        manager=config.manager,
+        install_command=install_command,
+        build_command=build_command,
+        runtime_entrypoint=config.runtime_entrypoint or config.entrypoint,
+        base_image=base_image,
+        native_addons=config.native_addons,
     )
     ci_workflow = env.get_template("ci_workflow.yml.j2").render(
         framework=config.framework,
         image_ref=image_ref,
+        manager=config.manager,
+        install_command=install_command,
+        build_command=build_command,
     )
     dockerignore = env.get_template("dockerignore.j2").render()
     _validate_ci_workflow(ci_workflow)
 
     env_keys = validate_env_keys(list(analysis.env_keys))
-    probe_path, probe_warning = select_probe_path(analysis.routes)
+    if config.framework == "spa":
+        probe_path, probe_warning = "/", None
+    else:
+        probe_path, probe_warning = select_probe_path(analysis.routes)
     probe_path = validate_probe_path(probe_path)
 
     hadolint_passed = False
+    hadolint_warnings: list[str] = []
     if validate:
         hadolint_passed, hadolint_out = validate_dockerfile_hadolint(dockerfile)
+        hadolint_warnings = sorted(set(re.findall(r"\bDL\d+\b", hadolint_out)))
         if not hadolint_passed:
             raise ValueError(f"Hadolint validation failed:\n{hadolint_out}")
 
@@ -153,7 +240,10 @@ def compile_phase1(
         env_keys=env_keys,
         dockerignore=dockerignore,
         hadolint_passed=hadolint_passed,
+        hadolint_warnings=hadolint_warnings,
         ci_workflow_valid=True,
+        support_tier=config.support_tier,
+        manager=config.manager,
     )
 
 
@@ -211,6 +301,9 @@ def compile_phase2(
         startup_failure_threshold=startup_failure_threshold,
         calibration_id=calibration.calibration_id,
         calibration_sha256=calibration.artifact_sha256,
+        writable_paths=config.writable_paths,
+        relaxed_security_context=config.relaxed_security_context,
+        n_max=_n_max_for(config),
     )
     k8s_service = env.get_template("k8s_service.yaml.j2").render(
         app_name=config.app_name,
@@ -283,6 +376,11 @@ def compile_phase2(
         calibration_id=calibration.calibration_id,
         calibration_sha256=calibration.artifact_sha256,
         hadolint_passed=phase1.hadolint_passed,
+        hadolint_warnings=phase1.hadolint_warnings,
         kubeconform_passed=kubeconform_ok,
         ci_workflow_valid=phase1.ci_workflow_valid,
+        support_tier=config.support_tier,
+        controller_config=_controller_config(config, phase1.probe_path),
+        n_max=_n_max_for(config),
+        relaxed_security_context=config.relaxed_security_context,
     )

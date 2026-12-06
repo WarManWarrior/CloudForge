@@ -13,6 +13,7 @@ import { ArrowLeft, ArrowRight, ShieldAlert } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { Card, DataTable, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
+import { TierBadge } from "../components/TierBadge";
 
 export function RoutesPage() {
   const { projectId = "" } = useParams();
@@ -55,7 +56,14 @@ export function RoutesPage() {
         eyebrow={project.name}
         title="Route intelligence"
         description="Compare code-derived priors with measured calibration. Units and evidence source stay visible."
-        actions={<Link className="button button-secondary" to={`/projects/${projectId}/artifacts`}><ArrowRight size={15} /> Artifacts</Link>}
+        actions={
+          <span className="badge-row">
+            <TierBadge tier={project.support_tier} />
+            <Link className="button button-secondary" to={`/projects/${projectId}/artifacts`}>
+              <ArrowRight size={15} /> Artifacts
+            </Link>
+          </span>
+        }
       />
       {gateA && (
         <div className="notice notice-warning">
@@ -93,7 +101,11 @@ export function RoutesPage() {
           </div>
           {!intelligence.calibration.available && (
             <div className="notice notice-neutral">
-              This run has no measured Stage 3b calibration. AST priors are shown as-is; calibrated values are intentionally blank.
+              This run has no measured Stage 3b calibration. AST priors are shown as-is;
+              calibrated values are intentionally blank.
+              {intelligence.execution_mode === "phase1_fallback"
+                ? " The sandbox boot failed, so this is a Phase 1 fallback rather than a calibration result."
+                : " Phase 1-only runs are never presented as calibrated."}
             </div>
           )}
           <Card className="chart-card">

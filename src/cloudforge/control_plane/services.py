@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from cloudforge.control_plane.security import validate_github_url
+from cloudforge.onboarding.tiers import classify_repository
 
 SUPPORTED_FRAMEWORKS = ("fastapi", "flask", "express")
 _MARKERS = ("pyproject.toml", "requirements.txt", "app.py", "main.py", "manage.py", "package.json")
@@ -56,51 +57,13 @@ def _detect_dir(path: Path) -> list[str]:
 
 
 def detect_repository(repo_path: Path) -> dict[str, Any]:
-    """Return a deterministic compatibility report for a checked-out repository."""
-    repo_path = Path(repo_path)
-    candidates: list[dict[str, str]] = []
-    roots = [repo_path]
-    for parent_name in ("apps", "services", "packages", "examples"):
-        parent = repo_path / parent_name
-        if parent.is_dir():
-            roots.extend(sorted(child for child in parent.iterdir() if child.is_dir())[:20])
-    for root in roots:
-        frameworks = _detect_dir(root)
-        for framework in frameworks:
-            candidates.append(
-                {"framework": framework, "path": str(root.relative_to(repo_path)) or "."}
-            )
-    unique = {(item["framework"], item["path"]): item for item in candidates}
-    candidates = list(unique.values())
-    supported = [item for item in candidates if item["framework"] in SUPPORTED_FRAMEWORKS]
-    unsupported = [item for item in candidates if item["framework"] not in SUPPORTED_FRAMEWORKS]
-    if supported:
-        primary = supported[0]["framework"]
-        return {
-            "supported": True,
-            "framework": primary,
-            "candidates": candidates,
-            "needs_selection": len(supported) > 1,
-            "reason": None if len(supported) == 1 else "multiple supported applications detected",
-        }
-    if unsupported:
-        return {
-            "supported": False,
-            "framework": None,
-            "candidates": candidates,
-            "needs_selection": False,
-            "reason": (
-                "pure React/SPA or unsupported framework; "
-                "FastAPI, Flask, or Express is required"
-            ),
-        }
-    return {
-        "supported": False,
-        "framework": None,
-        "candidates": [],
-        "needs_selection": False,
-        "reason": "no FastAPI, Flask, or Express application marker was detected",
-    }
+    """Return deterministic compatibility plus tier/diagnostic data.
+
+    The legacy keys (``supported``, ``framework``, ``candidates``,
+    ``needs_selection``, ``reason``) remain present; the onboarding profile adds
+    ``support_tier``, manager, ports, backing services, and diagnostics.
+    """
+    return classify_repository(Path(repo_path)).to_compatibility()
 
 
 def clone_repository(

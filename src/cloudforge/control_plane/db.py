@@ -49,6 +49,12 @@ CREATE TABLE IF NOT EXISTS projects (
     source_kind TEXT NOT NULL DEFAULT 'github',
     builtin_app TEXT,
     network_policy_egress_json TEXT NOT NULL DEFAULT '[]',
+    support_tier TEXT NOT NULL DEFAULT 'tier1_native',
+    support_diagnostics_json TEXT NOT NULL DEFAULT '{}',
+    stateless_confirmed INTEGER NOT NULL DEFAULT 0,
+    relaxed_security_context INTEGER NOT NULL DEFAULT 0,
+    port_override INTEGER,
+    health_path_override TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
@@ -62,6 +68,10 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     stage TEXT NOT NULL,
     execution_mode TEXT NOT NULL,
     metric_source TEXT NOT NULL,
+    support_tier TEXT NOT NULL DEFAULT 'tier1_native',
+    phase1_fallback INTEGER NOT NULL DEFAULT 0,
+    startup_diagnostic TEXT,
+    diagnostic_code TEXT,
     error_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -214,6 +224,37 @@ class Database:
                 "network_policy_egress_json",
                 "TEXT NOT NULL DEFAULT '[]'",
             )
+            self._ensure_column(
+                conn, "projects", "support_tier", "TEXT NOT NULL DEFAULT 'tier1_native'"
+            )
+            self._ensure_column(
+                conn,
+                "projects",
+                "support_diagnostics_json",
+                "TEXT NOT NULL DEFAULT '{}'",
+            )
+            self._ensure_column(
+                conn, "projects", "stateless_confirmed", "INTEGER NOT NULL DEFAULT 0"
+            )
+            self._ensure_column(
+                conn,
+                "projects",
+                "relaxed_security_context",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            self._ensure_column(conn, "projects", "port_override", "INTEGER")
+            self._ensure_column(conn, "projects", "health_path_override", "TEXT")
+            self._ensure_column(
+                conn,
+                "pipeline_runs",
+                "support_tier",
+                "TEXT NOT NULL DEFAULT 'tier1_native'",
+            )
+            self._ensure_column(
+                conn, "pipeline_runs", "phase1_fallback", "INTEGER NOT NULL DEFAULT 0"
+            )
+            self._ensure_column(conn, "pipeline_runs", "startup_diagnostic", "TEXT")
+            self._ensure_column(conn, "pipeline_runs", "diagnostic_code", "TEXT")
             self._ensure_column(conn, "artifacts", "validator_status_json", "TEXT NOT NULL DEFAULT '{}'")
         try:
             self.path.chmod(0o600)
@@ -321,13 +362,19 @@ class Database:
         source_kind: str = "github",
         builtin_app: str | None = None,
         network_policy_egress_json: str = "[]",
+        support_tier: str = "tier1_native",
+        support_diagnostics_json: str = "{}",
+        stateless_confirmed: bool = False,
+        relaxed_security_context: bool = False,
+        port_override: int | None = None,
+        health_path_override: str | None = None,
     ) -> dict[str, Any]:
         project_id = new_id()
         now = utcnow_iso()
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO projects (id, owner_id, name, repo_url, framework, status, compatibility_json, source_kind, builtin_app, network_policy_egress_json, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO projects (id, owner_id, name, repo_url, framework, status, compatibility_json, source_kind, builtin_app, network_policy_egress_json, support_tier, support_diagnostics_json, stateless_confirmed, relaxed_security_context, port_override, health_path_override, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project_id,
                     owner_id,
@@ -339,6 +386,12 @@ class Database:
                     source_kind,
                     builtin_app,
                     network_policy_egress_json,
+                    support_tier,
+                    support_diagnostics_json,
+                    int(stateless_confirmed),
+                    int(relaxed_security_context),
+                    port_override,
+                    health_path_override,
                     now,
                     now,
                 ),
@@ -396,18 +449,33 @@ class Database:
         framework: str | None = None,
         status: str | None = None,
         compatibility_json: str | None = None,
+        support_tier: str | None = None,
+        support_diagnostics_json: str | None = None,
+        stateless_confirmed: bool | None = None,
+        relaxed_security_context: bool | None = None,
+        port_override: int | None = None,
+        health_path_override: str | None = None,
     ) -> None:
         sets = ["updated_at = ?"]
         values: list[Any] = [utcnow_iso()]
-        if framework is not None:
-            sets.append("framework = ?")
-            values.append(framework)
-        if status is not None:
-            sets.append("status = ?")
-            values.append(status)
-        if compatibility_json is not None:
-            sets.append("compatibility_json = ?")
-            values.append(compatibility_json)
+        for column, value in (
+            ("framework", framework),
+            ("status", status),
+            ("compatibility_json", compatibility_json),
+            ("support_tier", support_tier),
+            ("support_diagnostics_json", support_diagnostics_json),
+            ("port_override", port_override),
+            ("health_path_override", health_path_override),
+        ):
+            if value is not None:
+                sets.append(f"{column} = ?")
+                values.append(value)
+        if stateless_confirmed is not None:
+            sets.append("stateless_confirmed = ?")
+            values.append(int(stateless_confirmed))
+        if relaxed_security_context is not None:
+            sets.append("relaxed_security_context = ?")
+            values.append(int(relaxed_security_context))
         values.append(project_id)
         with self.connection() as conn:
             conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id = ?", values)
@@ -419,14 +487,26 @@ class Database:
         owner_id: str,
         execution_mode: str = "calibrated_simulation",
         metric_source: str = "simulated_samples",
+        support_tier: str = "tier1_native",
+        diagnostic_code: str | None = None,
     ) -> dict[str, Any]:
         run_id = new_id()
         now = utcnow_iso()
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO pipeline_runs (id, project_id, owner_id, status, stage, execution_mode, metric_source, created_at, updated_at) "
-                "VALUES (?, ?, ?, 'queued', 'queued', ?, ?, ?, ?)",
-                (run_id, project_id, owner_id, execution_mode, metric_source, now, now),
+                "INSERT INTO pipeline_runs (id, project_id, owner_id, status, stage, execution_mode, metric_source, support_tier, diagnostic_code, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'queued', 'queued', ?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    project_id,
+                    owner_id,
+                    execution_mode,
+                    metric_source,
+                    support_tier,
+                    diagnostic_code,
+                    now,
+                    now,
+                ),
             )
         return self.get_run(run_id, owner_id, is_admin=True)  # type: ignore[return-value]
 
@@ -472,6 +552,10 @@ class Database:
         status: str | None = None,
         stage: str | None = None,
         error_id: str | None = None,
+        support_tier: str | None = None,
+        phase1_fallback: bool | None = None,
+        startup_diagnostic: str | None = None,
+        diagnostic_code: str | None = None,
     ) -> None:
         sets = ["updated_at = ?"]
         values: list[Any] = [utcnow_iso()]
@@ -484,6 +568,18 @@ class Database:
         if error_id is not None:
             sets.append("error_id = ?")
             values.append(error_id)
+        if support_tier is not None:
+            sets.append("support_tier = ?")
+            values.append(support_tier)
+        if phase1_fallback is not None:
+            sets.append("phase1_fallback = ?")
+            values.append(int(phase1_fallback))
+        if startup_diagnostic is not None:
+            sets.append("startup_diagnostic = ?")
+            values.append(startup_diagnostic)
+        if diagnostic_code is not None:
+            sets.append("diagnostic_code = ?")
+            values.append(diagnostic_code)
         values.append(run_id)
         with self.connection() as conn:
             conn.execute(f"UPDATE pipeline_runs SET {', '.join(sets)} WHERE id = ?", values)

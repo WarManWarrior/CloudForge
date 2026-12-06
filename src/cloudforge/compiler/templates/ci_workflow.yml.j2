@@ -11,17 +11,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-{% if framework == "express" %}
+{% if framework in ("express", "spa") %}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm install
+      - run: {{ install_command | tojson }}
+{% if build_command %}
+      - run: {{ build_command | tojson }}
+{% endif %}
+{% if manager == "npm" and framework == "express" %}
       - run: npm test --if-present
+{% endif %}
 {% else %}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install --no-cache-dir -r requirements.txt
+      - run: {{ install_command | tojson }}
       - run: if [ -d tests ]; then python -m pytest -q; else echo "no tests directory"; fi
 {% endif %}
       - uses: docker/setup-buildx-action@v3

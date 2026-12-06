@@ -65,12 +65,19 @@ export async function apiFetch<T>(
     : await response.text();
   if (!response.ok) {
     const parsed = objectSchema.safeParse(payload);
+    const detail = parsed.success ? parsed.data.detail : undefined;
+    const structuredDetail =
+      detail && typeof detail === "object"
+        ? (detail as Record<string, unknown>)
+        : null;
     const message =
       parsed.success && typeof parsed.data.message === "string"
         ? parsed.data.message
         : parsed.success && typeof parsed.data.detail === "string"
           ? parsed.data.detail
-          : `Request failed (${response.status})`;
+          : typeof structuredDetail?.message === "string"
+            ? structuredDetail.message
+            : `Request failed (${response.status})`;
     const errorId =
       parsed.success && typeof parsed.data.error_id === "string"
         ? parsed.data.error_id

@@ -201,6 +201,11 @@ only the encoded Argon2id hash.
     the PAT after submission and the value is absent from browser storage,
     URLs, logs, database, and responses.
 11. Confirm normal users receive 403/404 for admin or foreign-owner objects.
+12. Confirm the project/artifact views show the detected support tier and backing
+    services. Tier 3/Phase 1-only runs and `phase1_fallback` runs must not show
+    calibrated values; inspect the redacted `startup-diagnostic.txt` for a fallback.
+    While Gate A’s Q-13 fallback is active, do not describe Tier 1 as better
+    calibrated than Tier 2; its edge is static route discovery and zero-hop telemetry.
 
 ## 8. Backups, updates, and operations
 

@@ -33,6 +33,7 @@ from cloudforge.control_plane.models import (
     PRCreateRequest,
     ProjectCreate,
     ProjectOut,
+    ProjectUpdate,
     RegisterRequest,
     RouteIntelligenceOut,
     RunnerEventIn,
@@ -96,6 +97,10 @@ def _project_out(row: dict[str, Any]) -> ProjectOut:
     except json.JSONDecodeError:
         compatibility = {}
     try:
+        support_diagnostics = json.loads(row.get("support_diagnostics_json") or "{}")
+    except json.JSONDecodeError:
+        support_diagnostics = {}
+    try:
         egress_allowlist = json.loads(
             row.get("network_policy_egress_json") or "[]"
         )
@@ -108,6 +113,12 @@ def _project_out(row: dict[str, Any]) -> ProjectOut:
         source_kind=row.get("source_kind", "github"),
         framework=row["framework"],
         status=row["status"],
+        support_tier=row.get("support_tier", "tier1_native"),
+        support_diagnostics=support_diagnostics,
+        stateless_confirmed=bool(row.get("stateless_confirmed", 0)),
+        relaxed_security_context=bool(row.get("relaxed_security_context", 0)),
+        port_override=row.get("port_override"),
+        health_path_override=row.get("health_path_override"),
         compatibility=compatibility,
         network_policy_egress_allowlist=egress_allowlist,
         created_at=row["created_at"],
@@ -123,6 +134,10 @@ def _run_out(row: dict[str, Any]) -> RunOut:
         stage=row["stage"],
         execution_mode=row["execution_mode"],
         metric_source=row["metric_source"],
+        support_tier=row.get("support_tier", "tier1_native"),
+        phase1_fallback=bool(row.get("phase1_fallback", 0)),
+        startup_diagnostic=row.get("startup_diagnostic"),
+        diagnostic_code=row.get("diagnostic_code"),
         error_id=row["error_id"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -305,14 +320,37 @@ def _execute_run(
     settings: Settings = app.state.settings
     db.update_run(run_id, status="running", stage="analyzing")
     repo_path = Path(settings.workspace_root) / project["id"]
+    try:
+        diagnostics = json.loads(project.get("support_diagnostics_json") or "{}")
+    except json.JSONDecodeError:
+        diagnostics = {}
+    support_tier = project.get("support_tier", "tier1_native")
+    if support_tier == "tier3_phase1_only":
+        framework = "spa"
+    elif support_tier == "tier2_universal":
+        framework = "byod"
+    else:
+        framework = project["framework"] or "fastapi"
     request = RunnerRequest(
         run_id=run_id,
         project_id=project["id"],
         owner_id=user["id"],
         repo_path=str(repo_path),
         repo_url=project["repo_url"],
-        framework=project["framework"] or "fastapi",
+        framework=framework,  # type: ignore[arg-type]
         mode=settings.runner_mode,
+        support_tier=support_tier,  # type: ignore[arg-type]
+        manager=diagnostics.get("manager", "requirements"),
+        native_addons=list(diagnostics.get("native_addons") or []),
+        writable_paths=list(diagnostics.get("writable_paths") or ["/tmp"]),
+        stateless_confirmed=bool(project.get("stateless_confirmed", 0)),
+        relaxed_security_context=bool(project.get("relaxed_security_context", 0)),
+        port=project.get("port_override") or diagnostics.get("port") or 8000,
+        health_path=project.get("health_path_override")
+        or diagnostics.get("health_path")
+        or "/healthz",
+        typescript_build=bool(diagnostics.get("typescript_build", False)),
+        runtime_entrypoint=diagnostics.get("runtime_entrypoint"),
         network_policy_egress_allowlist=json.loads(
             project.get("network_policy_egress_json") or "[]"
         ),
@@ -362,13 +400,26 @@ def _execute_run(
             status=result.status,
             stage=result.stage,
             error_id=result.error_id,
+            support_tier=result.support_tier,
+            phase1_fallback=result.phase1_fallback,
+            startup_diagnostic=result.startup_diagnostic,
+            diagnostic_code=result.diagnostic_code,
+        )
+        detail = (
+            "Phase 1 fallback: sandbox boot failed; no calibration was measured."
+            if result.phase1_fallback
+            else (
+                "Pipeline completed."
+                if result.status == "completed"
+                else "Pipeline failed."
+            )
         )
         db.add_pipeline_event(
             run_id,
             user["id"],
             "complete",
             result.status,
-            "Pipeline completed." if result.status == "completed" else "Pipeline failed.",
+            detail,
             result.execution_mode,
             result.metric_source,
         )
@@ -610,11 +661,26 @@ def create_app(
                     raise FileNotFoundError("built-in benchmark source unavailable")
                 shutil.copytree(source, workspace)
             report = detect_repository(workspace)
+            diagnostic_code = report.get("diagnostic_code", "unsupported")
+            if diagnostic_code == "blocked_unsafe":
+                status = "blocked_unsafe"
+            elif diagnostic_code == "requires_builder_or_dockerfile":
+                status = "requires_builder_or_dockerfile"
+            elif diagnostic_code == "unsupported":
+                status = "unsupported"
+            else:
+                status = "ready"
             database.update_project(
                 project["id"],
                 framework=report["framework"],
-                status="ready" if report["supported"] else "unsupported",
+                status=status,
                 compatibility_json=compatibility_json(report),
+                support_tier=report.get("support_tier", "tier1_native"),
+                support_diagnostics_json=json.dumps(report, sort_keys=True),
+                stateless_confirmed=payload.stateless_confirmed,
+                relaxed_security_context=payload.relaxed_security_context,
+                port_override=payload.port_override,
+                health_path_override=payload.health_path_override,
             )
         except Exception as exc:
             database.update_project(project["id"], status="clone_failed")
@@ -634,6 +700,32 @@ def create_app(
         )
         return _project_out(
             database.get_project(project["id"], user["id"], is_admin=True)  # type: ignore[arg-type]
+        )
+
+    @app.patch("/api/projects/{project_id}", response_model=ProjectOut)
+    def update_project_settings(
+        project_id: str,
+        payload: ProjectUpdate,
+        request: Request,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> ProjectOut:
+        _project_or_404(database, project_id, user)
+        database.update_project(
+            project_id,
+            stateless_confirmed=payload.stateless_confirmed,
+            relaxed_security_context=payload.relaxed_security_context,
+            port_override=payload.port_override,
+            health_path_override=payload.health_path_override,
+        )
+        database.log_audit(
+            user["id"],
+            "project.update",
+            project_id,
+            request.client.host if request.client else None,
+        )
+        return _project_out(
+            database.get_project(project_id, user["id"], is_admin=True)  # type: ignore[arg-type]
         )
 
     @app.get("/api/projects", response_model=list[ProjectOut])
@@ -670,9 +762,69 @@ def create_app(
         _: CsrfDep,
     ) -> RunOut:
         project = _project_or_404(database, project_id, user)
+        try:
+            diagnostics = json.loads(project.get("support_diagnostics_json") or "{}")
+        except json.JSONDecodeError:
+            diagnostics = {}
+        diagnostic_code = diagnostics.get("diagnostic_code", project["status"])
+        support_tier = project.get("support_tier", "tier1_native")
+        if diagnostic_code == "requires_selection":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "requires_selection",
+                    "support_tier": support_tier,
+                    "message": diagnostics.get(
+                        "diagnostic_message",
+                        "Multiple supported applications were detected; select one.",
+                    ),
+                    "candidates": diagnostics.get("candidates", []),
+                    "next_step": "select_candidate",
+                },
+            )
+        if diagnostic_code in {"requires_builder_or_dockerfile", "unsupported"}:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": diagnostic_code,
+                    "support_tier": support_tier,
+                    "message": diagnostics.get(
+                        "diagnostic_message",
+                        "This repository needs a Dockerfile or the Sprint 11C universal builder.",
+                    ),
+                    "detected": diagnostics,
+                    "next_step": "add_dockerfile_or_wait_for_sprint_11c",
+                },
+            )
+        if diagnostic_code == "blocked_unsafe":
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "blocked_unsafe",
+                    "support_tier": support_tier,
+                    "message": diagnostics.get(
+                        "diagnostic_message",
+                        "The Dockerfile violates the BYOD hard-block policy.",
+                    ),
+                    "blocked_reasons": diagnostics.get("blocked_reasons", []),
+                },
+            )
         if project["status"] != "ready":
-            raise HTTPException(status_code=409, detail="Project is not ready for a run")
-        if settings.runner_mode == "real":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": project["status"],
+                    "support_tier": support_tier,
+                    "message": "Project is not ready for a run.",
+                },
+            )
+        if support_tier == "tier3_phase1_only":
+            execution_mode = "phase1_only"
+            metric_source = "not_measured"
+        elif support_tier == "tier2_universal":
+            execution_mode = "phase1_validation_only"
+            metric_source = "not_measured"
+        elif settings.runner_mode == "real":
             execution_mode = "stage3a_docker_cgroups"
             metric_source = "live_k6_prometheus_cgroup"
         else:
@@ -683,6 +835,8 @@ def create_app(
             user["id"],
             execution_mode=execution_mode,
             metric_source=metric_source,
+            support_tier=support_tier,
+            diagnostic_code=diagnostic_code,
         )
         database.add_pipeline_event(
             run["id"],

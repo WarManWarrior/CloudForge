@@ -50,6 +50,11 @@ export function EvidencePage() {
         description="Gate outcomes retain their original execution modes, sources, hashes, and per-cell statistical meaning."
         actions={<StatusBadge tone="simulated">Gate C · calibrated_simulation</StatusBadge>}
       />
+      <p className="mode-disclosure">
+        While Gate A&apos;s Q-13 uniform fallback is active, Tier 1&apos;s edge over
+        Tier 2 is static route discovery and zero-hop telemetry, not AST weight accuracy.
+        Phase 1-only and fallback artifacts are never presented as calibrated.
+      </p>
       {gateA && (
         <Card className="gate-card gate-card-warning">
           <div className="gate-card-icon"><ShieldAlert size={20} aria-hidden="true" /></div>

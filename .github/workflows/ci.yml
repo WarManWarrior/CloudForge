@@ -38,6 +38,35 @@ jobs:
       - name: Run unit tests
         run: python -m pytest -m unit -q
 
+  corpus-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CloudForge and dev dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Run fixed 12-repo artifact-only corpus
+        run: |
+          python -m cloudforge.cli.corpus \
+            --manifest tests/fixtures/repo_corpus/manifest.yaml \
+            --out artifacts/sprint11a/corpus_report.json
+
+      - name: Upload corpus report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sprint11a-corpus-report
+          path: artifacts/sprint11a/corpus_report.json
+          if-no-files-found: warn
+
   lockfile-check:
     runs-on: ubuntu-latest
     steps:

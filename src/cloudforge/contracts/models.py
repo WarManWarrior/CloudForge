@@ -317,7 +317,7 @@ class CompilerConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     app_name: str
-    framework: Literal["fastapi", "flask", "express"]
+    framework: Literal["fastapi", "flask", "express", "spa"]
     image_repo: str = "cloudforge/workload"
     image_tag: str = "latest"
     entrypoint: str = "app:app"
@@ -326,6 +326,19 @@ class CompilerConfig(BaseModel):
     secret_name: str | None = None
     replicas: int = 1
     read_only_root_fs: bool = True
+    support_tier: Literal[
+        "tier1_native", "tier2_universal", "tier3_phase1_only", "phase1_fallback"
+    ] = "tier1_native"
+    manager: str = "requirements"
+    native_addons: list[str] = Field(default_factory=list)
+    writable_paths: list[str] = Field(default_factory=lambda: ["/tmp"])
+    relaxed_security_context: bool = False
+    stateless_confirmed: bool = False
+    n_max: int = Field(default=20, ge=1, le=1000)
+    build_command: str | None = None
+    runtime_entrypoint: str | None = None
+    base_image: str | None = None
+    byod_dockerfile: bool = False
     # Optional explicit override for env keys that must live in a Secret even
     # when the name-pattern heuristic would call them non-secret.
     secret_keys: list[str] = Field(default_factory=list)
@@ -377,6 +390,8 @@ class CompilerConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_entrypoint_for_framework(self) -> CompilerConfig:
+        if self.framework == "spa":
+            return self
         validate_entrypoint(self.entrypoint, self.framework)
         return self
 
@@ -419,7 +434,7 @@ class Phase1Artifacts(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    framework: Literal["fastapi", "flask", "express"]
+    framework: Literal["fastapi", "flask", "express", "spa"]
     dockerfile: str
     ci_workflow: str
     probe_path: str
@@ -427,7 +442,11 @@ class Phase1Artifacts(BaseModel):
     env_keys: list[str] = Field(default_factory=list)
     dockerignore: str = ""
     hadolint_passed: bool = False
+    hadolint_warnings: list[str] = Field(default_factory=list)
     ci_workflow_valid: bool = False
+    support_tier: str = "tier1_native"
+    manager: str = "requirements"
+    byod_validation: str | None = None
 
 
 class CompiledArtifacts(BaseModel):
@@ -435,7 +454,7 @@ class CompiledArtifacts(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    framework: Literal["fastapi", "flask", "express"]
+    framework: Literal["fastapi", "flask", "express", "spa"]
     dockerfile: str
     ci_workflow: str
     dockerignore: str = ""
@@ -455,8 +474,16 @@ class CompiledArtifacts(BaseModel):
     calibration_id: str | None = None
     calibration_sha256: str | None = None
     hadolint_passed: bool = False
+    hadolint_warnings: list[str] = Field(default_factory=list)
     kubeconform_passed: bool = False
     ci_workflow_valid: bool = False
+    support_tier: str = "tier1_native"
+    controller_config: str = ""
+    n_max: int = 20
+    relaxed_security_context: bool = False
+    phase1_fallback: bool = False
+    startup_diagnostic: str | None = None
+    backing_services: list[dict[str, object]] = Field(default_factory=list)
 
 
 class OrthogonalStep(BaseModel):
