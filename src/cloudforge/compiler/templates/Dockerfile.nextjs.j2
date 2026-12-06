@@ -1,0 +1,17 @@
+FROM {{ base_image }} AS builder
+
+WORKDIR /build
+COPY package*.json ./
+RUN {{ install_command }}
+COPY . .
+RUN {{ build_command }}
+
+FROM {{ base_image }}
+
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=builder /build/ ./
+
+USER 1000
+EXPOSE {{ port | int }}
+CMD {{ cmd | tojson }}

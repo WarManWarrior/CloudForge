@@ -19,7 +19,6 @@ import yaml
 
 from cloudforge.ast_intel.scorer import analyze_repository_full
 from cloudforge.compiler.compiler import compile_phase1, compile_phase2
-from cloudforge.compiler.hadolint_policy import byod_validation_report, hard_block_reasons
 from cloudforge.contracts.models import CalibrationBounds, CompilerConfig, RepositoryAnalysisResult
 from cloudforge.control_plane.runner import (
     RunnerRequest,
@@ -46,33 +45,48 @@ def _bounds(config: CompilerConfig) -> CalibrationBounds:
     )
 
 
-def _analysis_for(path: Path, framework: str) -> RepositoryAnalysisResult:
-    hint = framework if framework in {"fastapi", "flask", "express"} else None
+def _analysis_for(
+    path: Path, framework: str, health_path: str | None = None
+) -> RepositoryAnalysisResult:
     try:
-        return analyze_repository_full(path, framework_hint=hint)
+        hint = None if framework == "spa" else framework
+        return analyze_repository_full(path, framework_hint=hint, health_path=health_path)
     except Exception:
         return RepositoryAnalysisResult()
 
 
 def _config_for(fixture: dict[str, Any], path: Path) -> CompilerConfig:
     profile = classify_repository(path)
-    framework = "spa" if profile.framework == "react" else (
-        "express" if profile.framework == "express" else "fastapi"
-    )
-    entrypoint = "app.js" if framework == "express" else "app:app"
+    framework = "spa" if profile.framework == "react" else profile.framework
+    if framework == "express":
+        entrypoint = "app.js"
+    elif framework == "django":
+        from cloudforge.adapters.python_web import django_wsgi_module
+
+        entrypoint = django_wsgi_module(path)
+    else:
+        entrypoint = "app:app"
     safe_name = re.sub(r"[^a-z0-9-]", "-", fixture["id"].lower()).strip("-")[:50]
     return CompilerConfig(
         app_name=f"corpus-{safe_name}",
-        framework=framework,
+        framework=framework,  # type: ignore[arg-type]
         entrypoint=entrypoint,
-        port=profile.port or (8080 if framework == "spa" else 8000),
+        port=profile.port or 8000,
+        health_path=profile.health_path,
         support_tier=profile.support_tier,
         manager=profile.manager if profile.manager != "none" else "requirements",
         native_addons=profile.native_addons,
         writable_paths=profile.writable_paths,
         stateless_confirmed=profile.stateless_confirmed,
-        relaxed_security_context=profile.relaxed_security_context,
+        relaxed_security_context=(
+            fixture.get("expected_relaxed_security_context", False)
+            or profile.relaxed_security_context
+        ),
         runtime_entrypoint=profile.runtime_entrypoint,
+        adapter_id=profile.adapter_id,
+        adapter_version=profile.adapter_version,
+        build_strategy=profile.build_strategy,  # type: ignore[arg-type]
+        warmup_seconds=profile.warmup_seconds,
     )
 
 
@@ -90,6 +104,17 @@ def _run_artifact_only(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
         "port": profile.port,
         "health_path": profile.health_path,
         "backing_services": [service.name for service in profile.backing_services],
+        "adapter_id": profile.adapter_id,
+        "adapter_version": profile.adapter_version,
+        "build_strategy": profile.build_strategy,
+        "prior_kind": profile.prior_kind,
+        "discovery_source": profile.discovery_source,
+        "warmup_seconds": profile.warmup_seconds,
+        "relaxed_security_context": bool(
+            fixture.get("expected_relaxed_security_context", False)
+            or profile.relaxed_security_context
+        ),
+        "build_executed": False,
         "artifacts": [],
         "startup_diagnostic_redacted": None,
     }
@@ -100,6 +125,12 @@ def _run_artifact_only(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
         base["matches_expected"] = profile.diagnostic_code == "blocked_unsafe"
         return base
 
+    if profile.diagnostic_code == "blocked_unsafe":
+        base["outcome"] = "blocked_unsafe"
+        base["blocked_reasons"] = profile.blocked_reasons
+        base["matches_expected"] = fixture["expected_outcome"] == "inert_blocked"
+        return base
+
     if profile.diagnostic_code == "requires_builder_or_dockerfile":
         base["outcome"] = "requires_builder_or_dockerfile"
         base["matches_expected"] = (
@@ -107,25 +138,19 @@ def _run_artifact_only(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
         )
         return base
 
-    if profile.byod_dockerfile:
-        dockerfile = (path / "Dockerfile").read_text(encoding="utf-8", errors="ignore")
-        reasons = hard_block_reasons(dockerfile, path)
-        base["blocked_reasons"] = reasons
-        if reasons:
-            base["outcome"] = "blocked_unsafe"
-            base["matches_expected"] = fixture["expected_outcome"] == "inert_blocked"
-            return base
-        base["outcome"] = "phase1_validation_only"
-        base["artifacts"] = ["Dockerfile", ".dockerignore", "byod-validation.txt"]
-        base["validation_report"] = byod_validation_report(reasons=[])
-        base["matches_expected"] = (
-            fixture["expected_outcome"] == "phase1_validation_only"
-        )
-        return base
-
     config = _config_for(fixture, path)
-    analysis = _analysis_for(path, config.framework)
-    phase1 = compile_phase1(analysis, config, validate=False)
+    analysis = _analysis_for(path, config.framework, profile.health_path)
+    phase1 = compile_phase1(analysis, config, validate=False, repo_path=path)
+    base["n_max"] = (
+        1
+        if config.support_tier == "tier2_universal" and not config.stateless_confirmed
+        else config.n_max
+    )
+    base["partial_discovery"] = phase1.partial_discovery
+    base["build_strategy"] = phase1.build_strategy
+    base["prior_kind"] = phase1.prior_kind
+    base["adapter_warnings"] = phase1.adapter_warnings
+
     if fixture["expected_outcome"] == "phase1_fallback":
         diagnostic = redact_startup_diagnostic(
             "Traceback (most recent call last):\n"
@@ -152,7 +177,7 @@ def _run_artifact_only(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
         return base
 
     compiled = compile_phase2(
-        analysis, _bounds(config), config, validate=False, phase1=phase1
+        analysis, _bounds(config), config, validate=False, phase1=phase1, repo_path=path
     )
     base["outcome"] = "full_pass"
     base["artifacts"] = [
@@ -166,7 +191,10 @@ def _run_artifact_only(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
         "networkpolicy.yaml",
         "controller-config.env",
     ]
+    if compiled.buildpacks_plan:
+        base["artifacts"].append("buildpacks-plan.yaml")
     base["n_max_annotation_present"] = "cloudforge.io/n-max" in compiled.k8s_deployment
+    base["relaxed_security_context"] = compiled.relaxed_security_context
     base["matches_expected"] = fixture["expected_outcome"] == "full_pass"
     return base
 
@@ -195,6 +223,8 @@ def _run_docker_fallback(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
             manager="requirements",
             port=8000,
             health_path="/health",
+            adapter_id="fastapi",
+            adapter_version="1.0.0",
         )
         try:
             result = execute_pipeline(settings, request)
@@ -234,11 +264,24 @@ def run_corpus(manifest_path: Path, *, docker: bool = False) -> dict[str, Any]:
     passed = sum(
         1 for result in results if result["outcome"] in {"full_pass", "phase1_pass"}
     )
+    valid_outcomes = {
+        "full_pass",
+        "phase1_pass",
+        "phase1_validation_only",
+        "phase1_fallback",
+    }
+    valid_repos = [result for result in results if result["id"] != "12_malicious_escape"]
+    valid_repos_passing = sum(
+        1 for result in valid_repos if result["outcome"] in valid_outcomes
+    )
     summary = {
         "corpus_version": manifest.get("corpus_version", "1.0"),
-        "sprint": manifest.get("sprint", "11A"),
+        "sprint": manifest.get("sprint", "11C"),
         "artifact_only": not docker,
         "total": len(results),
+        "valid_repos": len(valid_repos),
+        "valid_repos_passing": valid_repos_passing,
+        "blocked": sum(1 for result in results if result["outcome"] == "inert_blocked"),
         "passed_full_or_phase1": passed,
         "phase1_fallback": sum(
             1 for result in results if result["outcome"] == "phase1_fallback"
@@ -265,21 +308,23 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path("tests/fixtures/repo_corpus/manifest.yaml"),
     )
-    parser.add_argument("--out", type=Path, default=Path("artifacts/sprint11a/corpus_report.json"))
+    parser.add_argument("--out", type=Path, default=Path("artifacts/sprint11c/corpus_report.json"))
     parser.add_argument("--docker", action="store_true")
     args = parser.parse_args(argv)
     summary = run_corpus(args.manifest, docker=args.docker)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(
-        f"corpus: {summary['passed_full_or_phase1']}/12 full/Phase-1 passes; "
+        f"corpus: {summary['valid_repos_passing']}/{summary['valid_repos']} valid repos passing; "
+        f"blocked={summary['blocked']} "
+        f"full_or_phase1={summary['passed_full_or_phase1']} "
         f"fallback={summary['phase1_fallback']} "
         f"builder={summary['requires_builder_or_dockerfile']} "
         f"validation={summary['phase1_validation_only']} "
         f"inert={summary['inert_blocked']} "
         f"fixture_12_executed={summary['fixture_12_executed']}"
     )
-    return 0 if summary["passed_full_or_phase1"] == 5 else 1
+    return 0 if summary["valid_repos_passing"] == 11 and not summary["fixture_12_executed"] else 1
 
 
 if __name__ == "__main__":

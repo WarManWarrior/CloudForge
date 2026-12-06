@@ -57,14 +57,14 @@ jobs:
         run: |
           python -m cloudforge.cli.corpus \
             --manifest tests/fixtures/repo_corpus/manifest.yaml \
-            --out artifacts/sprint11a/corpus_report.json
+            --out artifacts/sprint11c/corpus_report.json
 
       - name: Upload corpus report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sprint11a-corpus-report
-          path: artifacts/sprint11a/corpus_report.json
+          name: sprint11c-corpus-report
+          path: artifacts/sprint11c/corpus_report.json
           if-no-files-found: warn
 
   lockfile-check:
@@ -179,6 +179,45 @@ jobs:
           test -r /sys/fs/cgroup/cgroup.controllers
           python -m pytest -m "docker and integration" \
             tests/integration/test_builder_escape.py -q -s
+
+  byod-paketo:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CloudForge and dev dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Install pinned buildctl
+        run: |
+          docker pull moby/buildkit:v0.24.0-rootless
+          id=$(docker create moby/buildkit:v0.24.0-rootless)
+          docker cp "$id:/usr/bin/buildctl" /tmp/buildctl
+          docker rm "$id"
+          sudo install -m 0755 /tmp/buildctl /usr/local/bin/buildctl
+
+      - name: Build pinned Paketo sandbox image
+        run: docker build -t cloudforge-paketo:local -f deploy/aws/Dockerfile.paketo deploy/aws
+
+      - name: Run opt-in BYOD and Paketo builds
+        env:
+          CLOUDFORGE_BYOD_REAL: "1"
+          CLOUDFORGE_PAKETO_REAL: "1"
+          CLOUDFORGE_PAKETO_IMAGE: cloudforge-paketo:local
+        run: |
+          test -r /sys/fs/cgroup/cgroup.controllers
+          python -m pytest -m "docker and integration" \
+            tests/integration/test_byod_real_build.py \
+            tests/integration/test_paketo_real_build.py -q -s
 
   gate-b-live-k3d:
     if: github.event_name == 'workflow_dispatch'

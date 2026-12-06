@@ -1,0 +1,15 @@
+name: CloudForge Paketo CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: buildpacks/github-actions/setup-pack@v5.8.0
+      - run: pack build {{ image_ref | tojson }} --builder {{ builder | tojson }} --path .

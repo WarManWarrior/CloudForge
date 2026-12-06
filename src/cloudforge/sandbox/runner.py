@@ -226,6 +226,41 @@ def _measure_m_idle(cid: str, env: dict[str, str], seconds: int = 3) -> int:
     return int(sum(samples) / len(samples))
 
 
+def _warmup_container(
+    container_name: str,
+    container_port: int,
+    probe_path: str,
+    network_name: str,
+    seconds: float,
+    env: dict[str, str],
+) -> None:
+    """Send steady probe traffic for runtime warmup (JVM JIT, Node, etc.)."""
+    if seconds <= 0:
+        return
+    iterations = max(1, int(seconds / 0.5))
+    url = f"http://{container_name}:{container_port}{probe_path}"
+    command = (
+        f"i=0; while [ $i -lt {iterations} ]; do "
+        f"wget -q -O /dev/null '{url}' || true; sleep 0.5; i=$((i+1)); done"
+    )
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            network_name,
+            "alpine",
+            "sh",
+            "-c",
+            command,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
 def prepare_sibling_k6_command(
     *,
     network_name: str,
@@ -428,7 +463,18 @@ def _run_k6_window(
 def run_sandbox_profiling(
     image_tag: str,
     app_name: str,
-    framework: Literal["fastapi", "flask", "express"],
+    framework: Literal[
+        "fastapi",
+        "flask",
+        "express",
+        "django",
+        "spring",
+        "go",
+        "nextjs",
+        "nestjs",
+        "fastify",
+        "byod",
+    ],
     routes: list[RouteRecord],
     probe_path: str,
     k6_script: Path,
@@ -443,6 +489,7 @@ def run_sandbox_profiling(
     network_name: str = "cloudforge-sandbox-isolated",
     k6_volume: str | None = None,
     k6_root: Path | None = None,
+    warmup_seconds: float = 0.0,
 ) -> SandboxCalibrationDataset:
     """Execute Stage 3a isolated sandbox profiling and return SandboxCalibrationDataset."""
     env = _docker_env()
@@ -478,6 +525,9 @@ def run_sandbox_profiling(
         )
         base_url = f"http://{cname}:{container_port}"
 
+        _warmup_container(
+            cname, container_port, probe_path, network_name, warmup_seconds, env
+        )
         m_idle = _measure_m_idle(cid, env, seconds=3)
         windows: list[ObservationWindow] = []
         for step in schedule:
@@ -529,6 +579,14 @@ def run_sandbox_profiling(
         )
         cap_base_url = f"http://{cap_cname}:{container_port}"
 
+        _warmup_container(
+            cap_cname,
+            container_port,
+            probe_path,
+            network_name,
+            warmup_seconds,
+            env,
+        )
         cap_idle = _measure_m_idle(cap_cid, env, seconds=2)
         baseline_p95: float | None = None
         for idx, vus in enumerate(cap_vus):

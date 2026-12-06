@@ -47,6 +47,18 @@ def diff_analyses(
         else:
             old_r = base_routes[rid]
             new_r = target_routes[rid]
+            if old_r.adapter_version != new_r.adapter_version:
+                entries.append(
+                    RouteDiffEntry(
+                        route_id=rid,
+                        change_type="modified",
+                        old_hash=old_r.ast_hash,
+                        new_hash=new_r.ast_hash,
+                        reason="adapter_version_changed",
+                    )
+                )
+                reprofile_ids.append(rid)
+                continue
             if old_r.ast_hash != new_r.ast_hash:
                 entries.append(
                     RouteDiffEntry(
@@ -86,10 +98,15 @@ def diff_analyses(
         or base.scorer_version != target.scorer_version
     )
     if version_changed:
-        reprofile_ids = sorted(target_routes)
-        unchanged_ids = []
+        legacy_ids = sorted(
+            rid
+            for rid, route in target_routes.items()
+            if route.adapter_id in {"legacy", "0"}
+        )
+        reprofile_ids = sorted(set(reprofile_ids) | set(legacy_ids))
+        unchanged_ids = [rid for rid in unchanged_ids if rid not in legacy_ids]
         entries_by_id = {entry.route_id: entry for entry in entries}
-        for rid in sorted(target_routes):
+        for rid in legacy_ids:
             if rid in entries_by_id:
                 index = entries.index(entries_by_id[rid])
                 entries[index] = entries_by_id[rid].model_copy(

@@ -230,10 +230,8 @@ def _execute_run(
     support_tier = project.get("support_tier", "tier1_native")
     if support_tier == "tier3_phase1_only":
         framework = "spa"
-    elif support_tier == "tier2_universal":
-        framework = "byod"
     else:
-        framework = project["framework"] or "fastapi"
+        framework = project["framework"] or "byod"
     request = RunnerRequest(
         run_id=run_id,
         project_id=project["id"],
@@ -254,6 +252,10 @@ def _execute_run(
         or "/healthz",
         typescript_build=bool(diagnostics.get("typescript_build", False)),
         runtime_entrypoint=diagnostics.get("runtime_entrypoint"),
+        adapter_id=diagnostics.get("adapter_id", "legacy"),
+        adapter_version=diagnostics.get("adapter_version", "0"),
+        build_strategy=diagnostics.get("build_strategy", "native_template"),
+        warmup_seconds=float(diagnostics.get("warmup_seconds", 5.0)),
         network_policy_egress_allowlist=json.loads(
             project.get("network_policy_egress_json") or "[]"
         ),
@@ -728,12 +730,12 @@ def create_app(
         if support_tier == "tier3_phase1_only":
             execution_mode = "phase1_only"
             metric_source = "not_measured"
-        elif support_tier == "tier2_universal":
-            execution_mode = "phase1_validation_only"
-            metric_source = "not_measured"
         elif settings.runner_mode == "real":
             execution_mode = "stage3a_docker_cgroups"
             metric_source = "live_k6_prometheus_cgroup"
+        elif diagnostics.get("build_strategy") in {"byod", "paketo"}:
+            execution_mode = "phase1_validation_only"
+            metric_source = "not_measured"
         else:
             execution_mode = "calibrated_simulation"
             metric_source = "simulated_samples"

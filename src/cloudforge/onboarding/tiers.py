@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from cloudforge.adapters import get_adapter
 from cloudforge.compiler.hadolint_policy import hard_block_reasons
 from cloudforge.onboarding.detect import (
     detect_backing_services,
+    detect_byod_relaxed_required,
     detect_candidates,
     detect_framework,
     detect_manager,
@@ -18,16 +20,15 @@ from cloudforge.onboarding.detect import (
 )
 from cloudforge.onboarding.models import OnboardingProfile
 
-_SUPPORTED_NATIVE = {"fastapi", "flask", "express"}
-_BUILDER_REQUIRED = {"django", "spring", "go", "nextjs"}
+_NATIVE_FRAMEWORKS = {"fastapi", "flask", "express"}
+_ADAPTER_FRAMEWORKS = {"django", "spring", "go", "nextjs", "nestjs", "fastify"}
 
 
 def _diagnostic_message(code: str, framework: str) -> str:
     if code == "requires_builder_or_dockerfile":
         return (
-            f"Detected a {framework} application. Sprint 11A has no native template "
-            "for this stack yet. Add a Dockerfile for Phase 1 validation-only, or wait "
-            "for the Sprint 11C universal builder."
+            f"Detected a {framework} application. No adapter or Dockerfile is available "
+            "yet; add a Dockerfile or wait for a supported auto-builder."
         )
     if code == "phase1_only":
         return (
@@ -36,12 +37,17 @@ def _diagnostic_message(code: str, framework: str) -> str:
         )
     if code == "phase1_validation_only":
         return (
-            "Detected an existing Dockerfile. Sprint 11A validates the Dockerfile and "
+            "Detected an existing Dockerfile. CloudForge validates the Dockerfile and "
             "emits Phase 1 validation artifacts only; it does not build or execute it."
+        )
+    if code == "byod_buildable":
+        return (
+            "Detected an existing Dockerfile that passes the hard-block policy. "
+            "CloudForge can build it inside the hardened sandbox."
         )
     if code == "blocked_unsafe":
         return (
-            "The supplied Dockerfile violates the Sprint 11A BYOD hard-block policy. "
+            "The supplied Dockerfile violates the BYOD hard-block policy. "
             "No build or execution was attempted."
         )
     if code == "requires_selection":
@@ -66,9 +72,7 @@ def classify_repository(
     if selected is None and candidates:
         selected = candidates[0]
 
-    framework = (
-        selected["framework"] if selected else detect_framework(repo_path)
-    )
+    framework = selected["framework"] if selected else detect_framework(repo_path)
     selected_root = repo_path / selected["path"] if selected else repo_path
     manager = detect_manager(selected_root, framework)  # type: ignore[arg-type]
     native_addons = detect_native_addons(selected_root)
@@ -87,8 +91,12 @@ def classify_repository(
             selected_root,
         )
 
+    adapter = get_adapter(framework)
     supported_candidates = [
-        candidate for candidate in candidates if candidate["framework"] in _SUPPORTED_NATIVE
+        candidate
+        for candidate in candidates
+        if candidate["framework"] in _NATIVE_FRAMEWORKS
+        or candidate["framework"] in _ADAPTER_FRAMEWORKS
     ]
     needs_selection = len(supported_candidates) > 1
 
@@ -98,28 +106,49 @@ def classify_repository(
             diagnostic_code = "blocked_unsafe"
             supported = False
         else:
-            diagnostic_code = "phase1_validation_only"
+            diagnostic_code = "byod_buildable"
             supported = True
-    elif framework in _SUPPORTED_NATIVE and manager != "none":
+        adapter = get_adapter("byod")
+    elif framework in _NATIVE_FRAMEWORKS and manager != "none":
         support_tier = "tier1_native"
+        diagnostic_code = "requires_selection" if needs_selection else "ready"
+        supported = True
+    elif framework in _ADAPTER_FRAMEWORKS and adapter is not None:
+        support_tier = "tier2_universal"
         diagnostic_code = "requires_selection" if needs_selection else "ready"
         supported = True
     elif framework == "react":
         support_tier = "tier3_phase1_only"
         diagnostic_code = "phase1_only"
         supported = True
-    elif framework in _BUILDER_REQUIRED:
-        support_tier = "tier2_universal"
-        diagnostic_code = "requires_builder_or_dockerfile"
-        supported = False
     else:
         support_tier = "tier2_universal"
         diagnostic_code = (
-            "requires_builder_or_dockerfile"
-            if framework != "unknown"
-            else "unsupported"
+            "requires_builder_or_dockerfile" if framework != "unknown" else "unsupported"
         )
         supported = False
+
+    adapter_id = adapter.adapter_id if adapter is not None else "legacy"
+    adapter_version = adapter.adapter_version if adapter is not None else "0"
+    build_strategy = adapter.build.strategy if adapter is not None else "native_template"
+    discovery_source = (
+        adapter.route_discovery.source if adapter is not None else "ast_full"
+    )
+    warmup_seconds = adapter.warmup.seconds if adapter is not None else 5.0
+    prior_kind = (
+        "uniform_prior"
+        if adapter is not None and adapter.route_discovery.partial
+        else "ast"
+    )
+    runtime_version: str | None = None
+    if framework == "go":
+        from cloudforge.adapters.go_http import go_version
+
+        runtime_version = go_version(selected_root)
+    elif framework == "spring":
+        from cloudforge.adapters.spring_boot import spring_java_version
+
+        runtime_version = spring_java_version(selected_root)
 
     return OnboardingProfile(
         supported=supported,
@@ -141,6 +170,15 @@ def classify_repository(
         runtime_entrypoint=runtime_entrypoint,
         backing_services=backing_services,
         blocked_reasons=blocked_reasons,
+        adapter_id=adapter_id,
+        adapter_version=adapter_version,
+        build_strategy=build_strategy,
+        prior_kind=prior_kind,
+        discovery_source=discovery_source,
+        warmup_seconds=warmup_seconds,
+        requires_relaxed_security_ack=byod_dockerfile
+        and detect_byod_relaxed_required(selected_root),
+        runtime_version=runtime_version,
     )
 
 

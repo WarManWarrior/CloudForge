@@ -60,7 +60,7 @@ def validate_local_docker_context(env: dict[str, str] | None = None) -> str:
 
 
 def run_guarded_docker_command(
-    args: list[str], *, timeout_seconds: int = 120
+    args: list[str], *, timeout_seconds: int = 120, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
     env = docker_env()
     validate_local_docker_context(env)
@@ -76,7 +76,7 @@ def run_guarded_docker_command(
         capture_output=True,
         text=True,
         timeout=timeout_seconds,
-        check=True,
+        check=check,
     )
 
 

@@ -40,4 +40,4 @@ def test_style_rules_are_not_hard_blocks(tmp_path: Path) -> None:
     assert reasons == []
     report = byod_validation_report(reasons=[], warnings=["DL3008 pin versions in apt-get"])
     assert "DL3008" in report
-    assert "does not build or execute" in report
+    assert "hard blocks before any build" in report

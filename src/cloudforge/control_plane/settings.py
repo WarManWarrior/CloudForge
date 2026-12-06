@@ -77,6 +77,18 @@ class Settings(BaseModel):
     build_max_image_bytes: int = 2_000_000_000
     k6_volume: str | None = None
     k6_root: Path = Path("/var/lib/cloudforge/k6")
+    paketo_enabled: bool = True
+    paketo_builder: str = (
+        "paketobuildpacks/builder-jammy-base:latest"
+        "@sha256:7c071a4c9acea364c3f2867e2c7c5941a90f21242a96b63a786ebb3bb1e43eea"
+    )
+    paketo_pack_version: str = "v0.40.11"
+    paketo_image: str = "cloudforge-paketo:local"
+    paketo_cpu: float = 2.0
+    paketo_memory: str = "4g"
+    paketo_pids: int = 1024
+    paketo_timeout_seconds: int = 1800
+    paketo_max_image_bytes: int = 2_000_000_000
     chat_provider: Literal["fallback", "gemini", "bedrock"] = "fallback"
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-2.0-flash"
@@ -171,6 +183,27 @@ class Settings(BaseModel):
             ),
             k6_volume=(os.getenv("CLOUDFORGE_K6_VOLUME") or "").strip() or None,
             k6_root=Path(os.getenv("CLOUDFORGE_K6_ROOT", "/var/lib/cloudforge/k6")),
+            paketo_enabled=_env_bool("CLOUDFORGE_PAKETO_ENABLED", True),
+            paketo_builder=os.getenv(
+                "CLOUDFORGE_PAKETO_BUILDER",
+                "paketobuildpacks/builder-jammy-base:latest"
+                "@sha256:7c071a4c9acea364c3f2867e2c7c5941a90f21242a96b63a786ebb3bb1e43eea",
+            ).strip(),
+            paketo_pack_version=os.getenv(
+                "CLOUDFORGE_PAKETO_PACK_VERSION", "v0.40.11"
+            ).strip(),
+            paketo_image=os.getenv(
+                "CLOUDFORGE_PAKETO_IMAGE", "cloudforge-paketo:local"
+            ).strip(),
+            paketo_cpu=float(os.getenv("CLOUDFORGE_PAKETO_CPU", "2")),
+            paketo_memory=os.getenv("CLOUDFORGE_PAKETO_MEMORY", "4g").strip(),
+            paketo_pids=_env_int("CLOUDFORGE_PAKETO_PIDS", 1024),
+            paketo_timeout_seconds=_env_int(
+                "CLOUDFORGE_PAKETO_TIMEOUT_SECONDS", 1800
+            ),
+            paketo_max_image_bytes=_env_int(
+                "CLOUDFORGE_PAKETO_MAX_IMAGE_BYTES", 2_000_000_000
+            ),
             chat_provider=provider,
             gemini_api_key=_env_secret("GEMINI_API_KEY"),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.0-flash"),
@@ -194,6 +227,10 @@ class Settings(BaseModel):
             if self.sandbox_builder == "legacy_docker":
                 raise ValueError(
                     "CLOUDFORGE_SANDBOX_BUILDER=legacy_docker is not allowed in production"
+                )
+            if self.paketo_enabled and not self.paketo_builder:
+                raise ValueError(
+                    "CLOUDFORGE_PAKETO_BUILDER is required when Paketo is enabled"
                 )
             if self.service_role == "runner":
                 if self.runner_token is None:

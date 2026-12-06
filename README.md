@@ -53,6 +53,13 @@ Default CI is artifact-only (no Docker/Node/Java/Go execution); the Postgres fal
   `CLOUDFORGE_ENABLE_RESEARCH_UI` (false in production). See
   [`docs/AWS_BUILD_SANDBOX.md`](docs/AWS_BUILD_SANDBOX.md).
 
+## Capability adapters, BYOD, and Paketo (Sprint 11C)
+
+- Framework behavior lives in `src/cloudforge/adapters/` with per-adapter versions and uniform priors for new languages.
+- BYOD Dockerfiles build inside the Sprint 11B rootless sandbox after the hard-block preflight; style findings are advisory badges.
+- Native Django, Spring Boot, and Go templates plus pinned Paketo Buildpacks for Next.js/unknown no-Dockerfile stacks.
+- The 12-repo corpus reports `valid_repos_passing=11/11`, `blocked=1`, and `fixture_12_executed=false` in artifact-only CI.
+
 ## Gate status
 
 ### Gate A — Layer 0 validation: valid statistical FAIL, fallback active

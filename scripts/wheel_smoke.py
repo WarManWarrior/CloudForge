@@ -34,6 +34,7 @@ _SMOKE = textwrap.dedent(
         RouteRecord,
     )
     from cloudforge.onboarding import classify_repository  # noqa: F401
+    from cloudforge.adapters import get_adapter  # noqa: F401
     from cloudforge.sandbox.builder import (  # noqa: F401
         BuildLimits,
         RootlessBuildkitBuilder,
@@ -50,6 +51,14 @@ _SMOKE = textwrap.dedent(
     assert files("cloudforge.compiler").joinpath(
         "templates/Dockerfile.spa.j2"
     ).is_file(), "packaged SPA Dockerfile template is missing"
+    assert files("cloudforge.compiler").joinpath(
+        "templates/Dockerfile.django.j2"
+    ).is_file(), "packaged Django Dockerfile template is missing"
+    assert files("cloudforge.compiler").joinpath(
+        "templates/buildpacks_plan.yaml.j2"
+    ).is_file(), "packaged Paketo build plan template is missing"
+    assert get_adapter("django").adapter_id == "django"
+    assert get_adapter("nextjs").build.strategy == "paketo"
     assert BuildLimits().state_size == "1536m"
     assert RootlessBuildkitBuilder(mode="host").buildkit_port == 1234
 

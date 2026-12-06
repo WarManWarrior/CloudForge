@@ -19,6 +19,7 @@ DiagnosticCode = Literal[
     "requires_builder_or_dockerfile",
     "phase1_only",
     "phase1_validation_only",
+    "byod_buildable",
     "blocked_unsafe",
     "unsupported",
     "clone_failed",
@@ -28,6 +29,8 @@ Framework = Literal[
     "fastapi",
     "flask",
     "express",
+    "nestjs",
+    "fastify",
     "django",
     "spring",
     "go",
@@ -46,6 +49,7 @@ Manager = Literal[
     "pnpm",
     "yarn",
     "maven",
+    "gradle",
     "go_modules",
     "none",
 ]
@@ -88,6 +92,14 @@ class OnboardingProfile(BaseModel):
     runtime_entrypoint: str | None = None
     backing_services: list[BackingService] = Field(default_factory=list)
     blocked_reasons: list[str] = Field(default_factory=list)
+    adapter_id: str = "legacy"
+    adapter_version: str = "0"
+    build_strategy: str = "native_template"
+    prior_kind: str = "ast"
+    discovery_source: str = "ast_full"
+    warmup_seconds: float = 5.0
+    requires_relaxed_security_ack: bool = False
+    runtime_version: str | None = None
 
     def to_compatibility(self) -> dict[str, Any]:
         """Return the legacy detect_repository keys plus tier/diagnostic data."""
@@ -118,4 +130,12 @@ class OnboardingProfile(BaseModel):
             "runtime_entrypoint": self.runtime_entrypoint,
             "backing_services": [service.model_dump() for service in self.backing_services],
             "blocked_reasons": self.blocked_reasons,
+            "adapter_id": self.adapter_id,
+            "adapter_version": self.adapter_version,
+            "build_strategy": self.build_strategy,
+            "prior_kind": self.prior_kind,
+            "discovery_source": self.discovery_source,
+            "warmup_seconds": self.warmup_seconds,
+            "requires_relaxed_security_ack": self.requires_relaxed_security_ack,
+            "runtime_version": self.runtime_version,
         }
