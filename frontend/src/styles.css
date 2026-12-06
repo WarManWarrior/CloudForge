@@ -1567,6 +1567,43 @@ textarea:focus {
   font-size: 9px;
 }
 
+.artifact-tree {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #f7f9f6;
+  border: 1px solid #e2e8e0;
+  border-radius: 10px;
+}
+
+.artifact-tree-group {
+  display: grid;
+  gap: 3px;
+}
+
+.artifact-tree-group strong {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #52605a;
+}
+
+.artifact-tree-file {
+  border: 0;
+  background: transparent;
+  color: #1d5949;
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 2px 0;
+  text-align: left;
+  word-break: break-all;
+}
+
+.artifact-tree-file-active {
+  font-weight: 700;
+}
+
 .artifact-layout {
   display: grid;
   min-height: 440px;

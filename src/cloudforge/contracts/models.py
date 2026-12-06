@@ -380,6 +380,16 @@ class NetworkEgressRule(BaseModel):
         return values
 
 
+class BackingServiceInput(BaseModel):
+    """Statically detected backing service passed into Stage 2."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: Literal["redis", "postgres", "mongodb"]
+    port: int = 0
+    engine: Literal["redis", "valkey", "postgres", "mongodb"] = "redis"
+
+
 class CompilerConfig(BaseModel):
     """Configuration for Stage 2 artifact synthesis."""
 
@@ -432,6 +442,18 @@ class CompilerConfig(BaseModel):
     network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
         default_factory=list, max_length=64
     )
+    backing_services: list[BackingServiceInput] = Field(default_factory=list)
+    iac_enabled: bool = True
+    aws_region: str = "us-east-1"
+    environment: Literal["dev", "staging", "prod"] = "prod"
+    hostname: str | None = None
+    oidc_role_arn: str | None = None
+    github_repo: str | None = None
+    github_branch: str = "main"
+    state_bucket: str | None = None
+    state_lock_table: str | None = None
+    waf_enabled: bool = True
+    terraform_bin: str = "terraform"
 
     @field_validator("app_name")
     @classmethod
@@ -635,6 +657,12 @@ class CompiledArtifacts(BaseModel):
     prior_kind: str = "ast"
     partial_discovery: bool = False
     adapter_warnings: list[str] = Field(default_factory=list)
+    terraform_files: dict[str, str] = Field(default_factory=dict)
+    helm_files: dict[str, str] = Field(default_factory=dict)
+    cd_workflow: str = ""
+    iac_validation: dict[str, dict[str, str]] = Field(default_factory=dict)
+    iac_summary: dict[str, object] = Field(default_factory=dict)
+    iac_enabled: bool = False
 
 
 class OrthogonalStep(BaseModel):

@@ -28,6 +28,22 @@ const artifactTabs = [
   ["phase1-fallback.txt", "Phase 1 fallback"],
 ] as const;
 
+const artifactGroups = [
+  { label: "Infrastructure", prefix: "infra/" },
+  { label: "Helm chart", prefix: "deploy/helm/" },
+  { label: "Kubernetes (flat)", names: ["deployment.yaml", "service.yaml", "configmap.yaml", "secret.yaml", "networkpolicy.yaml"] },
+  { label: "CI/CD", names: ["ci.yml", ".github/workflows/cd.yml"] },
+  { label: "Validation", prefix: "validation/" },
+] as const;
+
+function groupFor(name: string, path: string): string {
+  for (const group of artifactGroups) {
+    if ("prefix" in group && group.prefix && path.startsWith(group.prefix)) return group.label;
+    if ("names" in group && group.names?.includes(name as never)) return group.label;
+  }
+  return "Other";
+}
+
 export function ArtifactsPage() {
   const { projectId = "" } = useParams();
   const [search, setSearch] = useSearchParams();
@@ -63,6 +79,21 @@ export function ArtifactsPage() {
     () => artifactQuery.data?.find((item) => item.name === tab),
     [artifactQuery.data, tab],
   );
+  const iacValidation = useMemo(
+    () => artifactQuery.data?.find((item) => item.name === "iac-validation.json"),
+    [artifactQuery.data],
+  );
+  const groupedArtifacts = useMemo(() => {
+    const groups = new Map<string, typeof artifactQuery.data>();
+    for (const item of artifactQuery.data ?? []) {
+      if (!item.path) continue;
+      const label = groupFor(item.name, item.path);
+      const existing = groups.get(label) ?? [];
+      existing.push(item);
+      groups.set(label, existing);
+    }
+    return groups;
+  }, [artifactQuery.data]);
   const safePrResult = useMemo(() => {
     if (!prResult) return null;
     try {
@@ -189,8 +220,35 @@ export function ArtifactsPage() {
           <div className="artifact-validation-row">
             <ValidatorBadge label="Hadolint" status={artifactQuery.data?.[0]?.validator_status?.hadolint ?? "skipped"} />
             <ValidatorBadge label="Kubeconform" status={artifactQuery.data?.[0]?.validator_status?.kubeconform ?? "skipped"} />
+            {iacValidation && (
+              <>
+                <ValidatorBadge label="Terraform" status={(iacValidation.validator_status?.terraform_validate ?? "skipped") as "passed" | "failed" | "skipped" | "unavailable" | "warned"} />
+                <ValidatorBadge label="TFLint" status={(iacValidation.validator_status?.tflint ?? "skipped") as "passed" | "failed" | "skipped" | "unavailable" | "warned"} />
+                <ValidatorBadge label="Checkov" status={(iacValidation.validator_status?.checkov ?? "skipped") as "passed" | "failed" | "skipped" | "unavailable" | "warned"} />
+                <ValidatorBadge label="Helm" status={(iacValidation.validator_status?.helm_lint ?? "skipped") as "passed" | "failed" | "skipped" | "unavailable" | "warned"} />
+              </>
+            )}
             <span className="provenance-inline">Phase 2 provenance attached to deployment manifest</span>
           </div>
+          {groupedArtifacts.size > 0 && (
+            <nav className="artifact-tree" aria-label="Generated bundle tree">
+              {Array.from(groupedArtifacts.entries()).map(([group, items]) => (
+                <div key={group} className="artifact-tree-group">
+                  <strong>{group}</strong>
+                  {(items ?? []).map((item) => (
+                    <button
+                      key={`${item.path}-${item.name}`}
+                      type="button"
+                      className={`artifact-tree-file${tab === item.name ? " artifact-tree-file-active" : ""}`}
+                      onClick={() => setTab(item.name)}
+                    >
+                      {item.path ?? item.name}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </nav>
+          )}
           {artifactQuery.data?.find((item) => item.name === "hadolint-warnings.txt") && (
             <div className="notice notice-warning" role="status">
               <strong>Hadolint style warnings (advisory)</strong>

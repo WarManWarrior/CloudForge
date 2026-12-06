@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS projects (
     relaxed_security_context INTEGER NOT NULL DEFAULT 0,
     port_override INTEGER,
     health_path_override TEXT,
+    iac_enabled INTEGER NOT NULL DEFAULT 1,
+    iac_config_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
@@ -245,6 +247,12 @@ class Database:
             self._ensure_column(conn, "projects", "port_override", "INTEGER")
             self._ensure_column(conn, "projects", "health_path_override", "TEXT")
             self._ensure_column(
+                conn, "projects", "iac_enabled", "INTEGER NOT NULL DEFAULT 1"
+            )
+            self._ensure_column(
+                conn, "projects", "iac_config_json", "TEXT NOT NULL DEFAULT '{}'"
+            )
+            self._ensure_column(
                 conn,
                 "pipeline_runs",
                 "support_tier",
@@ -368,13 +376,15 @@ class Database:
         relaxed_security_context: bool = False,
         port_override: int | None = None,
         health_path_override: str | None = None,
+        iac_enabled: bool = True,
+        iac_config_json: str = "{}",
     ) -> dict[str, Any]:
         project_id = new_id()
         now = utcnow_iso()
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO projects (id, owner_id, name, repo_url, framework, status, compatibility_json, source_kind, builtin_app, network_policy_egress_json, support_tier, support_diagnostics_json, stateless_confirmed, relaxed_security_context, port_override, health_path_override, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO projects (id, owner_id, name, repo_url, framework, status, compatibility_json, source_kind, builtin_app, network_policy_egress_json, support_tier, support_diagnostics_json, stateless_confirmed, relaxed_security_context, port_override, health_path_override, iac_enabled, iac_config_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project_id,
                     owner_id,
@@ -392,6 +402,8 @@ class Database:
                     int(relaxed_security_context),
                     port_override,
                     health_path_override,
+                    int(iac_enabled),
+                    iac_config_json,
                     now,
                     now,
                 ),
@@ -455,6 +467,8 @@ class Database:
         relaxed_security_context: bool | None = None,
         port_override: int | None = None,
         health_path_override: str | None = None,
+        iac_enabled: bool | None = None,
+        iac_config_json: str | None = None,
     ) -> None:
         sets = ["updated_at = ?"]
         values: list[Any] = [utcnow_iso()]
@@ -466,6 +480,7 @@ class Database:
             ("support_diagnostics_json", support_diagnostics_json),
             ("port_override", port_override),
             ("health_path_override", health_path_override),
+            ("iac_config_json", iac_config_json),
         ):
             if value is not None:
                 sets.append(f"{column} = ?")
@@ -476,6 +491,9 @@ class Database:
         if relaxed_security_context is not None:
             sets.append("relaxed_security_context = ?")
             values.append(int(relaxed_security_context))
+        if iac_enabled is not None:
+            sets.append("iac_enabled = ?")
+            values.append(int(iac_enabled))
         values.append(project_id)
         with self.connection() as conn:
             conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id = ?", values)

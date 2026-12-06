@@ -329,3 +329,17 @@ Paketo Buildpacks are pinned by builder tag + digest and `pack` version + SHA-25
 The 12-repo corpus success metric is `valid_repos_passing=11/11` for fixtures #1–#11 (`full_pass`, `phase1_pass`, `phase1_validation_only`, or `phase1_fallback`), with fixture #12 `inert_blocked` and `fixture_12_executed=false`. The 11A report is not modified; 11C writes `artifacts/sprint11c/corpus_report.json`.
 
 Gate A–C evidence and the 11B research import boundary are unchanged.
+
+## 8. Revision 7 — Sprint 11E modular Terraform, Helm, and OIDC CD (2026-12-07)
+
+Sprint 11E adds an additive Stage 2 bundle: modular Terraform under `infra/`, a Helm chart under `deploy/helm/<app>/`, and a generated GitHub Actions OIDC CD workflow. The existing flat Kubernetes manifests remain the compatibility contract and are not replaced.
+
+- **Static-only validation.** 11E is `terraform fmt/validate`, `tflint`, `checkov`, `helm lint`, and `helm template | kubeconform`. It does not provision AWS resources and does not claim a live 1M-RPS cluster test.
+- **Terraform modules:** `network`, `edge`, `compute`, `data`, `observability`; environment roots for `dev`, `staging`, `prod`. Data toggles default off and are enabled from `OnboardingProfile.backing_services`; Valkey is selected when detected, otherwise Redis. Ports are 6379/6380, 5432, and 27017.
+- **Security defaults:** private/isolated data subnets, encrypted storage, no public RDS/ElastiCache, WAFv2 attached to CloudFront and ALB, TLS 1.3 ALB policy, EKS control-plane logging, VPC Flow Logs, and scoped IAM. Checkov skips are narrow inline annotations only when a check requires pre-existing external resources.
+- **Karpenter:** EKS, IRSA, and Karpenter IAM/Helm live in `infra/modules/compute/`; `NodePool` and `EC2NodeClass` are standalone YAML so offline `terraform validate` works (no `kubernetes_manifest`).
+- **Helm:** hardened or explicitly relaxed context, `emptyDir` writable paths, dynamic probes, topology spread, calibration provenance, network-policy data ports, External Secrets Operator (AWS Secrets Manager), controller ConfigMap, and HPA/PDB only when `n_max > 1`.
+- **CD:** generated `.github/workflows/cd.yml` uses GitHub OIDC (`id-token: write`, zero static keys), `AWS_ROLE_ARN`, `AWS_REGION`, `TF_STATE_BUCKET`, and `TF_STATE_LOCK_TABLE`; PRs run plan/static checks, merges run `terraform apply` + `helm upgrade --install --atomic`.
+- **Kubeconform:** generated Helm output is validated with `-strict -summary -skip ExternalSecret,ClusterSecretStore`; core Kubernetes resources remain strictly validated.
+- **PR/UI:** PR creation includes a structured bundle manifest, validation summary, and calibration provenance; it does not push git commits in 11E. Artifact Studio groups Infrastructure, Helm chart, Kubernetes (flat), CI/CD, and Validation, while retaining flat tabs.
+- **Compatibility:** `iac_enabled` defaults on for `full_pass`/`phase1_pass`/`phase1_fallback`, can be disabled per project, and the corpus remains 11/11 valid with Fixture #12 inert.

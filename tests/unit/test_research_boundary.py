@@ -79,6 +79,16 @@ def test_production_core_does_not_import_research_ui_routes() -> None:
     assert "cloudforge.control_plane.research_routes" in app_imports
 
 
+def test_compiler_iac_is_covered_as_production() -> None:
+    modules = {
+        _module_name(path)
+        for path in (PACKAGE_ROOT / "compiler" / "iac").rglob("*.py")
+    }
+    assert "cloudforge.compiler.iac.bundle" in modules
+    assert "cloudforge.compiler.iac.terraform" in modules
+    assert not any(_is_research(module) for module in modules)
+
+
 def _settings(tmp_path: Path, *, research_ui: bool) -> Settings:
     return Settings(
         env="test",

@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from cloudforge.compiler.compiler import compile_phase1, compile_phase2
 from cloudforge.compiler.emit import ensure_build_context
 from cloudforge.contracts.models import (
+    BackingServiceInput,
     CalibrationBounds,
     CompilerConfig,
     NetworkEgressRule,
@@ -66,6 +67,17 @@ class RunnerRequest(BaseModel):
     adapter_version: str = "0"
     build_strategy: Literal["native_template", "byod", "paketo"] = "native_template"
     warmup_seconds: float = 5.0
+    backing_services: list[dict[str, object]] = Field(default_factory=list)
+    iac_enabled: bool = True
+    aws_region: str = "us-east-1"
+    environment: Literal["dev", "staging", "prod"] = "prod"
+    hostname: str | None = None
+    oidc_role_arn: str | None = None
+    github_repo: str | None = None
+    github_branch: str = "main"
+    state_bucket: str | None = None
+    state_lock_table: str | None = None
+    waf_enabled: bool = True
     network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
         default_factory=list, max_length=64
     )
@@ -73,6 +85,7 @@ class RunnerRequest(BaseModel):
 
 class RunnerArtifact(BaseModel):
     name: str
+    path: str = ""
     content: str
     media_type: str
     validator_status: dict[str, str] = Field(default_factory=dict)
@@ -358,6 +371,20 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         adapter_version=request.adapter_version,
         build_strategy=request.build_strategy,
         warmup_seconds=request.warmup_seconds,
+        backing_services=[
+            BackingServiceInput.model_validate(item)
+            for item in request.backing_services
+        ],
+        iac_enabled=request.iac_enabled,
+        aws_region=request.aws_region,
+        environment=request.environment,
+        hostname=request.hostname,
+        oidc_role_arn=request.oidc_role_arn,
+        github_repo=request.github_repo,
+        github_branch=request.github_branch,
+        state_bucket=request.state_bucket,
+        state_lock_table=request.state_lock_table,
+        waf_enabled=request.waf_enabled,
     )
     _report_stage(
         settings,
@@ -523,6 +550,37 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         artifacts.append(
             _artifact("hadolint-warnings.txt", "\n".join(compiled.hadolint_warnings) + "\n")
         )
+    if compiled.iac_enabled:
+        from cloudforge.compiler.iac import IaCBundle, ValidationResult, bundle_artifacts
+
+        validation = {
+            name: ValidationResult(
+                status=item.get("status", "skipped"),  # type: ignore[arg-type]
+                output=item.get("output", ""),
+                tool_version=item.get("tool_version"),
+            )
+            for name, item in compiled.iac_validation.items()
+        }
+        bundle = IaCBundle(
+            terraform_files=compiled.terraform_files,
+            helm_files=compiled.helm_files,
+            cd_workflow=compiled.cd_workflow,
+            validation=validation,
+            summary=compiled.iac_summary,
+        )
+        validator_status = {
+            name: result.status for name, result in validation.items()
+        }
+        for item in bundle_artifacts(bundle):
+            artifacts.append(
+                RunnerArtifact(
+                    name=item["name"],
+                    path=item["path"],
+                    content=item["content"],
+                    media_type=item["media_type"],
+                    validator_status=validator_status,
+                )
+            )
     evidence = _load_gate_evidence(settings)
     evidence.append(
         RunnerGateEvidence(

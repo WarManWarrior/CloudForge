@@ -19,7 +19,12 @@ import yaml
 
 from cloudforge.ast_intel.scorer import analyze_repository_full
 from cloudforge.compiler.compiler import compile_phase1, compile_phase2
-from cloudforge.contracts.models import CalibrationBounds, CompilerConfig, RepositoryAnalysisResult
+from cloudforge.contracts.models import (
+    BackingServiceInput,
+    CalibrationBounds,
+    CompilerConfig,
+    RepositoryAnalysisResult,
+)
 from cloudforge.control_plane.runner import (
     RunnerRequest,
     build_phase1_fallback_artifacts,
@@ -87,6 +92,13 @@ def _config_for(fixture: dict[str, Any], path: Path) -> CompilerConfig:
         adapter_version=profile.adapter_version,
         build_strategy=profile.build_strategy,  # type: ignore[arg-type]
         warmup_seconds=profile.warmup_seconds,
+        backing_services=[
+            BackingServiceInput.model_validate(service.model_dump())
+            for service in profile.backing_services
+        ],
+        iac_enabled=bool(fixture.get("expected_iac_enabled", True)),
+        environment="prod",
+        hostname=f"{safe_name}.example.com",
     )
 
 
@@ -150,8 +162,19 @@ def _run_artifact_only(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
     base["build_strategy"] = phase1.build_strategy
     base["prior_kind"] = phase1.prior_kind
     base["adapter_warnings"] = phase1.adapter_warnings
+    base["iac_summary"] = {}
+    base["iac_artifacts"] = []
+    if fixture["expected_outcome"] == "phase1_fallback":
+        base["iac_summary"] = {
+            "enabled": bool(config.iac_enabled),
+            "available": False,
+            "reason": "phase1_fallback",
+        }
 
     if fixture["expected_outcome"] == "phase1_fallback":
+        from cloudforge.compiler.iac import render_bundle
+
+        bundle = render_bundle(config, None, phase1, validate=False)
         diagnostic = redact_startup_diagnostic(
             "Traceback (most recent call last):\n"
             "  File \"/app/app.py\", line 5, in <module>\n"
@@ -166,13 +189,28 @@ def _run_artifact_only(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
         base["support_tier"] = "phase1_fallback"
         base["artifacts"] = [artifact.name for artifact in artifacts]
         base["startup_diagnostic_redacted"] = diagnostic
+        base["iac_summary"] = bundle.summary
+        base["iac_artifacts"] = (
+            sorted(bundle.terraform_files)
+            + sorted(bundle.helm_files)
+            + [".github/workflows/cd.yml"]
+        )
         base["matches_expected"] = fixture["expected_outcome"] == "phase1_fallback"
         return base
 
     if config.support_tier == "tier3_phase1_only":
+        from cloudforge.compiler.iac import render_bundle
+
+        bundle = render_bundle(config, None, phase1, validate=False)
         artifacts = build_phase1_only_artifacts(phase1)
         base["outcome"] = "phase1_pass"
         base["artifacts"] = [artifact.name for artifact in artifacts]
+        base["iac_summary"] = bundle.summary
+        base["iac_artifacts"] = (
+            sorted(bundle.terraform_files)
+            + sorted(bundle.helm_files)
+            + [".github/workflows/cd.yml"]
+        )
         base["matches_expected"] = fixture["expected_outcome"] == "phase1_pass"
         return base
 
@@ -195,6 +233,12 @@ def _run_artifact_only(fixture: dict[str, Any], root: Path) -> dict[str, Any]:
         base["artifacts"].append("buildpacks-plan.yaml")
     base["n_max_annotation_present"] = "cloudforge.io/n-max" in compiled.k8s_deployment
     base["relaxed_security_context"] = compiled.relaxed_security_context
+    base["iac_summary"] = compiled.iac_summary
+    base["iac_artifacts"] = (
+        sorted(compiled.terraform_files)
+        + sorted(compiled.helm_files)
+        + ([".github/workflows/cd.yml"] if compiled.cd_workflow else [])
+    )
     base["matches_expected"] = fixture["expected_outcome"] == "full_pass"
     return base
 
