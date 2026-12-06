@@ -134,7 +134,8 @@ are small bounded tmpfs mounts. Default memory is `4g` (the Paketo builder is
 Build steps: copy the context in with `docker cp`, run `pack build` inside DinD
 with the inner Docker socket, `docker save` the image, enforce
 `CLOUDFORGE_PAKETO_MAX_IMAGE_BYTES`, then `docker load` on the host. The runner
-never invokes `pack` in artifact-only mode.
+never invokes `pack` in artifact-only mode. See `docs/AWS_PAKETO_SANDBOX.md` for
+the full launch flags, `SETUID`/`SETGID` rationale, and startup diagnostics.
 
 ```bash
 docker build -t cloudforge-paketo:local -f deploy/aws/Dockerfile.paketo deploy/aws
