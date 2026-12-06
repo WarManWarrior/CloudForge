@@ -12,7 +12,9 @@ Paketo work. It does not change the Gate A-C evidence.
   `moby/buildkit:<pinned>-rootless` container. The host Docker builder is never
   asked to execute it.
 - The builder has no host capabilities, no Docker socket, and no attachment to the
-  `cloudforge` application network.
+  `cloudforge` application network. The rootless bootstrap receives only
+  container-local `SETUID`/`SETGID` so `newuidmap`/`newgidmap` can write the nested
+  user-namespace map; those capabilities map to the unprivileged host UID.
 - Build output is a local OCI/docker tar produced by BuildKit, size-capped, then
   imported with `docker load`. The tar is never executed during import.
 - The profiling container runs with `--cap-drop=ALL`,
@@ -29,6 +31,7 @@ Paketo work. It does not change the Gate A-C evidence.
 | Memory | `2g` | `--memory` |
 | PIDs | `512` | `--pids-limit` |
 | BuildKit state | `1536m` tmpfs | bounded by memory cap |
+| `/home/user/.local/tmp` | `64m` tmpfs | rootlesskit state directory |
 | `/tmp` | `256m` tmpfs | bounded by memory cap |
 | `/run` | `64m` tmpfs | rootless runtime dir |
 | Wall clock | `900s` | `subprocess.run(timeout=...)` |
@@ -145,11 +148,18 @@ CLOUDFORGE_PAKETO_REAL=1 python -m pytest -m "docker and integration" \
   BuildKit's user-namespace syscalls. They are scoped to the ephemeral builder,
   which has no host capabilities, no Docker socket, and no application-network
   attachment. A custom seccomp/AppArmor profile is future hardening.
+- `no-new-privileges` is deliberately not set on the rootless builder: it blocks
+  `newuidmap`/`newgidmap` from acquiring the `SETUID`/`SETGID` capabilities needed
+  to create the nested user namespace. The builder still drops all other
+  capabilities, runs read-only, and has no host mounts or Docker socket. The
+  profiler and Paketo sandboxes keep `no-new-privileges:true`.
 - `docker load` is a trust boundary, but the image is not executed during import,
   the tar is size-capped, and the profiler keeps cap-drop/no-new-privileges and
   the internal network.
-- Rootless BuildKit requires unprivileged user namespaces. Ubuntu 24.04 AppArmor
-  restrictions are checked by the preflight and fail closed with guidance.
+- Rootless BuildKit requires unprivileged user namespaces. On Ubuntu 24.04, the
+  opt-in CI escape job logs and clears the AppArmor
+  `kernel.apparmor_restrict_unprivileged_userns` restriction before running;
+  operators must apply the equivalent sysctl on their own host.
 - Rollback is a branch revert; Gate A-C evidence is untouched. For a controlled
   development rollback, `CLOUDFORGE_SANDBOX_BUILDER=legacy_docker` is permitted
   only outside production.

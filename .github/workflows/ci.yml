@@ -172,13 +172,22 @@ jobs:
       - name: Apply host metadata/link-local guard
         run: sudo sh ./scripts/aws/docker-user-guard.sh apply
 
+      - name: Report and relax AppArmor unprivileged user namespace restriction
+        run: |
+          value=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true)
+          echo "kernel.apparmor_restrict_unprivileged_userns=${value:-unavailable}"
+          if [ "$value" = "1" ]; then
+            echo "Ubuntu 24.04 restricts unprivileged user namespaces; relaxing for rootless BuildKit."
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: Verify cgroups v2 and run opt-in escape vectors
         env:
           CLOUDFORGE_BUILDER_ESCAPE: "1"
         run: |
           test -r /sys/fs/cgroup/cgroup.controllers
           python -m pytest -m "docker and integration" \
-            tests/integration/test_builder_escape.py -q -s
+            tests/integration/test_builder_escape.py -v -s
 
   byod-paketo:
     if: github.event_name == 'workflow_dispatch'

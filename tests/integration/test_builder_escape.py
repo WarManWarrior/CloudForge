@@ -40,13 +40,28 @@ def _write_context(tmp_path: Path, dockerfile: str) -> Path:
     return context
 
 
+def _guard_check_commands() -> list[list[str]]:
+    direct = ["sh", str(GUARD), "check"]
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        # GitHub-hosted runners apply the guard with sudo in the previous step,
+        # so a non-root check must also use sudo to see the iptables rules.
+        return [["sudo", "-n", *direct], direct]
+    return [direct]
+
+
 def _guard_applied() -> bool:
     if not GUARD.exists():
         return False
-    proc = subprocess.run(
-        ["sh", str(GUARD), "check"], capture_output=True, text=True, check=False
-    )
-    return proc.returncode == 0
+    for command in _guard_check_commands():
+        try:
+            proc = subprocess.run(
+                command, capture_output=True, text=True, check=False
+            )
+        except OSError:
+            continue
+        if proc.returncode == 0:
+            return True
+    return False
 
 
 def test_syntax_directive_is_rejected_before_any_dispatch(tmp_path: Path, monkeypatch) -> None:

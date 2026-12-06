@@ -109,23 +109,38 @@ class RootlessBuildkitBuilder:
             time.sleep(0.25)
         raise RuntimeError(f"rootless BuildKit did not become ready: {last_error}")
 
+    def _startup_diagnostics(self, builder_name: str) -> str:
+        try:
+            proc = run_guarded_docker_command(
+                ["logs", builder_name], timeout_seconds=30
+            )
+        except Exception as exc:  # pragma: no cover - diagnostics are best effort
+            return f"docker logs unavailable: {exc}"
+        output = (proc.stdout + "\n" + proc.stderr).strip()
+        return output[-4000:] if output else "no container logs"
+
     def _builder_command(self, builder_name: str, limits: BuildLimits) -> list[str]:
         command = [
             "run",
             "-d",
-            "--rm",
             "--name",
             builder_name,
             "--network",
             self.network,
             "--cap-drop=ALL",
-            "--security-opt=no-new-privileges:true",
+            # rootlesskit needs newuidmap/newgidmap to write the nested user
+            # namespace map. Those helpers require SETUID/SETGID, and
+            # no-new-privileges prevents them from acquiring those caps.
+            "--cap-add=SETUID",
+            "--cap-add=SETGID",
             "--security-opt=seccomp=unconfined",
             "--security-opt=apparmor=unconfined",
             "--read-only",
-            f"--tmpfs=/tmp:size={limits.tmp_size}",
-            "--tmpfs=/run:size=64m",
-            f"--tmpfs=/home/user/.local/share/buildkit:size={limits.state_size}",
+            f"--tmpfs=/tmp:rw,size={limits.tmp_size},mode=1777",
+            "--tmpfs=/run:rw,size=64m,uid=1000,gid=1000",
+            "--tmpfs=/home/user/.local/tmp:rw,size=64m,uid=1000,gid=1000",
+            "--tmpfs=/home/user/.local/share/buildkit:rw,"
+            f"size={limits.state_size},uid=1000,gid=1000",
             f"--cpus={limits.cpus}",
             f"--memory={limits.memory}",
             f"--pids-limit={limits.pids}",
@@ -177,8 +192,15 @@ class RootlessBuildkitBuilder:
             run_guarded_docker_command(
                 self._builder_command(builder_name, limits), timeout_seconds=120
             )
-            address = self._address(builder_name)
-            self._wait_ready(address)
+            try:
+                address = self._address(builder_name)
+                self._wait_ready(address)
+            except Exception as exc:
+                logs = self._startup_diagnostics(builder_name)
+                raise RuntimeError(
+                    f"rootless BuildKit failed to start: {exc}\n"
+                    f"--- docker logs ---\n{logs}"
+                ) from exc
             build_proc = subprocess.run(
                 [
                     self.buildctl,
