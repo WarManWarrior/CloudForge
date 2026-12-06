@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,8 +36,20 @@ class RunnerRequest(BaseModel):
     owner_id: str
     repo_path: str
     repo_url: str
-    framework: Literal["fastapi", "flask", "express"]
+    framework: Literal["fastapi", "flask", "express", "spa", "byod"]
     mode: Literal["simulation", "real"] = "simulation"
+    support_tier: Literal[
+        "tier1_native", "tier2_universal", "tier3_phase1_only", "phase1_fallback"
+    ] = "tier1_native"
+    manager: str = "requirements"
+    native_addons: list[str] = Field(default_factory=list)
+    writable_paths: list[str] = Field(default_factory=lambda: ["/tmp"])
+    stateless_confirmed: bool = False
+    relaxed_security_context: bool = False
+    port: int = 8000
+    health_path: str = "/healthz"
+    typescript_build: bool = False
+    runtime_entrypoint: str | None = None
     network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
         default_factory=list, max_length=64
     )
@@ -60,9 +73,22 @@ class RunnerResult(BaseModel):
     status: Literal["completed", "failed"] = "completed"
     stage: str = "complete"
     execution_mode: Literal[
-        "calibrated_simulation", "live_k3d", "stage3a_docker_cgroups"
+        "calibrated_simulation",
+        "live_k3d",
+        "stage3a_docker_cgroups",
+        "phase1_only",
+        "phase1_validation_only",
+        "phase1_fallback",
     ] = "calibrated_simulation"
-    metric_source: Literal["simulated_samples", "live_k6_prometheus_cgroup"] = "simulated_samples"
+    metric_source: Literal[
+        "simulated_samples", "live_k6_prometheus_cgroup", "not_measured"
+    ] = "simulated_samples"
+    support_tier: Literal[
+        "tier1_native", "tier2_universal", "tier3_phase1_only", "phase1_fallback"
+    ] = "tier1_native"
+    phase1_fallback: bool = False
+    startup_diagnostic: str | None = None
+    diagnostic_code: str | None = None
     artifacts: list[RunnerArtifact] = Field(default_factory=list)
     gate_evidence: list[RunnerGateEvidence] = Field(default_factory=list)
     route_intelligence: list[dict[str, Any]] = Field(default_factory=list)
@@ -70,6 +96,16 @@ class RunnerResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     validator_status: dict[str, str] = Field(default_factory=dict)
     error_id: str | None = None
+
+
+@dataclass
+class RealPipelineOutcome:
+    """Result of the real Stage 3a/3b/2 path, including graceful fallback."""
+
+    compiled: Any | None = None
+    calibration: Any | None = None
+    phase1_fallback: bool = False
+    startup_diagnostic: str | None = None
 
 
 class RunnerError(RuntimeError):
@@ -98,6 +134,30 @@ def _artifact(
         media_type=media,
         validator_status=validator_status or {},
     )
+
+
+def build_phase1_fallback_artifacts(phase1: Any, diagnostic: str) -> list[RunnerArtifact]:
+    """Shared Phase 1 fallback bundle used by the runner and corpus harness."""
+    return [
+        _artifact("Dockerfile", phase1.dockerfile),
+        _artifact(".dockerignore", phase1.dockerignore),
+        _artifact("ci.yml", phase1.ci_workflow),
+        _artifact("startup-diagnostic.txt", diagnostic),
+        _artifact(
+            "phase1-fallback.txt",
+            "Sandbox boot failed; no Stage 3a/3b measurement was performed.\n"
+            "This is not calibrated evidence. The redacted startup diagnostic is attached.\n",
+        ),
+    ]
+
+
+def build_phase1_only_artifacts(phase1: Any) -> list[RunnerArtifact]:
+    return [
+        _artifact("Dockerfile", phase1.dockerfile),
+        _artifact(".dockerignore", phase1.dockerignore),
+        _artifact("ci.yml", phase1.ci_workflow),
+        _artifact("phase1-only.txt", "Phase 1 only: no sandbox calibration was measured.\n"),
+    ]
 
 
 def _report_stage(
@@ -201,16 +261,23 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
     repo_path = resolved_repo
     from cloudforge.ast_intel.scorer import analyze_repository_full
 
-    execution_mode = (
-        "stage3a_docker_cgroups"
-        if request.mode == "real"
-        else "calibrated_simulation"
-    )
-    metric_source = (
-        "live_k6_prometheus_cgroup"
-        if request.mode == "real"
-        else "simulated_samples"
-    )
+    if request.support_tier == "tier3_phase1_only":
+        execution_mode = "phase1_only"
+        metric_source = "not_measured"
+    elif request.support_tier == "tier2_universal":
+        execution_mode = "phase1_validation_only"
+        metric_source = "not_measured"
+    else:
+        execution_mode = (
+            "stage3a_docker_cgroups"
+            if request.mode == "real"
+            else "calibrated_simulation"
+        )
+        metric_source = (
+            "live_k6_prometheus_cgroup"
+            if request.mode == "real"
+            else "simulated_samples"
+        )
     _report_stage(
         settings,
         request,
@@ -230,13 +297,63 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         execution_mode=execution_mode,
         metric_source=metric_source,
     )
+    if request.framework == "byod":
+        from cloudforge.compiler.hadolint_policy import (
+            byod_validation_report,
+            hard_block_reasons,
+        )
+
+        dockerfile_path = repo_path / "Dockerfile"
+        dockerfile_text = dockerfile_path.read_text(encoding="utf-8", errors="ignore")
+        reasons = hard_block_reasons(dockerfile_text, repo_path)
+        if reasons:
+            return RunnerResult(
+                status="failed",
+                stage="blocked_unsafe",
+                execution_mode="phase1_validation_only",
+                metric_source="not_measured",
+                support_tier="tier2_universal",
+                diagnostic_code="blocked_unsafe",
+                warnings=reasons,
+                error_id="byod-hard-block",
+            )
+        dockerignore_path = repo_path / ".dockerignore"
+        dockerignore = (
+            dockerignore_path.read_text(encoding="utf-8", errors="ignore")
+            if dockerignore_path.exists()
+            else ""
+        )
+        validation = byod_validation_report(reasons=[])
+        return RunnerResult(
+            status="completed",
+            stage="phase1_validation_only",
+            execution_mode="phase1_validation_only",
+            metric_source="not_measured",
+            support_tier="tier2_universal",
+            diagnostic_code="phase1_validation_only",
+            artifacts=[
+                _artifact("Dockerfile", dockerfile_text),
+                _artifact(".dockerignore", dockerignore),
+                _artifact("byod-validation.txt", validation),
+            ],
+            calibration_summary=_calibration_summary(None),
+            warnings=["BYOD validation only; no build or execution was performed."],
+            validator_status={"hadolint": "warned", "kubeconform": "skipped"},
+        )
+
     entrypoint = "app.js" if request.framework == "express" else "app:app"
-    port = 3000 if request.framework == "express" else 8000
     config = CompilerConfig(
         app_name=f"run-{request.run_id[:8]}",
-        framework=request.framework,
+        framework=request.framework,  # type: ignore[arg-type]
         entrypoint=entrypoint,
-        port=port,
+        port=request.port,
+        support_tier=request.support_tier,
+        manager=request.manager,
+        native_addons=request.native_addons,
+        writable_paths=request.writable_paths,
+        stateless_confirmed=request.stateless_confirmed,
+        relaxed_security_context=request.relaxed_security_context,
+        runtime_entrypoint=request.runtime_entrypoint,
         network_policy_egress_allowlist=request.network_policy_egress_allowlist,
     )
     _report_stage(
@@ -258,11 +375,65 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         execution_mode=execution_mode,
         metric_source=metric_source,
     )
+    if request.support_tier == "tier3_phase1_only":
+        artifacts = [
+            _artifact("Dockerfile", phase1.dockerfile),
+            _artifact(".dockerignore", phase1.dockerignore),
+            _artifact("ci.yml", phase1.ci_workflow),
+            _artifact("phase1-only.txt", "Phase 1 only: no sandbox calibration was measured.\n"),
+        ]
+        return RunnerResult(
+            status="completed",
+            stage="phase1_only",
+            execution_mode="phase1_only",
+            metric_source="not_measured",
+            support_tier="tier3_phase1_only",
+            diagnostic_code="phase1_only",
+            artifacts=artifacts,
+            calibration_summary=_calibration_summary(None),
+            warnings=["Phase 1 only; no Stage 3a/3b calibration was measured."],
+            validator_status={"hadolint": "skipped", "kubeconform": "skipped"},
+        )
+
     calibration = None
+    compiled = None
     if request.mode == "real":
-        compiled, calibration = _run_real_pipeline(
+        outcome = _run_real_pipeline(
             settings, repo_path, analysis, phase1, config, request
         )
+        if outcome.phase1_fallback:
+            diagnostic = outcome.startup_diagnostic or "Sandbox boot failed."
+            artifacts = [
+                _artifact("Dockerfile", phase1.dockerfile),
+                _artifact(".dockerignore", phase1.dockerignore),
+                _artifact("ci.yml", phase1.ci_workflow),
+                _artifact("startup-diagnostic.txt", diagnostic),
+                _artifact(
+                    "phase1-fallback.txt",
+                    "Sandbox boot failed; no Stage 3a/3b measurement was performed.\n"
+                    "This is not calibrated evidence. The redacted startup diagnostic "
+                    "is attached.\n",
+                ),
+            ]
+            return RunnerResult(
+                status="completed",
+                stage="phase1_fallback",
+                execution_mode="phase1_fallback",
+                metric_source="not_measured",
+                support_tier="phase1_fallback",
+                phase1_fallback=True,
+                startup_diagnostic=diagnostic,
+                diagnostic_code="phase1_fallback",
+                artifacts=artifacts,
+                calibration_summary=_calibration_summary(None),
+                warnings=[
+                    "Sandbox boot failed; Phase 1 fallback artifacts were emitted "
+                    "without calibration."
+                ],
+                validator_status={"hadolint": "skipped", "kubeconform": "skipped"},
+            )
+        compiled = outcome.compiled
+        calibration = outcome.calibration
     else:
         _report_stage(
             settings,
@@ -303,6 +474,8 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             execution_mode=execution_mode,
             metric_source=metric_source,
         )
+    if compiled is None:
+        raise RunnerError("pipeline produced no compiled artifacts")
     validator_status = {
         "hadolint": "passed" if compiled.hadolint_passed else "skipped",
         "kubeconform": "passed" if compiled.kubeconform_passed else "skipped",
@@ -329,6 +502,12 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
                 compiled.network_policy_warning,
                 validator_status,
             )
+        )
+    if compiled.controller_config:
+        artifacts.append(_artifact("controller-config.env", compiled.controller_config))
+    if compiled.hadolint_warnings:
+        artifacts.append(
+            _artifact("hadolint-warnings.txt", "\n".join(compiled.hadolint_warnings) + "\n")
         )
     evidence = _load_gate_evidence(settings)
     evidence.append(
@@ -358,15 +537,18 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         },
         execution_mode=execution_mode,  # type: ignore[arg-type]
         metric_source=metric_source,  # type: ignore[arg-type]
+        support_tier=request.support_tier,
+        diagnostic_code="ready",
     )
 
 
 def _run_real_pipeline(
     settings: Settings, repo_path: Path, analysis, phase1, config, request
-) -> tuple[Any, Any]:
+) -> RealPipelineOutcome:
     """Real Stage 3a/3b/2 path; requires Docker/cgroups on the runner host."""
     from cloudforge.calibration.calibrator import calibrate_from_sandbox
     from cloudforge.sandbox.runner import (
+        SandboxBootError,
         build_image_in_context,
         run_guarded_docker_command,
         run_sandbox_profiling,
@@ -471,7 +653,16 @@ def _run_real_pipeline(
             execution_mode="stage3a_docker_cgroups",
             metric_source="live_k6_prometheus_cgroup",
         )
-        return compiled, calibration
+        return RealPipelineOutcome(compiled=compiled, calibration=calibration)
+    except SandboxBootError as exc:
+        logger.warning(
+            "sandbox boot failed; emitting Phase 1 fallback (%s)",
+            type(exc).__name__,
+        )
+        return RealPipelineOutcome(
+            phase1_fallback=True,
+            startup_diagnostic=exc.diagnostic,
+        )
     finally:
         try:
             run_guarded_docker_command(

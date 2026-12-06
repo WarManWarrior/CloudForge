@@ -1,7 +1,7 @@
 # CloudForge — Approved Decisions
 
 > **Status:** Finalized and approved by the Lead Engineer.
-> **Recorded:** 2026-11-16. **Revision 2:** 2026-11-16 (final technical decisions). **Revision 3:** 2026-11-29 (Sprint 1–8 reconciliation: `Q-28` and `Q-31`–`Q-38` approved; Sprint 1 Layer 0 holdout gate recorded). **Revision 4:** 2026-12-04 (post-audit Gate A–D reconciliation: valid Gate A statistical FAIL with Q-13 fallback active, Gate B live k3d PASS, Gate C calibrated-simulation evidence, Gate D hardening invariants).
+> **Recorded:** 2026-11-16. **Revision 2:** 2026-11-16 (final technical decisions). **Revision 3:** 2026-11-29 (Sprint 1–8 reconciliation: `Q-28` and `Q-31`–`Q-38` approved; Sprint 1 Layer 0 holdout gate recorded). **Revision 4:** 2026-12-04 (post-audit Gate A–D reconciliation: valid Gate A statistical FAIL with Q-13 fallback active, Gate B live k3d PASS, Gate C calibrated-simulation evidence, Gate D hardening invariants). **Revision 5:** 2026-12-06 (Sprint 11A tiered onboarding, BYOD Hadolint policy, relaxed security context, Tier 2 `n_max`, and the Sprint 11E high-scale Modular IaC track).
 > **Source:** Lead Engineer documents *"CloudForge — Decisions and Technical Resolutions"* and *"CloudForge — Final Approved Technical Decisions (Q-01 to Q-27)"*. Where the two differ, **Revision 2 is authoritative**.
 > **Authority:** This file resolves `Q-01`–`Q-27` in [`OPEN_QUESTIONS.md`](OPEN_QUESTIONS.md). It also records the approval of follow-up `Q-30` and the retirement of `Q-29`. The project report remains authoritative except where a deliberate deviation is recorded here. Any remaining ambiguity is tracked as a **follow-up** (`Q-28` onward) and is not silently assumed.
 
@@ -246,3 +246,45 @@ When these decisions are applied to the architecture documents:
 - [x] Record Gate B live k3d runtime-loop PASS (Revision 4).
 - [x] Record Gate C Q-14 Revision 2 arms, Arm D normalized uniform weights, and calibrated-simulation disclosure (Revision 4).
 - [x] Record Gate D security, manifest, config, packaging, and CI invariants (Revision 4).
+
+---
+
+## 6. Revision 5 — Sprint 11A tiered onboarding and high-scale track (2026-12-06)
+
+Revision 5 records the Sprint 11A policy decisions and the approved high-scale Modular IaC direction. It does not reopen `Q-01`–`Q-38` or change the Gate A–D evidence.
+
+### 6.1 Sprint 11A binding policies
+
+1. **Sprint 11C auto-builder — Paketo Buildpacks.** The approved auto-builder is **Paketo Buildpacks**, with a pinned builder image and version policy. It is **not executed in Sprint 11A**; 11A only records the decision and prepares the tier/diagnostic boundary.
+2. **BYOD Hadolint policy.** CloudForge **hard-blocks** only:
+   - any `# syntax=` directive,
+   - `ADD http://` or `ADD https://`,
+   - secret-like `ENV`/`ARG` patterns,
+   - missing `.dockerignore` coverage for `.env`, `.env.*`, `.envrc`, and `.git`.
+   Standard style findings (`DL3008`, `DL3018`, and similar) are **warnings displayed as Artifact Studio badges**, not silent hard failures. CloudForge does not mutate user Dockerfiles to make them pass.
+3. **Relaxed security context.** A project may explicitly request `relaxed_security_context` after acknowledging the trade-off. The rendered Deployment sets `runAsNonRoot: false` and `readOnlyRootFilesystem: false`, keeps `allowPrivilegeEscalation: false` and `capabilities.drop: [ALL]`, and adds `emptyDir` mounts for declared writable paths. It does **not** set `runAsUser: 0`; the image's own `USER` directive is preserved. Artifact Studio displays a visible relaxed-context badge and warning.
+4. **Tier 2 `n_max`.** Tier 2 (universal/BYOD) workloads default to `n_max = 1` unless the user explicitly sets `stateless_confirmed=true`. The value is propagated through both the `cloudforge.io/n-max` Deployment annotation and a generated `controller-config.env` artifact so the controller can enforce it.
+
+### 6.2 Sprint 11E — high-scale Modular IaC track
+
+Sprint 11E is the approved architectural track for million-user-scale user deployments. It covers:
+
+- multi-AZ VPC networking;
+- CloudFront with WAFv2;
+- EKS with Karpenter;
+- PodDisruptionBudget and TopologySpreadConstraints;
+- opt-in ElastiCache Valkey/Redis and Multi-AZ RDS;
+- External Secrets Operator;
+- static validation with `terraform validate`, `tflint`, `checkov`, `helm lint`, and `kubeconform`.
+
+Sprint 11E is **static IaC validation**, not a claim of live 1M-RPS local load testing. No live million-user scale claim may be made from 11E artifacts.
+
+### 6.3 Sprint 12 future work
+
+Envoy sidecar integration, cAdvisor metrics, and ephemeral databases remain future work until a dedicated **Gate B2** run validates them. Ephemeral sandbox backing services (Redis/Postgres/MongoDB inside the sandbox) belong to **Sprint 12B**; Sprint 11A only detects backing-service requirements statically and reports them as badges.
+
+### 6.4 Sprint 11A scope guardrails
+
+- Sprint 11A does **not** execute untrusted user Dockerfiles, `docker-compose.yml` files, or external auto-builders. Those are gated behind Sprint 11B (rootless BuildKit, IMDSv2 hop limit = 1, `DOCKER-USER` drop, `# syntax=` ban, escape test).
+- The malicious corpus fixture (#12) is inert and never executed in 11A.
+- Phase 1-only and `phase1_fallback` artifacts are never presented as calibrated; the UI and API keep `execution_mode`, `metric_source`, `support_tier`, and `phase1_fallback` explicit.

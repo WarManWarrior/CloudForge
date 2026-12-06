@@ -752,13 +752,15 @@ def test_http_runner_client_sends_token(tmp_path: Path) -> None:
     assert captured["x-cloudforge-runner-token"] == settings.runner_token_value()
 
 
-def test_detector_reports_unsupported_react(tmp_path: Path) -> None:
+def test_detector_reports_react_phase1_only(tmp_path: Path) -> None:
     (tmp_path / "package.json").write_text(
         json.dumps({"dependencies": {"react": "^19.0.0"}}), encoding="utf-8"
     )
     report = detect_repository(tmp_path)
-    assert report["supported"] is False
-    assert "React" in report["reason"]
+    assert report["supported"] is True
+    assert report["support_tier"] == "tier3_phase1_only"
+    assert report["diagnostic_code"] == "phase1_only"
+    assert "Phase 1" in report["diagnostic_message"]
 
 
 def test_admin_cli_creates_admin_without_environment_password(tmp_path: Path) -> None:
@@ -857,3 +859,125 @@ def test_aws_compose_rejects_duplicate_keys() -> None:
     assert runner["environment"]["CLOUDFORGE_DOCKER_CONFIG"] == (
         "/tmp/cloudforge-docker-config"
     )
+
+
+def test_tiered_project_patch_overrides_and_acknowledgment(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    assert project["support_tier"] == "tier1_native"
+    assert project["support_diagnostics"]["diagnostic_code"] == "ready"
+
+    patched = client.patch(
+        f"/api/projects/{project['id']}",
+        json={
+            "stateless_confirmed": True,
+            "relaxed_security_context": True,
+            "acknowledge_relaxed_security": True,
+            "port_override": 8080,
+            "health_path_override": "/healthz",
+        },
+        headers=headers,
+    )
+    assert patched.status_code == 200, patched.text
+    payload = patched.json()
+    assert payload["stateless_confirmed"] is True
+    assert payload["relaxed_security_context"] is True
+    assert payload["port_override"] == 8080
+    assert payload["health_path_override"] == "/healthz"
+
+    rejected = client.patch(
+        f"/api/projects/{project['id']}",
+        json={"relaxed_security_context": True, "acknowledge_relaxed_security": False},
+        headers=headers,
+    )
+    assert rejected.status_code == 422
+
+
+def test_builder_required_project_returns_structured_diagnostic(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    owner = db.get_user_by_username("alice")
+    assert owner is not None
+    project = db.create_project(
+        owner["id"],
+        "go-app",
+        "builtin://go",
+        None,
+        "requires_builder_or_dockerfile",
+        "{}",
+        support_tier="tier2_universal",
+        support_diagnostics_json=json.dumps(
+            {
+                "diagnostic_code": "requires_builder_or_dockerfile",
+                "diagnostic_message": "Add a Dockerfile or wait for Sprint 11C.",
+            }
+        ),
+    )
+    response = client.post(f"/api/projects/{project['id']}/runs", headers=headers)
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "requires_builder_or_dockerfile"
+    assert detail["support_tier"] == "tier2_universal"
+
+
+def test_phase1_only_run_is_labeled_without_calibration(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    owner = db.get_user_by_username("alice")
+    assert owner is not None
+    project = db.create_project(
+        owner["id"],
+        "spa",
+        "builtin://spa",
+        "react",
+        "ready",
+        "{}",
+        support_tier="tier3_phase1_only",
+        support_diagnostics_json=json.dumps({"diagnostic_code": "phase1_only"}),
+    )
+    response = client.post(f"/api/projects/{project['id']}/runs", headers=headers)
+    assert response.status_code == 202, response.text
+    payload = response.json()
+    assert payload["execution_mode"] == "phase1_only"
+    assert payload["metric_source"] == "not_measured"
+    assert payload["support_tier"] == "tier3_phase1_only"
+
+
+def test_phase1_fallback_result_is_persisted_with_redacted_diagnostic(
+    tmp_path: Path,
+) -> None:
+    client, app, db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+
+    class FallbackRunner:
+        def start_run(self, request: RunnerRequest) -> RunnerResult:
+            return RunnerResult(
+                status="completed",
+                stage="phase1_fallback",
+                execution_mode="phase1_fallback",
+                metric_source="not_measured",
+                support_tier="phase1_fallback",
+                phase1_fallback=True,
+                startup_diagnostic="KeyError: DATABASE_URL\nDATABASE_URL=[REDACTED]",
+                diagnostic_code="phase1_fallback",
+                artifacts=[
+                    RunnerArtifact(
+                        name="Dockerfile", content="FROM scratch\n", media_type="text/plain"
+                    )
+                ],
+            )
+
+    app.state.runner_client = FallbackRunner()
+    project = make_project(client, headers, name="fallback")
+    started = client.post(f"/api/projects/{project['id']}/runs", headers=headers)
+    assert started.status_code == 202, started.text
+    run = client.get(f"/api/runs/{started.json()['id']}")
+    assert run.status_code == 200
+    payload = run.json()
+    assert payload["status"] == "completed"
+    assert payload["stage"] == "phase1_fallback"
+    assert payload["support_tier"] == "phase1_fallback"
+    assert payload["phase1_fallback"] is True
+    assert payload["startup_diagnostic"] == "KeyError: DATABASE_URL\nDATABASE_URL=[REDACTED]"
+    assert db.get_run(payload["id"], "alice", is_admin=True) is not None

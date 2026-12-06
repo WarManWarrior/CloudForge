@@ -33,6 +33,7 @@ _SMOKE = textwrap.dedent(
         RepositoryAnalysisResult,
         RouteRecord,
     )
+    from cloudforge.onboarding import classify_repository  # noqa: F401
     from cloudforge.telemetry.wsgi import install_flask_telemetry  # noqa: F401
     from importlib.resources import files
 
@@ -42,6 +43,9 @@ _SMOKE = textwrap.dedent(
     assert files("cloudforge.sandbox.resources.k6").joinpath(
         "orthogonal_probe.js"
     ).is_file(), "packaged k6 probe is missing"
+    assert files("cloudforge.compiler").joinpath(
+        "templates/Dockerfile.spa.j2"
+    ).is_file(), "packaged SPA Dockerfile template is missing"
 
     trace = FeatureTrace(
         loop_depth_weights=0.0,

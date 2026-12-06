@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from cloudforge.contracts.models import NetworkEgressRule
+from cloudforge.sanitize import validate_port, validate_probe_path
 
 
 class RegisterRequest(BaseModel):
@@ -34,6 +35,11 @@ class ProjectCreate(BaseModel):
     network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
         default_factory=list, max_length=64
     )
+    stateless_confirmed: bool = False
+    relaxed_security_context: bool = False
+    acknowledge_relaxed_security: bool = False
+    port_override: int | None = None
+    health_path_override: str | None = None
 
     @model_validator(mode="after")
     def validate_source(self) -> ProjectCreate:
@@ -43,6 +49,30 @@ class ProjectCreate(BaseModel):
             raise ValueError("builtin_app must be fastapi or express")
         if self.source_kind == "builtin" and self.github_pat is not None:
             raise ValueError("GitHub PAT is not accepted for built-in projects")
+        if self.relaxed_security_context and not self.acknowledge_relaxed_security:
+            raise ValueError("relaxed_security_context requires explicit acknowledgment")
+        if self.port_override is not None:
+            validate_port(self.port_override)
+        if self.health_path_override is not None:
+            validate_probe_path(self.health_path_override)
+        return self
+
+
+class ProjectUpdate(BaseModel):
+    stateless_confirmed: bool | None = None
+    relaxed_security_context: bool | None = None
+    acknowledge_relaxed_security: bool = False
+    port_override: int | None = None
+    health_path_override: str | None = None
+
+    @model_validator(mode="after")
+    def validate_update(self) -> ProjectUpdate:
+        if self.relaxed_security_context and not self.acknowledge_relaxed_security:
+            raise ValueError("relaxed_security_context requires explicit acknowledgment")
+        if self.port_override is not None:
+            validate_port(self.port_override)
+        if self.health_path_override is not None:
+            validate_probe_path(self.health_path_override)
         return self
 
 
@@ -53,6 +83,12 @@ class ProjectOut(BaseModel):
     source_kind: Literal["github", "builtin"] = "github"
     framework: str | None
     status: str
+    support_tier: str = "tier1_native"
+    support_diagnostics: dict[str, Any] = Field(default_factory=dict)
+    stateless_confirmed: bool = False
+    relaxed_security_context: bool = False
+    port_override: int | None = None
+    health_path_override: str | None = None
     compatibility: dict[str, Any] = Field(default_factory=dict)
     network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
         default_factory=list
@@ -68,6 +104,10 @@ class RunOut(BaseModel):
     stage: str
     execution_mode: str
     metric_source: str
+    support_tier: str = "tier1_native"
+    phase1_fallback: bool = False
+    startup_diagnostic: str | None = None
+    diagnostic_code: str | None = None
     error_id: str | None = None
     created_at: str
     updated_at: str

@@ -3,8 +3,27 @@ export type Provider = "gemini" | "bedrock" | "fallback";
 export type ExecutionMode =
   | "calibrated_simulation"
   | "live_k3d"
-  | "stage3a_docker_cgroups";
-export type MetricSource = "simulated_samples" | "live_k6_prometheus_cgroup";
+  | "stage3a_docker_cgroups"
+  | "phase1_only"
+  | "phase1_validation_only"
+  | "phase1_fallback";
+export type MetricSource =
+  | "simulated_samples"
+  | "live_k6_prometheus_cgroup"
+  | "not_measured";
+export type SupportTier =
+  | "tier1_native"
+  | "tier2_universal"
+  | "tier3_phase1_only"
+  | "phase1_fallback";
+export type BackingServiceName = "redis" | "postgres" | "mongodb";
+
+export interface BackingService {
+  name: BackingServiceName;
+  port: number;
+  evidence: string[];
+  driver?: string | null;
+}
 
 export interface User {
   id: string;
@@ -18,6 +37,17 @@ export interface CompatibilityReport {
   candidates: Array<{ framework: string; path: string }>;
   needs_selection: boolean;
   reason: string | null;
+  support_tier?: SupportTier;
+  diagnostic_code?: string;
+  diagnostic_message?: string;
+  manager?: string;
+  native_addons?: string[];
+  port?: number | null;
+  health_path?: string | null;
+  backing_services?: BackingService[];
+  byod_dockerfile?: boolean;
+  writable_paths?: string[];
+  blocked_reasons?: string[];
 }
 
 export interface Project {
@@ -27,6 +57,12 @@ export interface Project {
   source_kind?: "github" | "builtin";
   framework: string | null;
   status: string;
+  support_tier?: SupportTier;
+  support_diagnostics?: CompatibilityReport;
+  stateless_confirmed?: boolean;
+  relaxed_security_context?: boolean;
+  port_override?: number | null;
+  health_path_override?: string | null;
   compatibility: CompatibilityReport;
   network_policy_egress_allowlist: Array<{
     cidr: string;
@@ -44,6 +80,10 @@ export interface PipelineRun {
   stage: string;
   execution_mode: ExecutionMode;
   metric_source: MetricSource;
+  support_tier?: SupportTier;
+  phase1_fallback?: boolean;
+  startup_diagnostic?: string | null;
+  diagnostic_code?: string | null;
   error_id?: string | null;
   created_at: string;
   updated_at: string;
@@ -68,7 +108,10 @@ export interface Artifact {
   sha256: string;
   media_type: string;
   created_at: string;
-  validator_status?: Record<string, "passed" | "failed" | "skipped" | "unavailable">;
+  validator_status?: Record<
+    string,
+    "passed" | "failed" | "skipped" | "unavailable" | "warned"
+  >;
 }
 
 export interface RouteIntelligence {

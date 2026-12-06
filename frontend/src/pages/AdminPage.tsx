@@ -27,8 +27,8 @@ export function AdminPage() {
       )}
       {tab === "runs" && (
         runs.isLoading ? <LoadingState /> : runs.isError ? <ErrorState error={runs.error} /> : (
-          <Card><DataTable label="Global pipeline runs"><table className="data-table"><thead><tr><th>Run</th><th>Project</th><th>Status</th><th>Stage</th><th>Mode</th><th>Metric source</th><th>Created</th></tr></thead><tbody>
-            {(runs.data ?? []).map((run) => <tr key={run.id}><td><code>{run.id.slice(0, 8)}</code></td><td><code>{run.project_id.slice(0, 8)}</code></td><td>{run.status}</td><td>{run.stage}</td><td><StatusBadge tone={run.execution_mode === "calibrated_simulation" ? "simulated" : "live"}>{run.execution_mode}</StatusBadge></td><td><code>{run.metric_source}</code></td><td>{new Date(run.created_at).toLocaleString()}</td></tr>)}
+          <Card><DataTable label="Global pipeline runs"><table className="data-table"><thead><tr><th>Run</th><th>Project</th><th>Tier</th><th>Status</th><th>Stage</th><th>Mode</th><th>Metric source</th><th>Created</th></tr></thead><tbody>
+            {(runs.data ?? []).map((run) => <tr key={run.id}><td><code>{run.id.slice(0, 8)}</code></td><td><code>{run.project_id.slice(0, 8)}</code></td><td>{run.support_tier ?? "—"}</td><td>{run.status}</td><td>{run.stage}</td><td><StatusBadge tone={run.execution_mode === "calibrated_simulation" ? "simulated" : "live"}>{run.execution_mode}</StatusBadge></td><td><code>{run.metric_source}</code></td><td>{new Date(run.created_at).toLocaleString()}</td></tr>)}
           </tbody></table></DataTable></Card>
         )
       )}

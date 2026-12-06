@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -28,6 +29,56 @@ from cloudforge.sandbox.cgroups import (
 )
 from cloudforge.sandbox.isolation import ensure_isolated_docker_network
 from cloudforge.sandbox.schedule import generate_orthogonal_schedule
+
+_REDACTIONS = (
+    re.compile(
+        r"(?i)\b(DATABASE_URL|REDIS_URL|MONGO_URI|MONGO_URL|API_KEY|PASSWORD|PASSWD|TOKEN|SECRET|PRIVATE_KEY|CREDENTIAL)\s*[=:]\s*\S+"
+    ),
+    re.compile(r"https?://[^:\s/@]+:[^@\s]+@"),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{40,})\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+)
+
+
+class SandboxBootError(RuntimeError):
+    """A sandbox container failed to become ready; carries a redacted diagnostic."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        container_name: str,
+        probe_path: str,
+        timeout_seconds: float,
+        diagnostic: str,
+    ) -> None:
+        super().__init__(message)
+        self.container_name = container_name
+        self.probe_path = probe_path
+        self.timeout_seconds = timeout_seconds
+        self.diagnostic = diagnostic
+
+
+def redact_startup_diagnostic(text: str) -> str:
+    """Remove credentials/URLs from captured startup logs before persistence."""
+    redacted = text
+    for pattern in _REDACTIONS:
+        redacted = pattern.sub("[REDACTED]", redacted)
+    return redacted[-16_000:]
+
+
+def _capture_container_diagnostic(container_name: str, env: dict[str, str]) -> str:
+    try:
+        proc = subprocess.run(
+            ["docker", "logs", "--tail", "200", container_name],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return f"docker logs unavailable: {type(exc).__name__}"
+    return redact_startup_diagnostic((proc.stdout or "") + (proc.stderr or ""))
 
 
 def _docker_env() -> dict[str, str]:
@@ -174,7 +225,14 @@ def _wait_for_probe_sibling(
         if proc.returncode == 0:
             return max(0.0, time.monotonic() - t_create)
         time.sleep(0.2)
-    raise TimeoutError(f"Sandbox container failed sibling readiness probe at {url}")
+    diagnostic = _capture_container_diagnostic(container_name, env)
+    raise SandboxBootError(
+        f"Sandbox container failed sibling readiness probe at {url}",
+        container_name=container_name,
+        probe_path=probe_path,
+        timeout_seconds=timeout_s,
+        diagnostic=diagnostic,
+    )
 
 
 def _start_isolated_container(

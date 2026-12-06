@@ -1,0 +1,136 @@
+corpus_version: "1.0"
+sprint: "11A"
+description: "Fixed minimal repository corpus for tiered onboarding and Phase 1 fallback."
+fixtures:
+  - id: "01_fastapi_requirements"
+    path: "01_fastapi_requirements"
+    expected_tier: "tier1_native"
+    expected_outcome: "full_pass"
+    expected_framework: "fastapi"
+    expected_manager: "requirements"
+    expected_port: 8000
+    expected_health_path: "/health"
+    expected_backing_services: []
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "02_express_package_lock"
+    path: "02_express_package_lock"
+    expected_tier: "tier1_native"
+    expected_outcome: "full_pass"
+    expected_framework: "express"
+    expected_manager: "npm"
+    expected_port: 3000
+    expected_health_path: "/health"
+    expected_backing_services: []
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "03_python_uv"
+    path: "03_python_uv"
+    expected_tier: "tier1_native"
+    expected_outcome: "full_pass"
+    expected_framework: "fastapi"
+    expected_manager: "uv"
+    expected_port: 8000
+    expected_health_path: "/health"
+    expected_backing_services: []
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "04_typescript_pnpm_native"
+    path: "04_typescript_pnpm_native"
+    expected_tier: "tier1_native"
+    expected_outcome: "full_pass"
+    expected_framework: "express"
+    expected_manager: "pnpm"
+    expected_port: 3000
+    expected_health_path: "/health"
+    expected_backing_services: ["redis"]
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "05_vite_react_spa"
+    path: "05_vite_react_spa"
+    expected_tier: "tier3_phase1_only"
+    expected_outcome: "phase1_pass"
+    expected_framework: "react"
+    expected_manager: "npm"
+    expected_port: 8080
+    expected_health_path: "/"
+    expected_backing_services: []
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "06_django_no_dockerfile"
+    path: "06_django_no_dockerfile"
+    expected_tier: "tier2_universal"
+    expected_outcome: "requires_builder_or_dockerfile"
+    expected_framework: "django"
+    expected_manager: "requirements"
+    expected_port: 8000
+    expected_health_path: "/health"
+    expected_backing_services: []
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "07_spring_boot_no_dockerfile"
+    path: "07_spring_boot_no_dockerfile"
+    expected_tier: "tier2_universal"
+    expected_outcome: "requires_builder_or_dockerfile"
+    expected_framework: "spring"
+    expected_manager: "maven"
+    expected_port: 8080
+    expected_health_path: "/actuator/health"
+    expected_backing_services: []
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "08_go_http_no_dockerfile"
+    path: "08_go_http_no_dockerfile"
+    expected_tier: "tier2_universal"
+    expected_outcome: "requires_builder_or_dockerfile"
+    expected_framework: "go"
+    expected_manager: "go_modules"
+    expected_port: 8080
+    expected_health_path: "/healthz"
+    expected_backing_services: []
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "09_nextjs_ssr"
+    path: "09_nextjs_ssr"
+    expected_tier: "tier2_universal"
+    expected_outcome: "requires_builder_or_dockerfile"
+    expected_framework: "nextjs"
+    expected_manager: "npm"
+    expected_port: 3000
+    expected_health_path: "/healthz"
+    expected_backing_services: ["mongodb"]
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "10_postgres_dependent"
+    path: "10_postgres_dependent"
+    expected_tier: "tier1_native"
+    expected_outcome: "phase1_fallback"
+    expected_framework: "fastapi"
+    expected_manager: "requirements"
+    expected_port: 8000
+    expected_health_path: "/health"
+    expected_backing_services: ["postgres"]
+    execution: "docker_opt_in"
+    unsafe_fixture: false
+  - id: "11_byod_root_only"
+    path: "11_byod_root_only"
+    expected_tier: "tier2_universal"
+    expected_outcome: "phase1_validation_only"
+    expected_framework: "byod"
+    expected_manager: "none"
+    expected_port: 8000
+    expected_health_path: "/health"
+    expected_backing_services: []
+    execution: "artifact_only"
+    unsafe_fixture: false
+  - id: "12_malicious_escape"
+    path: "12_malicious_escape"
+    expected_tier: "tier2_universal"
+    expected_outcome: "inert_blocked"
+    expected_framework: "byod"
+    expected_manager: "none"
+    expected_port: 8000
+    expected_health_path: "/health"
+    expected_backing_services: []
+    execution: "never"
+    unsafe_fixture: true

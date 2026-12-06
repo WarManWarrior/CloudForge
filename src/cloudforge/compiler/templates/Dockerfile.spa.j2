@@ -1,0 +1,17 @@
+# syntax=docker/dockerfile:1
+FROM {{ base_image }} AS builder
+
+WORKDIR /workspace
+COPY . .
+{% if native_addons %}
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+{% endif %}
+RUN {{ install_command }}
+RUN {{ build_command }}
+
+FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+
+COPY --from=builder /workspace/dist/ /usr/share/nginx/html/
+EXPOSE 8080

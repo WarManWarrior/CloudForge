@@ -7,6 +7,7 @@ import { ApiError, api } from "../api/client";
 import type { Project } from "../api/types";
 import { Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 import { RunProgress } from "../components/RunProgress";
+import { BackingServiceBadges, TierBadge } from "../components/TierBadge";
 import { getStressProjects, StressDataSwitch, type StressMode } from "../dev/StressData";
 
 const egressRuleSchema = z.object({
@@ -27,6 +28,11 @@ export function ProjectsPage() {
   const [githubPat, setGithubPat] = useState("");
   const [builtinApp, setBuiltinApp] = useState<"fastapi" | "express">("fastapi");
   const [egressText, setEgressText] = useState("[]");
+  const [statelessConfirmed, setStatelessConfirmed] = useState(false);
+  const [relaxedSecurity, setRelaxedSecurity] = useState(false);
+  const [acknowledgeRelaxed, setAcknowledgeRelaxed] = useState(false);
+  const [portOverride, setPortOverride] = useState("");
+  const [healthPathOverride, setHealthPathOverride] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [activeRun, setActiveRun] = useState<string | null>(null);
 
@@ -40,12 +46,22 @@ export function ProjectsPage() {
               name: projectName.trim() || undefined,
               github_pat: githubPat || undefined,
               network_policy_egress_allowlist: networkPolicyEgressAllowlist,
+              stateless_confirmed: statelessConfirmed,
+              relaxed_security_context: relaxedSecurity,
+              acknowledge_relaxed_security: acknowledgeRelaxed,
+              port_override: portOverride ? Number(portOverride) : undefined,
+              health_path_override: healthPathOverride.trim() || undefined,
             }
           : {
               source_kind: "builtin",
               builtin_app: builtinApp,
               name: projectName.trim() || `CloudForge ${builtinApp} benchmark`,
               network_policy_egress_allowlist: networkPolicyEgressAllowlist,
+              stateless_confirmed: statelessConfirmed,
+              relaxed_security_context: relaxedSecurity,
+              acknowledge_relaxed_security: acknowledgeRelaxed,
+              port_override: portOverride ? Number(portOverride) : undefined,
+              health_path_override: healthPathOverride.trim() || undefined,
             },
       ),
     onSuccess: async () => {
@@ -53,6 +69,11 @@ export function ProjectsPage() {
       setGithubPat("");
       setProjectName("");
       setEgressText("[]");
+      setStatelessConfirmed(false);
+      setRelaxedSecurity(false);
+      setAcknowledgeRelaxed(false);
+      setPortOverride("");
+      setHealthPathOverride("");
       setFormError(null);
       await queryClient.invalidateQueries({ queryKey: ["projects"] });
     },
@@ -257,6 +278,59 @@ export function ProjectsPage() {
                   placeholder="Payments API"
                 />
               </label>
+              <label className="field-wide checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={statelessConfirmed}
+                  onChange={(event) => setStatelessConfirmed(event.target.checked)}
+                />
+                <span>
+                  I confirm this Tier 2 workload is stateless (allows more than `n_max=1`)
+                </span>
+              </label>
+              <label className="field-wide checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={relaxedSecurity}
+                  onChange={(event) => {
+                    setRelaxedSecurity(event.target.checked);
+                    if (!event.target.checked) setAcknowledgeRelaxed(false);
+                  }}
+                />
+                <span>Use an explicitly relaxed security context (root/writable image)</span>
+              </label>
+              {relaxedSecurity && (
+                <label className="field-wide checkbox-field">
+                  <input
+                    type="checkbox"
+                    checked={acknowledgeRelaxed}
+                    onChange={(event) => setAcknowledgeRelaxed(event.target.checked)}
+                    required
+                  />
+                  <span>
+                    I understand this disables non-root/read-only hardening and is shown as a warning badge
+                  </span>
+                </label>
+              )}
+              <label>
+                <span>Port override <em>optional</em></span>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={portOverride}
+                  onChange={(event) => setPortOverride(event.target.value)}
+                  placeholder="Auto-detected"
+                />
+              </label>
+              <label>
+                <span>Health path override <em>optional</em></span>
+                <input
+                  value={healthPathOverride}
+                  onChange={(event) => setHealthPathOverride(event.target.value)}
+                  placeholder="/healthz"
+                />
+              </label>
             </div>
             {sourceKind === "github" && (
               <div className="compatibility-callout">
@@ -347,12 +421,28 @@ function ProjectCard({
         <span className="framework-mark" aria-hidden="true">
           {framework.toLowerCase().includes("express") ? "EX" : framework.toLowerCase().includes("flask") ? "FL" : "PY"}
         </span>
-        <StatusBadge tone={statusTone}>{project.status.replaceAll("_", " ")}</StatusBadge>
+        <span className="badge-row">
+          <TierBadge tier={project.support_tier} />
+          <StatusBadge tone={statusTone}>{project.status.replaceAll("_", " ")}</StatusBadge>
+        </span>
       </div>
       <h3>{project.name}</h3>
       <p className="project-repo" title={project.repo_url}>{project.repo_url}</p>
-      {project.compatibility?.reason && (
-        <p className="compatibility-reason">{project.compatibility.reason}</p>
+      {(project.support_diagnostics?.diagnostic_message || project.compatibility?.reason) && (
+        <p className="compatibility-reason">
+          {project.support_diagnostics?.diagnostic_message ?? project.compatibility?.reason}
+        </p>
+      )}
+      <BackingServiceBadges
+        services={
+          project.support_diagnostics?.backing_services ??
+          project.compatibility?.backing_services
+        }
+      />
+      {project.relaxed_security_context && (
+        <p className="mode-disclosure">
+          Relaxed security context was acknowledged for this project. Artifacts carry a visible warning.
+        </p>
       )}
       <div className="project-card-meta">
         <span>{framework}</span>

@@ -13,6 +13,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import { Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
+import { BackingServiceBadges, TierBadge } from "../components/TierBadge";
 
 const artifactTabs = [
   ["Dockerfile", "Dockerfile"],
@@ -23,6 +24,8 @@ const artifactTabs = [
   ["secret.yaml", "Secret"],
   ["networkpolicy.yaml", "NetworkPolicy"],
   ["ci.yml", "CI workflow"],
+  ["startup-diagnostic.txt", "Startup diagnostic"],
+  ["phase1-fallback.txt", "Phase 1 fallback"],
 ] as const;
 
 export function ArtifactsPage() {
@@ -40,6 +43,7 @@ export function ArtifactsPage() {
     enabled: Boolean(projectId),
   });
   const selectedRun = search.get("run") ?? runsQuery.data?.[0]?.id;
+  const selectedRunData = runsQuery.data?.find((run) => run.id === selectedRun);
   const artifactQuery = useQuery({
     queryKey: ["artifacts", selectedRun],
     queryFn: () => api.artifacts(selectedRun!),
@@ -119,8 +123,21 @@ export function ArtifactsPage() {
         eyebrow={project.name}
         title="Artifact studio"
         description="Review generated deployment files, validation status, and calibration provenance before opening a PR."
-        actions={<Link className="button button-secondary" to={`/projects/${projectId}/routes`}><FileCode2 size={15} /> Route intelligence</Link>}
+        actions={
+          <span className="badge-row">
+            <TierBadge tier={project.support_tier} />
+            <Link className="button button-secondary" to={`/projects/${projectId}/routes`}>
+              <FileCode2 size={15} /> Route intelligence
+            </Link>
+          </span>
+        }
       />
+      {selectedRunData?.phase1_fallback && (
+        <div className="notice notice-warning" role="status">
+          Phase 1 fallback: sandbox boot failed and no calibration was measured.
+          Review the redacted startup diagnostic before using these artifacts.
+        </div>
+      )}
       {safePrResult && (
         <div className="notice notice-success" role="status">
           Pull request created.{" "}
@@ -137,6 +154,18 @@ export function ArtifactsPage() {
       ) : (
         <Card className="artifact-studio">
           <div className="artifact-toolbar">
+            <div className="badge-row">
+              <TierBadge tier={project.support_tier} />
+              {project.relaxed_security_context && (
+                <StatusBadge tone="danger">Relaxed security context</StatusBadge>
+              )}
+              <BackingServiceBadges
+                services={
+                  project.support_diagnostics?.backing_services ??
+                  project.compatibility?.backing_services
+                }
+              />
+            </div>
             <label className="run-select">
               <span>Pipeline run</span>
               <select
@@ -261,8 +290,15 @@ function ValidatorBadge({
   status,
 }: {
   label: string;
-  status: "passed" | "failed" | "skipped" | "unavailable";
+  status: "passed" | "failed" | "skipped" | "unavailable" | "warned";
 }) {
-  const tone = status === "passed" ? "success" : status === "failed" ? "danger" : "warning";
+  const tone =
+    status === "passed"
+      ? "success"
+      : status === "failed"
+        ? "danger"
+        : status === "warned"
+          ? "warning"
+          : "warning";
   return <StatusBadge tone={tone}>{label}: {status}</StatusBadge>;
 }

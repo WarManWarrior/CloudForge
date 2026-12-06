@@ -17,6 +17,25 @@ CloudForge automates the transformation of GitHub repositories into cloud-native
 | Contracts and CLI | `src/cloudforge/contracts/`, `src/cloudforge/cli/`: Pydantic v2 contracts and the Sprint 1, controller, and evaluation command-line entry points. |
 | Configuration | `src/cloudforge/config/`: typed loader backed by bundled `defaults.yaml`; root `config/defaults.yaml` is kept byte-identical by test. |
 
+## Tiered onboarding (Sprint 11A)
+
+- **Tier 1 (`tier1_native`)**: FastAPI, Flask, or Express with a native template and a supported package manager (requirements, uv, poetry, pyproject, npm, pnpm, yarn). Full pipeline.
+- **Tier 2 (`tier2_universal`)**: BYOD Dockerfile validation-only in 11A; stacks without a native template (Django, Spring Boot, Go, Next.js) return a structured `requires_builder_or_dockerfile` diagnostic until the Sprint 11C Paketo Buildpacks builder lands. Tier 2 defaults to `n_max=1` unless `stateless_confirmed=true`.
+- **Tier 3 (`tier3_phase1_only`)**: static SPAs and queue workers receive hardened Phase 1 artifacts only (Node build → unprivileged Nginx for SPAs); no sandbox calibration is claimed.
+- **`phase1_fallback`**: a Tier 1 run whose sandbox boot fails emits Phase 1 artifacts, a redacted `startup-diagnostic.txt`, and a visible fallback badge. It is never presented as calibrated.
+- **Backing services** (`redis`, `postgres`, `mongodb`) are detected statically from manifests, `.env.example`, and `docker-compose.yml` service keys (never executed) and surfaced as read-only badges. Ephemeral sandbox backing services belong to Sprint 12B.
+- **Honest Gate A note:** while the Q-13 uniform fallback is active, Tier 1’s edge over Tier 2 is static route discovery and zero-hop telemetry, **not** AST weight accuracy.
+
+Run the fixed 12-repo corpus:
+
+```bash
+python -m cloudforge.cli.corpus \
+  --manifest tests/fixtures/repo_corpus/manifest.yaml \
+  --out artifacts/sprint11a/corpus_report.json
+```
+
+Default CI is artifact-only (no Docker/Node/Java/Go execution); the Postgres fallback fixture can be exercised with `--docker`.
+
 ## Gate status
 
 ### Gate A — Layer 0 validation: valid statistical FAIL, fallback active
