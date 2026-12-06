@@ -11,6 +11,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from cloudforge.adapters import adapter_metadata, build_plan
 from cloudforge.compiler.hadolint_policy import byod_validation_report, hard_block_reasons
+from cloudforge.compiler.iac import render_bundle
 from cloudforge.compiler.network_policy import (
     generate_workload_network_policy,
     workload_network_policy_warning,
@@ -237,6 +238,7 @@ def compile_phase2(
     validate: bool = True,
     phase1: Phase1Artifacts | None = None,
     repo_path: Path | None = None,
+    validate_iac: bool = False,
 ) -> CompiledArtifacts:
     """Phase 2: synthesize calibrated Kubernetes manifests and run validators."""
     if calibration.app_name is not None and calibration.app_name != config.app_name:
@@ -339,6 +341,12 @@ def compile_phase2(
         if not kubeconform_ok:
             raise ValueError(f"Kubeconform validation failed:\n{kube_out}")
 
+    iac_bundle = (
+        render_bundle(config, calibration, phase1, validate=validate_iac)
+        if config.iac_enabled
+        else None
+    )
+
     return CompiledArtifacts(
         framework=config.framework,
         dockerfile=phase1.dockerfile,
@@ -376,4 +384,13 @@ def compile_phase2(
         prior_kind=phase1.prior_kind,
         partial_discovery=phase1.partial_discovery,
         adapter_warnings=phase1.adapter_warnings,
+        terraform_files=iac_bundle.terraform_files if iac_bundle else {},
+        helm_files=iac_bundle.helm_files if iac_bundle else {},
+        cd_workflow=iac_bundle.cd_workflow if iac_bundle else "",
+        iac_validation={
+            name: result.as_dict()
+            for name, result in (iac_bundle.validation.items() if iac_bundle else [])
+        },
+        iac_summary=iac_bundle.summary if iac_bundle else {},
+        iac_enabled=config.iac_enabled,
     )

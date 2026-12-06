@@ -199,6 +199,11 @@ sudo sh ./scripts/aws/check-build-sandbox.sh
 The detailed runbook, residual risks, and escape-test procedure are in
 `docs/AWS_BUILD_SANDBOX.md`.
 
+**Modular IaC/Helm (Sprint 11E).** Generated Terraform, Helm, and the OIDC CD
+workflow are additive to the flat manifests and are statically validated only.
+See `docs/MODULAR_IAC_AND_HELM.md` for the bundle layout, data-service toggles,
+state-backend placeholders, and the narrow Checkov exception list.
+
 **Research UI toggle.** Production sets
 `CLOUDFORGE_ENABLE_RESEARCH_UI=false`. The Gate evidence and Holt simulation
 endpoints then return `404`, the dashboard hides the Evidence route, and the

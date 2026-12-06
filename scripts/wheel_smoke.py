@@ -57,6 +57,12 @@ _SMOKE = textwrap.dedent(
     assert files("cloudforge.compiler").joinpath(
         "templates/buildpacks_plan.yaml.j2"
     ).is_file(), "packaged Paketo build plan template is missing"
+    assert files("cloudforge.compiler").joinpath(
+        "templates/iac/terraform/versions.tf.j2"
+    ).is_file(), "packaged nested Terraform template is missing"
+    assert files("cloudforge.compiler").joinpath(
+        "templates/iac/helm/Chart.yaml.j2"
+    ).is_file(), "packaged nested Helm template is missing"
     assert get_adapter("django").adapter_id == "django"
     assert get_adapter("nextjs").build.strategy == "paketo"
     assert BuildLimits().state_size == "1536m"
@@ -155,6 +161,19 @@ def check_metadata(wheel: Path) -> None:
             )
 
 
+def check_wheel_templates(wheel: Path) -> None:
+    """Assert nested IaC templates are packaged inside the built wheel."""
+    required = {
+        "cloudforge/compiler/templates/iac/terraform/versions.tf.j2",
+        "cloudforge/compiler/templates/iac/helm/Chart.yaml.j2",
+    }
+    with zipfile.ZipFile(wheel) as archive:
+        names = set(archive.namelist())
+    missing = sorted(required - names)
+    if missing:
+        raise SystemExit(f"wheel is missing nested IaC templates: {missing}")
+
+
 def smoke_install(wheel: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         venv_dir = Path(tmp) / "venv"
@@ -201,6 +220,8 @@ def main() -> int:
     print(f"built {wheel.name}")
     check_metadata(wheel)
     print("wheel metadata declares flask and starlette")
+    check_wheel_templates(wheel)
+    print("wheel contains nested IaC templates")
     smoke_install(wheel)
     return 0
 

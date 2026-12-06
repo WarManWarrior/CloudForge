@@ -73,6 +73,11 @@ export interface Project {
     ports: number[];
     protocol: "TCP" | "UDP";
   }>;
+  iac_enabled?: boolean;
+  aws_region?: string;
+  environment?: string;
+  hostname?: string | null;
+  oidc_role_arn?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -108,6 +113,7 @@ export interface Artifact {
   id: string;
   run_id: string;
   name: string;
+  path?: string;
   content: string;
   sha256: string;
   media_type: string;

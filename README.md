@@ -60,6 +60,17 @@ Default CI is artifact-only (no Docker/Node/Java/Go execution); the Postgres fal
 - Native Django, Spring Boot, and Go templates plus pinned Paketo Buildpacks for Next.js/unknown no-Dockerfile stacks.
 - The 12-repo corpus reports `valid_repos_passing=11/11`, `blocked=1`, and `fixture_12_executed=false` in artifact-only CI.
 
+## Modular Terraform, Helm, and OIDC CD (Sprint 11E)
+
+- Additive Stage 2 bundle: modular Terraform under `infra/`, Helm chart under
+  `deploy/helm/<app>/`, and a generated GitHub Actions OIDC CD workflow.
+- Data toggles follow detected backing services (`valkey`/`redis`, `postgres`,
+  `mongodb`) and default off.
+- Static validation only: `terraform fmt/validate`, `tflint`, `checkov`,
+  `helm lint`, and `helm template | kubeconform`. No live AWS provisioning and
+  no live 1M-RPS claim. See
+  [`docs/MODULAR_IAC_AND_HELM.md`](docs/MODULAR_IAC_AND_HELM.md).
+
 ## Gate status
 
 ### Gate A — Layer 0 validation: valid statistical FAIL, fallback active

@@ -46,3 +46,22 @@ def test_corpus_reports_eleven_of_eleven_valid_and_never_executes_fixture_12(
     )
     assert fixture_09["build_strategy"] == "paketo"
     assert "buildpacks-plan.yaml" in fixture_09["artifacts"]
+    fixture_04 = next(
+        result
+        for result in summary["results"]
+        if result["id"] == "04_typescript_pnpm_native"
+    )
+    assert fixture_04["iac_summary"]["data_services"]["redis"] is True
+    assert fixture_04["iac_artifacts"]
+    fixture_10 = next(
+        result for result in summary["results"] if result["id"] == "10_postgres_dependent"
+    )
+    assert fixture_10["iac_summary"]["data_services"]["postgres"] is True
+    assert fixture_10["iac_summary"]["enabled"] is True
+    fixture_07 = next(
+        result
+        for result in summary["results"]
+        if result["id"] == "07_spring_boot_no_dockerfile"
+    )
+    assert fixture_07["iac_summary"]["terraform_file_count"] > 0
+    assert fixture_07["iac_summary"]["helm_file_count"] > 0

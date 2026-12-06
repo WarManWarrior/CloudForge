@@ -44,6 +44,11 @@ class ProjectCreate(BaseModel):
     acknowledge_relaxed_security: bool = False
     port_override: int | None = None
     health_path_override: str | None = None
+    iac_enabled: bool = True
+    aws_region: str = "us-east-1"
+    environment: Literal["dev", "staging", "prod"] = "prod"
+    hostname: str | None = Field(default=None, max_length=253)
+    oidc_role_arn: str | None = Field(default=None, max_length=2048)
 
     @model_validator(mode="after")
     def validate_source(self) -> ProjectCreate:
@@ -68,6 +73,11 @@ class ProjectUpdate(BaseModel):
     acknowledge_relaxed_security: bool = False
     port_override: int | None = None
     health_path_override: str | None = None
+    iac_enabled: bool | None = None
+    aws_region: str | None = None
+    environment: Literal["dev", "staging", "prod"] | None = None
+    hostname: str | None = Field(default=None, max_length=253)
+    oidc_role_arn: str | None = Field(default=None, max_length=2048)
 
     @model_validator(mode="after")
     def validate_update(self) -> ProjectUpdate:
@@ -97,6 +107,11 @@ class ProjectOut(BaseModel):
     network_policy_egress_allowlist: list[NetworkEgressRule] = Field(
         default_factory=list
     )
+    iac_enabled: bool = True
+    aws_region: str = "us-east-1"
+    environment: str = "prod"
+    hostname: str | None = None
+    oidc_role_arn: str | None = None
     created_at: str
     updated_at: str
 
@@ -121,6 +136,7 @@ class ArtifactOut(BaseModel):
     id: str
     run_id: str
     name: str
+    path: str = ""
     content: str
     sha256: str
     media_type: str
@@ -289,6 +305,8 @@ class PRCreateRequest(BaseModel):
     github_pat: SecretStr
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(default="", max_length=10000)
+    include_iac: bool = True
+    environment: Literal["dev", "staging", "prod"] | None = None
 
 
 class PRCreateOut(BaseModel):

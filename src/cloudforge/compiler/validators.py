@@ -45,7 +45,10 @@ def validate_dockerfile_hadolint(
 
 
 def validate_k8s_kubeconform(
-    manifests: list[str], *, timeout: int = _DEFAULT_TIMEOUT_SECONDS
+    manifests: list[str],
+    *,
+    timeout: int = _DEFAULT_TIMEOUT_SECONDS,
+    skip_kinds: list[str] | None = None,
 ) -> tuple[bool, str]:
     """Validate Kubernetes YAML manifests using the installed `kubeconform` binary."""
     binary = shutil.which("kubeconform")
@@ -67,8 +70,10 @@ def validate_k8s_kubeconform(
             "-summary",
             "-cache",
             str(_CACHE_DIR),
-            *files,
         ]
+        if skip_kinds:
+            command.extend(["-skip", ",".join(skip_kinds)])
+        command.extend(files)
         last_error = ""
         for attempt in range(2):
             try:

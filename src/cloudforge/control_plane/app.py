@@ -100,6 +100,10 @@ def _project_out(row: dict[str, Any]) -> ProjectOut:
         )
     except json.JSONDecodeError:
         egress_allowlist = []
+    try:
+        iac_config = json.loads(row.get("iac_config_json") or "{}")
+    except json.JSONDecodeError:
+        iac_config = {}
     return ProjectOut(
         id=row["id"],
         name=row["name"],
@@ -115,6 +119,11 @@ def _project_out(row: dict[str, Any]) -> ProjectOut:
         health_path_override=row.get("health_path_override"),
         compatibility=compatibility,
         network_policy_egress_allowlist=egress_allowlist,
+        iac_enabled=bool(row.get("iac_enabled", 1)),
+        aws_region=iac_config.get("aws_region", "us-east-1"),
+        environment=iac_config.get("environment", "prod"),
+        hostname=iac_config.get("hostname"),
+        oidc_role_arn=iac_config.get("oidc_role_arn"),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -147,6 +156,7 @@ def _artifact_out(row: dict[str, Any]) -> ArtifactOut:
         id=row["id"],
         run_id=row["run_id"],
         name=row["name"],
+        path=row.get("path", ""),
         content=row["content"],
         sha256=row["sha256"],
         media_type=row["media_type"],
@@ -232,6 +242,10 @@ def _execute_run(
         framework = "spa"
     else:
         framework = project["framework"] or "byod"
+    try:
+        iac_config = json.loads(project.get("iac_config_json") or "{}")
+    except json.JSONDecodeError:
+        iac_config = {}
     request = RunnerRequest(
         run_id=run_id,
         project_id=project["id"],
@@ -256,6 +270,16 @@ def _execute_run(
         adapter_version=diagnostics.get("adapter_version", "0"),
         build_strategy=diagnostics.get("build_strategy", "native_template"),
         warmup_seconds=float(diagnostics.get("warmup_seconds", 5.0)),
+        backing_services=list(diagnostics.get("backing_services") or []),
+        iac_enabled=bool(project.get("iac_enabled", 1)),
+        aws_region=iac_config.get("aws_region", "us-east-1"),
+        environment=iac_config.get("environment", "prod"),
+        hostname=iac_config.get("hostname"),
+        oidc_role_arn=iac_config.get("oidc_role_arn"),
+        github_repo=project.get("repo_url"),
+        state_bucket=iac_config.get("state_bucket"),
+        state_lock_table=iac_config.get("state_lock_table"),
+        waf_enabled=bool(iac_config.get("waf_enabled", True)),
         network_policy_egress_allowlist=json.loads(
             project.get("network_policy_egress_json") or "[]"
         ),
@@ -270,6 +294,7 @@ def _execute_run(
                 artifact.content,
                 sha256_text(artifact.content),
                 artifact.media_type,
+                path=artifact.path,
                 validator_status=artifact.validator_status,
             )
         db.update_run_mode(run_id, result.execution_mode, result.metric_source)
@@ -558,6 +583,16 @@ def create_app(
                 ],
                 sort_keys=True,
             ),
+            iac_enabled=payload.iac_enabled,
+            iac_config_json=json.dumps(
+                {
+                    "aws_region": payload.aws_region,
+                    "environment": payload.environment,
+                    "hostname": payload.hostname,
+                    "oidc_role_arn": payload.oidc_role_arn,
+                },
+                sort_keys=True,
+            ),
         )
         workspace = Path(settings.workspace_root) / project["id"]
         try:
@@ -619,13 +654,30 @@ def create_app(
         user: UserDep,
         _: CsrfDep,
     ) -> ProjectOut:
-        _project_or_404(database, project_id, user)
+        project = _project_or_404(database, project_id, user)
+        try:
+            iac_config = json.loads(project.get("iac_config_json") or "{}")
+        except json.JSONDecodeError:
+            iac_config = {}
+        iac_changes = {
+            key: value
+            for key, value in {
+                "aws_region": payload.aws_region,
+                "environment": payload.environment,
+                "hostname": payload.hostname,
+                "oidc_role_arn": payload.oidc_role_arn,
+            }.items()
+            if value is not None
+        }
+        iac_config.update(iac_changes)
         database.update_project(
             project_id,
             stateless_confirmed=payload.stateless_confirmed,
             relaxed_security_context=payload.relaxed_security_context,
             port_override=payload.port_override,
             health_path_override=payload.health_path_override,
+            iac_enabled=payload.iac_enabled,
+            iac_config_json=json.dumps(iac_config, sort_keys=True) if iac_changes else None,
         )
         database.log_audit(
             user["id"],
@@ -875,12 +927,51 @@ def create_app(
         run = _run_or_404(database, run_id, user)
         project = _project_or_404(database, run["project_id"], user)
         pat = payload.github_pat.get_secret_value()
+        artifacts = database.list_artifacts(
+            run_id, user["id"], is_admin=_is_admin(user)
+        )
+        body_parts = [payload.body.strip()] if payload.body.strip() else []
+        if payload.include_iac:
+            iac_paths = sorted(
+                artifact["path"]
+                for artifact in artifacts
+                if artifact.get("path")
+            )
+            if iac_paths:
+                try:
+                    iac_config = json.loads(project.get("iac_config_json") or "{}")
+                except json.JSONDecodeError:
+                    iac_config = {}
+                environment = payload.environment or iac_config.get("environment", "prod")
+                body_parts.append("## CloudForge generated IaC/Helm bundle")
+                body_parts.append(f"Environment: `{environment}`")
+                body_parts.append(
+                    "Files:\n" + "\n".join(f"- `{path}`" for path in iac_paths[:80])
+                )
+            validation = next(
+                (
+                    artifact["content"]
+                    for artifact in artifacts
+                    if artifact["name"] == "iac-validation.json"
+                ),
+                None,
+            )
+            if validation:
+                body_parts.append("## Static IaC validation")
+                body_parts.append(
+                    "```json\n" + validation[:4000] + "\n```"
+                )
+            body_parts.append(
+                "Static validation only: this PR does not claim a live AWS deployment "
+                "or a live 1M-RPS load test."
+            )
+        pr_body = "\n\n".join(body_parts)[:10000]
         try:
             pr_url = app.state.pr_service.create_pull_request(
                 project["repo_url"],
                 pat,
                 title=payload.title,
-                body=payload.body,
+                body=pr_body,
                 head_branch=f"cloudforge/run-{run_id[:8]}",
             )
         except Exception as exc:

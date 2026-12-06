@@ -44,6 +44,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 cloudforge = [
     "compiler/templates/*.j2",
+    "compiler/templates/**/*.j2",
     "telemetry/express/*.js",
     "config/*.yaml",
     "sandbox/resources/k6/*.js",
@@ -60,6 +61,11 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.ruff.lint.per-file-ignores]
 # SQL statements are kept as single strings for readability and parameterization.
 "src/cloudforge/control_plane/db.py" = ["E501"]
+# Generated HCL/YAML template bodies intentionally contain long lines.
+"src/cloudforge/compiler/iac/terraform.py" = ["E501"]
+"src/cloudforge/compiler/iac/helm.py" = ["E501"]
+"src/cloudforge/compiler/iac/cd_workflow.py" = ["E501"]
+"src/cloudforge/compiler/iac/validators.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -72,6 +78,7 @@ markers = [
     "node: requires a Node.js runtime",
     "package: builds and installs a wheel",
     "live: requires a live cluster or network",
+    "iac: requires Terraform/OpenTofu, tflint, Checkov, Helm, and kubeconform",
 ]
 
 [tool.coverage.run]
