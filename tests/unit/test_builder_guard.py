@@ -102,3 +102,28 @@ def test_builder_command_grants_rootless_tmpfs_and_does_not_auto_remove() -> Non
     assert "uid=1000" in docker_home and "gid=1000" in docker_home
     assert "uid=1000" in run_mount and "gid=1000" in run_mount
     assert "mode=1777" in tmp_mount
+
+
+def test_buildctl_export_includes_tagged_image_name() -> None:
+    command = RootlessBuildkitBuilder(mode="host")._buildctl_command(
+        "tcp://127.0.0.1:1",
+        Path("ctx"),
+        Path("ctx/Dockerfile"),
+        Path("out.tar"),
+        "repo/app:tag",
+    )
+    output = command[command.index("--output") + 1]
+    assert "name=repo/app:tag" in output
+    assert output.startswith("type=docker,")
+    assert "dest=" in output
+
+
+def test_buildctl_export_rejects_unsafe_image_name() -> None:
+    with pytest.raises(ValueError, match="invalid image reference"):
+        RootlessBuildkitBuilder(mode="host")._buildctl_command(
+            "tcp://127.0.0.1:1",
+            Path("ctx"),
+            Path("ctx/Dockerfile"),
+            Path("out.tar"),
+            "repo/app:tag,bad",
+        )

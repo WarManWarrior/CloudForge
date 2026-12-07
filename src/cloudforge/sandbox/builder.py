@@ -8,6 +8,7 @@ host Docker builder is never used for untrusted builds.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -22,6 +23,15 @@ from cloudforge.sandbox.docker_cli import (
     run_guarded_docker_command,
     validate_local_docker_context,
 )
+
+_IMAGE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")
+
+
+def _validate_image_ref(value: str) -> str:
+    """Reject image references that would break BuildKit output attributes."""
+    if not isinstance(value, str) or not _IMAGE_REF_RE.match(value):
+        raise ValueError(f"invalid image reference {value!r} for BuildKit export")
+    return value
 
 
 class BuildPolicyError(ValueError):
@@ -165,6 +175,32 @@ class RootlessBuildkitBuilder:
         )
         return command
 
+    def _buildctl_command(
+        self,
+        address: str,
+        context_dir: Path,
+        dockerfile: Path,
+        tar_path: Path,
+        image_tag: str,
+    ) -> list[str]:
+        image_ref = _validate_image_ref(image_tag)
+        return [
+            self.buildctl,
+            "--addr",
+            address,
+            "build",
+            "--frontend",
+            "dockerfile.v0",
+            "--local",
+            f"context={context_dir}",
+            "--local",
+            f"dockerfile={dockerfile.parent}",
+            "--opt",
+            f"filename={dockerfile.name}",
+            "--output",
+            f"type=docker,name={image_ref},dest={tar_path}",
+        ]
+
     def build(
         self,
         *,
@@ -182,6 +218,7 @@ class RootlessBuildkitBuilder:
         self.preflight(
             dockerfile.read_text(encoding="utf-8", errors="ignore"), context_dir
         )
+        image_ref = _validate_image_ref(image_tag)
 
         env = docker_env()
         validate_local_docker_context(env)
@@ -205,22 +242,9 @@ class RootlessBuildkitBuilder:
                     f"--- docker logs ---\n{logs}"
                 ) from exc
             build_proc = subprocess.run(
-                [
-                    self.buildctl,
-                    "--addr",
-                    address,
-                    "build",
-                    "--frontend",
-                    "dockerfile.v0",
-                    "--local",
-                    f"context={context_dir}",
-                    "--local",
-                    f"dockerfile={dockerfile.parent}",
-                    "--opt",
-                    f"filename={dockerfile.name}",
-                    "--output",
-                    f"type=docker,dest={tar_path}",
-                ],
+                self._buildctl_command(
+                    address, context_dir, dockerfile, tar_path, image_ref
+                ),
                 env=env,
                 capture_output=True,
                 text=True,
@@ -243,7 +267,7 @@ class RootlessBuildkitBuilder:
                 ["load", "-i", str(tar_path)], timeout_seconds=300
             )
             digest = run_guarded_docker_command(
-                ["image", "inspect", "--format", "{{.Id}}", image_tag],
+                ["image", "inspect", "--format", "{{.Id}}", image_ref],
                 timeout_seconds=60,
             ).stdout.strip()
             return BuildResult(

@@ -77,6 +77,12 @@ not used. Instead:
    output tar, with `max_image_bytes` enforced while writing. The transfer fails
    closed, removes the partial tar, and aborts if the cap is exceeded.
 
+`pack build` runs with `PACK_HOME=/tmp/.pack` and
+`XDG_CONFIG_HOME=/tmp/.config` because the container `$HOME` is read-only. The
+pinned Paketo builder is passed with `--trust-builder` (supported by `pack`
+0.40.11), and a non-zero `pack` exit raises a `RuntimeError` containing the tail
+of both `stdout` and `stderr`.
+
 ## Startup diagnostics
 
 If container creation, port/readiness discovery, or the inner Docker daemon

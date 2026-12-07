@@ -85,9 +85,18 @@ def test_k3d_cluster_deployment_network_policy_and_scaler() -> None:
             f"  namespace: {ns}\ntype: Opaque\nstringData:\n  APP_ENV: k3d-test\n"
         )
 
+        # The rendered deployment reads APP_ENV via configMapKeyRef, so the
+        # generated ConfigMap must be applied; otherwise the pod enters
+        # CreateContainerConfigError before the container starts.
         apply_yaml_manifests(
             ctx,
-            [test_secret, compiled.k8s_deployment, compiled.k8s_service, netpol],
+            [
+                test_secret,
+                compiled.k8s_configmap,
+                compiled.k8s_deployment,
+                compiled.k8s_service,
+                netpol,
+            ],
             namespace=ns,
         )
 

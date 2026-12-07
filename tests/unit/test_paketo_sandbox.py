@@ -108,6 +108,7 @@ def test_paketo_build_streams_context_and_image_without_docker_cp(
     popen: list[list[str]] = []
 
     class _RunProc:
+        returncode = 0
         stdout = ""
         stderr = ""
 
@@ -156,6 +157,15 @@ def test_paketo_build_streams_context_and_image_without_docker_cp(
 
     assert result.image_digest == "sha256:deadbeef"
     assert not any(call[:1] == ["cp"] for call in guarded)
+    pack_call = next(
+        call
+        for call in guarded
+        if call[:1] == ["exec"] and "pack build" in " ".join(call)
+    )
+    pack_text = " ".join(pack_call)
+    assert "PACK_HOME=/tmp/.pack" in pack_text
+    assert "XDG_CONFIG_HOME=/tmp/.config" in pack_text
+    assert "--trust-builder" in pack_text
     stream = next(
         command for command in popen if command[:3] == ["docker", "exec", "-i"]
     )
@@ -168,3 +178,48 @@ def test_paketo_build_streams_context_and_image_without_docker_cp(
         and "docker save" in " ".join(command)
     )
     assert "docker save cloudforge-paketo-test" in " ".join(save)
+
+
+def test_paketo_pack_failure_surfaces_output(
+    tmp_path: Path, monkeypatch
+) -> None:
+    class _Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _run(args, **kwargs):
+        proc = _Proc()
+        if args[:1] == ["exec"] and "pack build" in " ".join(args):
+            proc.returncode = 1
+            proc.stdout = "pack stdout tail"
+            proc.stderr = "pack stderr tail"
+        return proc
+
+    monkeypatch.setattr(
+        "cloudforge.sandbox.paketo.run_guarded_docker_command", _run
+    )
+    monkeypatch.setattr(
+        "cloudforge.sandbox.paketo.validate_local_docker_context",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        RootlessPaketoBuilder, "_wait_ready", lambda self, name: None
+    )
+    monkeypatch.setattr(
+        RootlessPaketoBuilder, "_stream_context", lambda self, name, ctx: None
+    )
+    monkeypatch.setattr(
+        RootlessPaketoBuilder, "_export_image", lambda *args, **kwargs: None
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        RootlessPaketoBuilder(mode="host").build(
+            context_dir=tmp_path,
+            image_tag="cloudforge-paketo-test",
+            output_dir=tmp_path / "out",
+        )
+    message = str(excinfo.value)
+    assert "Paketo pack build failed" in message
+    assert "pack stdout tail" in message
+    assert "pack stderr tail" in message
