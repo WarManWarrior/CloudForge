@@ -180,9 +180,27 @@ def wait_and_measure_pod_boot_latency(
             capture_output=True,
             text=True,
         )
+        describe = subprocess.run(
+            [
+                "kubectl",
+                "--context",
+                context_name,
+                "describe",
+                "pods",
+                "-l",
+                label_selector,
+                "-n",
+                namespace,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
         raise RuntimeError(
             f"Pod readiness wait failed: {wait_proc.stderr.strip()}\n"
-            f"Pods:\n{desc.stdout.strip()}"
+            f"Pods:\n{desc.stdout.strip()}\n"
+            f"Pod describe:\n{describe.stdout.strip()}\n"
+            f"{describe.stderr.strip()}"
         )
     proc = subprocess.run(
         [

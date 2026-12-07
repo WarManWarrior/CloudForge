@@ -291,13 +291,18 @@ class RootlessPaketoBuilder:
                 ) from exc
             self._stream_context(name, context_dir)
             pack_command = (
+                "PACK_HOME=/tmp/.pack XDG_CONFIG_HOME=/tmp/.config "
                 f"{_INNER_DOCKER} pack build {image_tag} "
-                f"--builder {self.builder} --path /workspace"
+                f"--builder {self.builder} --path /workspace --trust-builder"
             )
-            run_guarded_docker_command(
+            pack_proc = run_guarded_docker_command(
                 ["exec", name, "sh", "-c", pack_command],
                 timeout_seconds=limits.timeout_seconds,
+                check=False,
             )
+            if pack_proc.returncode != 0:
+                output = (pack_proc.stdout + "\n" + pack_proc.stderr).strip()
+                raise RuntimeError("Paketo pack build failed: " + output[-4000:])
             self._export_image(name, image_tag, tar_path, limits)
             run_guarded_docker_command(["load", "-i", str(tar_path)], timeout_seconds=300)
             digest = run_guarded_docker_command(
