@@ -79,9 +79,12 @@ not used. Instead:
 
 `pack build` runs with `PACK_HOME=/tmp/.pack` and
 `XDG_CONFIG_HOME=/tmp/.config` because the container `$HOME` is read-only. The
-pinned Paketo builder is passed with `--trust-builder` (supported by `pack`
-0.40.11), and a non-zero `pack` exit raises a `RuntimeError` containing the tail
-of both `stdout` and `stderr`.
+pinned Paketo builder is passed with `--trust-builder` and
+`--docker-host inherit` (both supported by `pack` 0.40.11): inheritance forwards
+the rootless DinD `DOCKER_HOST=unix:///run/user/1000/docker.sock` into the
+lifecycle container instead of falling back to `/var/run/docker.sock`. A non-zero
+`pack` exit raises a `RuntimeError` containing the tail of both `stdout` and
+`stderr`.
 
 ## Startup diagnostics
 
