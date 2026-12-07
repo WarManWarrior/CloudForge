@@ -166,6 +166,7 @@ def test_paketo_build_streams_context_and_image_without_docker_cp(
     assert "PACK_HOME=/tmp/.pack" in pack_text
     assert "XDG_CONFIG_HOME=/tmp/.config" in pack_text
     assert "--trust-builder" in pack_text
+    assert "--docker-host inherit" in pack_text
     stream = next(
         command for command in popen if command[:3] == ["docker", "exec", "-i"]
     )

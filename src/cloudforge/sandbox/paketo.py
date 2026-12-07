@@ -293,7 +293,8 @@ class RootlessPaketoBuilder:
             pack_command = (
                 "PACK_HOME=/tmp/.pack XDG_CONFIG_HOME=/tmp/.config "
                 f"{_INNER_DOCKER} pack build {image_tag} "
-                f"--builder {self.builder} --path /workspace --trust-builder"
+                f"--builder {self.builder} --path /workspace "
+                "--trust-builder --docker-host inherit"
             )
             pack_proc = run_guarded_docker_command(
                 ["exec", name, "sh", "-c", pack_command],
