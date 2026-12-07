@@ -2,7 +2,7 @@
   "name": "corpus-nextjs",
   "version": "1.0.0",
   "private": true,
-  "scripts": {"build": "next build", "start": "next start"},
+  "scripts": {"build": "cross-env NODE_ENV=production next build", "start": "next start"},
   "dependencies": {
     "mongoose": "^8.5.0",
     "next": "^15.0.0",
@@ -12,6 +12,7 @@
   "devDependencies": {
     "@types/node": "^22.15.30",
     "@types/react": "^19.1.0",
+    "cross-env": "^7.0.3",
     "typescript": "^5.8.3"
   }
 }
