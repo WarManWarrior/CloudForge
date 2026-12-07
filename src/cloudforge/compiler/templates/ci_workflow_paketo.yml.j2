@@ -10,6 +10,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: buildpacks/github-actions/setup-pack@v5.8.0
       - run: pack build {{ image_ref | tojson }} --builder {{ builder | tojson }} --path .
