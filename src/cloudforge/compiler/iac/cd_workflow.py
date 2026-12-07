@@ -35,18 +35,18 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.9.8"
-      - uses: terraform-linters/setup-tflint@v4
+      - uses: terraform-linters/setup-tflint@v6
       - uses: bridgecrewio/checkov-action@v12
         with:
           directory: infra
           framework: terraform
           quiet: true
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{{{ vars.AWS_ROLE_ARN }}}}
           aws-region: ${{{{ env.AWS_REGION }}}}
@@ -63,18 +63,18 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.9.8"
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{{{ vars.AWS_ROLE_ARN }}}}
           aws-region: ${{{{ env.AWS_REGION }}}}
       - run: terraform -chdir="${{TF_WORKING_DIR}}" init -input=false -backend-config="bucket=${{TF_STATE_BUCKET}}" -backend-config="dynamodb_table=${{TF_STATE_LOCK_TABLE}}"
       - run: terraform -chdir="${{TF_WORKING_DIR}}" apply -input=false -auto-approve
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - run: |
           aws eks update-kubeconfig --name cloudforge-{config.environment} --region "${{AWS_REGION}}"
           helm upgrade --install {_chart_name(chart_path)} {chart_path} \\

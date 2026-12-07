@@ -26,4 +26,4 @@ def test_cd_workflow_uses_oidc_and_atomic_rollout() -> None:
     assert "checkov" in text
     assert "helm lint" in text
     assert "--atomic" in text
-    assert "aws-actions/configure-aws-credentials@v4" in text
+    assert "aws-actions/configure-aws-credentials@v6" in text
