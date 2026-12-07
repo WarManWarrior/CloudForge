@@ -8,6 +8,14 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: "127.0.0.1",
+    // Local development: the control plane runs separately on 8000. Production
+    // serves the SPA and API from the same Nginx origin, so no proxy is needed.
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:8000",
+        changeOrigin: false,
+      },
+    },
   },
   test: {
     environment: "jsdom",
