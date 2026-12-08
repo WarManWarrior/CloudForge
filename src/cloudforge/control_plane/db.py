@@ -59,6 +59,36 @@ CREATE TABLE IF NOT EXISTS aws_accounts (
 
 CREATE INDEX IF NOT EXISTS idx_aws_accounts_owner ON aws_accounts(owner_id);
 
+CREATE TABLE IF NOT EXISTS deployments (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    aws_account_id TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('dry_run', 'live')),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'compiling', 'validating', 'planned', 'applying', 'live', 'failed', 'destroying', 'destroyed')),
+    region TEXT NOT NULL,
+    cpu INTEGER NOT NULL,
+    memory INTEGER NOT NULL,
+    desired_count INTEGER NOT NULL,
+    container_port INTEGER NOT NULL,
+    health_check_path TEXT NOT NULL,
+    plan_summary_json TEXT NOT NULL DEFAULT '{}',
+    outputs_json TEXT NOT NULL DEFAULT '{}',
+    error_message TEXT,
+    last_event TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (aws_account_id) REFERENCES aws_accounts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployments_owner ON deployments(owner_id);
+CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id);
+CREATE INDEX IF NOT EXISTS idx_deployments_aws_account ON deployments(aws_account_id);
+
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -447,12 +477,23 @@ class Database:
                         "SELECT COUNT(*) AS count FROM aws_accounts WHERE status = 'verified'"
                     ).fetchone()["count"]
                 )
+            active_deployments = 0
+            deployment_table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deployments'"
+            ).fetchone()
+            if deployment_table is not None:
+                active_deployments = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS count FROM deployments WHERE status = 'live'"
+                    ).fetchone()["count"]
+                )
         return {
             "total_users": total_users,
             "active_projects": active_projects,
             "total_runs": total_runs,
             "failed_runs": failed_runs,
             "connected_aws_accounts": connected_aws_accounts,
+            "active_deployments": active_deployments,
         }
 
     def list_admin_projects(self, limit: int = 200) -> list[dict[str, Any]]:
@@ -620,6 +661,140 @@ class Database:
                 (account_id, owner_id),
             )
         return cursor.rowcount > 0
+
+    # Deployments
+    def create_deployment(
+        self,
+        project_id: str,
+        owner_id: str,
+        aws_account_id: str,
+        *,
+        mode: str,
+        region: str,
+        cpu: int,
+        memory: int,
+        desired_count: int,
+        container_port: int,
+        health_check_path: str,
+        status: str = "queued",
+        last_event: str = "Deployment queued.",
+    ) -> dict[str, Any]:
+        deployment_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO deployments "
+                "(id, project_id, owner_id, aws_account_id, mode, status, region, "
+                "cpu, memory, desired_count, container_port, health_check_path, "
+                "plan_summary_json, outputs_json, error_message, last_event, "
+                "created_at, updated_at, started_at, completed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', NULL, ?, ?, ?, NULL, NULL)",
+                (
+                    deployment_id,
+                    project_id,
+                    owner_id,
+                    aws_account_id,
+                    mode,
+                    status,
+                    region,
+                    cpu,
+                    memory,
+                    desired_count,
+                    container_port,
+                    health_check_path,
+                    last_event,
+                    now,
+                    now,
+                ),
+            )
+        return self.get_deployment(deployment_id, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def get_deployment(
+        self, deployment_id: str, owner_id: str, *, is_admin: bool = False
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            if is_admin:
+                row = conn.execute(
+                    "SELECT * FROM deployments WHERE id = ?", (deployment_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM deployments WHERE id = ? AND owner_id = ?",
+                    (deployment_id, owner_id),
+                ).fetchone()
+        return self._dict(row)
+
+    def list_deployments(
+        self,
+        owner_id: str,
+        *,
+        project_id: str | None = None,
+        is_admin: bool = False,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        values: list[Any] = []
+        if not is_admin:
+            clauses.append("owner_id = ?")
+            values.append(owner_id)
+        if project_id is not None:
+            clauses.append("project_id = ?")
+            values.append(project_id)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        values.append(limit)
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM deployments {where}ORDER BY created_at DESC LIMIT ?",
+                values,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_admin_deployments(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT d.*, p.name AS project_name, u.username AS owner_username "
+                "FROM deployments d "
+                "JOIN projects p ON p.id = d.project_id "
+                "JOIN users u ON u.id = d.owner_id "
+                "ORDER BY d.created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_deployment(
+        self,
+        deployment_id: str,
+        *,
+        status: str | None = None,
+        plan_summary_json: str | None = None,
+        outputs_json: str | None = None,
+        error_message: str | None = None,
+        clear_error: bool = False,
+        last_event: str | None = None,
+        started_at: str | None = None,
+        completed_at: str | None = None,
+    ) -> None:
+        sets = ["updated_at = ?"]
+        values: list[Any] = [utcnow_iso()]
+        for column, value in (
+            ("status", status),
+            ("plan_summary_json", plan_summary_json),
+            ("outputs_json", outputs_json),
+            ("last_event", last_event),
+            ("started_at", started_at),
+            ("completed_at", completed_at),
+        ):
+            if value is not None:
+                sets.append(f"{column} = ?")
+                values.append(value)
+        if error_message is not None:
+            sets.append("error_message = ?")
+            values.append(error_message)
+        elif clear_error:
+            sets.append("error_message = NULL")
+        values.append(deployment_id)
+        with self.connection() as conn:
+            conn.execute(f"UPDATE deployments SET {', '.join(sets)} WHERE id = ?", values)
 
     # Refresh tokens
     def create_refresh_token(self, user_id: str, token_hash: str, expires_at: str) -> None:

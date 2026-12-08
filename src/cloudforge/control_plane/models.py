@@ -365,6 +365,43 @@ class AwsOnboardingOut(BaseModel):
     template_url: str
 
 
+class DeploymentCreate(BaseModel):
+    aws_account_id: str = Field(min_length=1, max_length=64)
+    mode: Literal["dry_run", "live"] | None = None
+    cpu: int | None = Field(default=None, ge=256, le=16384)
+    memory: int | None = Field(default=None, ge=512, le=122880)
+    desired_count: int = Field(default=1, ge=1, le=10)
+    container_port: int = Field(default=8000, ge=1, le=65535)
+    health_check_path: str = Field(default="/health", min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_paths(self) -> DeploymentCreate:
+        validate_probe_path(self.health_check_path)
+        return self
+
+
+class DeploymentOut(BaseModel):
+    id: str
+    project_id: str
+    aws_account_id: str
+    mode: Literal["dry_run", "live"]
+    status: str
+    region: str
+    cpu: int
+    memory: int
+    desired_count: int
+    container_port: int
+    health_check_path: str
+    plan_summary: dict[str, Any] = Field(default_factory=dict)
+    outputs: dict[str, str] = Field(default_factory=dict)
+    error_message: str | None = None
+    last_event: str = ""
+    created_at: str
+    updated_at: str
+    started_at: str | None = None
+    completed_at: str | None = None
+
+
 class AdminUserUpdate(BaseModel):
     role: Literal["user", "admin"] | None = None
     is_active: bool | None = None

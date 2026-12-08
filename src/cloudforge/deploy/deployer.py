@@ -1,0 +1,602 @@
+"""Deployment and teardown orchestration for BYO-AWS projects.
+
+Dry-run mode is the default. It compiles and validates the Terraform bundle,
+estimates cost, and never assumes a role or mutates AWS. Live mode assumes the
+customer role, injects only temporary credentials into Terraform/Docker
+subprocesses, and records a redacted failure message for the control plane.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from cloudforge.deploy.iac_validator import ValidationReport, validate_terraform_bundle
+from cloudforge.deploy.terraform_compiler import (
+    PreflightSummary,
+    TerraformBundle,
+    build_preflight_summary,
+    compile_terraform_bundle,
+)
+
+_DEFAULT_TIMEOUT_SECONDS = 1800
+_DEFAULT_COMMAND_TIMEOUT_SECONDS = 900
+_OUTPUT_KEYS = (
+    "public_url",
+    "ecr_repository_url",
+    "ecs_cluster_name",
+    "ecs_service_name",
+)
+
+
+@dataclass(frozen=True)
+class DeploymentRequest:
+    deployment_id: str
+    project_id: str
+    project_name: str
+    aws_region: str
+    mode: str = "dry_run"
+    cpu: int | None = None
+    memory: int | None = None
+    desired_count: int = 1
+    container_port: int = 8000
+    health_check_path: str = "/health"
+    image_tag: str = "latest"
+    environment: str = "prod"
+    role_arn: str | None = None
+    external_id: str | None = None
+    aws_account_id: str | None = None
+    source_dir: Path | None = None
+    workspace_dir: Path | None = None
+    validate_external: bool = False
+    starter_credit_usd: float = 100.0
+
+
+@dataclass(frozen=True)
+class DeploymentResult:
+    status: str
+    outputs: dict[str, str] = field(default_factory=dict)
+    plan_summary: dict[str, Any] = field(default_factory=dict)
+    validation: dict[str, Any] = field(default_factory=dict)
+    log: list[str] = field(default_factory=list)
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class _CommandResult:
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+
+    @property
+    def output(self) -> str:
+        return (self.stdout + "\n" + self.stderr).strip()
+
+
+class DeploymentError(RuntimeError):
+    """A deployment step failed with a message safe to show to the owner."""
+
+
+class DeploymentRunner:
+    """Compile, validate, apply, push, and destroy a single deployment."""
+
+    def __init__(
+        self,
+        *,
+        terraform_bin: str | None = None,
+        docker_bin: str | None = None,
+        aws_bin: str | None = None,
+        timeout_seconds: int = _DEFAULT_TIMEOUT_SECONDS,
+        command_timeout_seconds: int = _DEFAULT_COMMAND_TIMEOUT_SECONDS,
+    ) -> None:
+        self.terraform_bin = terraform_bin
+        self.docker_bin = docker_bin
+        self.aws_bin = aws_bin
+        self.timeout_seconds = timeout_seconds
+        self.command_timeout_seconds = command_timeout_seconds
+
+    # ------------------------------------------------------------------
+    # Public entry points
+    # ------------------------------------------------------------------
+    def execute(self, request: DeploymentRequest) -> DeploymentResult:
+        log: list[str] = []
+        try:
+            bundle = self._compile(request)
+            workspace = self._workspace(request, bundle)
+            log.append(f"Compiled {len(bundle.files)} Terraform files in {workspace}.")
+            report = self._validate(request, workspace, bundle)
+            preflight = build_preflight_summary(
+                bundle, starter_credit_usd=request.starter_credit_usd
+            )
+            plan_summary = self._plan_summary(bundle, preflight, report, request.mode)
+            if not report.passed:
+                return DeploymentResult(
+                    status="failed",
+                    plan_summary=plan_summary,
+                    validation=report.as_dict(),
+                    log=log,
+                    error="; ".join(report.errors) or "IaC validation failed",
+                )
+            if request.mode != "live":
+                return DeploymentResult(
+                    status="planned",
+                    outputs=self._projected_outputs(bundle, request),
+                    plan_summary=plan_summary,
+                    validation=report.as_dict(),
+                    log=log + ["Dry run complete; no AWS role was assumed."],
+                )
+            return self._execute_live(request, bundle, workspace, plan_summary, log)
+        except DeploymentError as exc:
+            return DeploymentResult(
+                status="failed",
+                log=log,
+                error=self._redact(str(exc), request),
+            )
+        except Exception as exc:  # noqa: BLE001 - failures must be user-visible but redacted
+            return DeploymentResult(
+                status="failed",
+                log=log,
+                error=self._redact(
+                    f"Deployment failed: {type(exc).__name__}", request
+                ),
+            )
+
+    def destroy(self, request: DeploymentRequest) -> DeploymentResult:
+        """Tear down a live deployment with its own Terraform state."""
+        log: list[str] = []
+        try:
+            if request.mode != "live":
+                raise DeploymentError("Only live deployments can be destroyed.")
+            if not request.role_arn or not request.external_id:
+                raise DeploymentError("The deployment has no AWS role to assume.")
+            bundle = self._compile(request)
+            workspace = self._workspace(request, bundle)
+            if not (workspace / "terraform.tfstate").is_file():
+                # A destroy with no state is reported as complete: there is
+                # nothing Terraform owns for this deployment any more.
+                return DeploymentResult(
+                    status="destroyed",
+                    plan_summary={"mode": request.mode, "terraform_state": "absent"},
+                    log=log + ["No Terraform state found; nothing to destroy."],
+                )
+            credentials = self._assume_role(request)
+            env = self._aws_env(request, credentials)
+            log.append("Assuming customer role for teardown.")
+            if not (workspace / ".terraform").is_dir():
+                self._terraform(
+                    ["init", "-backend=false", "-input=false", "-no-color"],
+                    workspace,
+                    env,
+                    log,
+                    "terraform init",
+                )
+            self._terraform(
+                ["destroy", "-auto-approve", "-input=false", "-no-color"],
+                workspace,
+                env,
+                log,
+                "terraform destroy",
+            )
+            return DeploymentResult(
+                status="destroyed",
+                outputs={},
+                plan_summary={"mode": request.mode, "terraform_state": "destroyed"},
+                log=log,
+            )
+        except DeploymentError as exc:
+            return DeploymentResult(
+                status="failed",
+                log=log,
+                error=self._redact(str(exc), request),
+            )
+        except Exception as exc:  # noqa: BLE001 - keep secrets and tracebacks server-side
+            return DeploymentResult(
+                status="failed",
+                log=log,
+                error=self._redact(f"Teardown failed: {type(exc).__name__}", request),
+            )
+
+    # ------------------------------------------------------------------
+    # Compilation and validation
+    # ------------------------------------------------------------------
+    def _compile(self, request: DeploymentRequest) -> TerraformBundle:
+        return compile_terraform_bundle(
+            project_name=request.project_name,
+            project_id=request.project_id,
+            deployment_id=request.deployment_id,
+            aws_region=request.aws_region,
+            cpu=request.cpu,
+            memory=request.memory,
+            desired_count=request.desired_count,
+            container_port=request.container_port,
+            health_check_path=request.health_check_path,
+            image_tag=request.image_tag,
+            environment=request.environment,
+        )
+
+    def _workspace(
+        self, request: DeploymentRequest, bundle: TerraformBundle
+    ) -> Path:
+        if request.workspace_dir is not None:
+            root = Path(request.workspace_dir)
+        else:
+            root = Path(tempfile.mkdtemp(prefix=f"cloudforge-deploy-{bundle.name_prefix}-"))
+        root.mkdir(parents=True, exist_ok=True)
+        for relative, content in bundle.files.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        return root
+
+    def _validate(
+        self,
+        request: DeploymentRequest,
+        workspace: Path,
+        bundle: TerraformBundle,
+    ) -> ValidationReport:
+        return validate_terraform_bundle(
+            bundle.files,
+            working_dir=workspace,
+            run_external=request.validate_external or request.mode == "live",
+            terraform_bin=self.terraform_bin,
+            timeout=self.command_timeout_seconds,
+        )
+
+    @staticmethod
+    def _plan_summary(
+        bundle: TerraformBundle,
+        preflight: PreflightSummary,
+        report: ValidationReport,
+        mode: str,
+    ) -> dict[str, Any]:
+        return {
+            "mode": mode,
+            "name_prefix": bundle.name_prefix,
+            "region": bundle.aws_region,
+            "cpu": bundle.cpu,
+            "memory": bundle.memory,
+            "desired_count": bundle.desired_count,
+            "estimated_monthly_usd": preflight.estimated_monthly_usd,
+            "starter_credit_usd": preflight.starter_credit_usd,
+            "remaining_starter_credit_usd": preflight.remaining_starter_credit_usd,
+            "within_starter_credits": preflight.within_starter_credits,
+            "resources": preflight.resources,
+            "data_sources": preflight.data_sources,
+            "notes": preflight.notes,
+            "validation": report.as_dict(),
+        }
+
+    @staticmethod
+    def _projected_outputs(
+        bundle: TerraformBundle, request: DeploymentRequest
+    ) -> dict[str, str]:
+        account = request.aws_account_id or "<account-id>"
+        outputs = {
+            "public_url": "",
+            "ecr_repository_url": (
+                f"{account}.dkr.ecr.{bundle.aws_region}.amazonaws.com/"
+                f"{bundle.name_prefix}"
+            ),
+            "ecs_cluster_name": bundle.name_prefix,
+            "ecs_service_name": bundle.name_prefix,
+        }
+        return outputs
+
+    # ------------------------------------------------------------------
+    # Live execution
+    # ------------------------------------------------------------------
+    def _execute_live(
+        self,
+        request: DeploymentRequest,
+        bundle: TerraformBundle,
+        workspace: Path,
+        plan_summary: dict[str, Any],
+        log: list[str],
+    ) -> DeploymentResult:
+        if not request.role_arn or not request.external_id:
+            raise DeploymentError("The deployment has no AWS role to assume.")
+        if request.source_dir is None or not Path(request.source_dir).is_dir():
+            raise DeploymentError("The project workspace is not available for image build.")
+        if not (Path(request.source_dir) / "Dockerfile").is_file():
+            raise DeploymentError("The project has no Dockerfile to build.")
+        credentials = self._assume_role(request)
+        env = self._aws_env(request, credentials)
+        log.append("Assuming customer role for deployment.")
+        self._terraform(
+            ["init", "-backend=false", "-input=false", "-no-color"],
+            workspace,
+            env,
+            log,
+            "terraform init",
+        )
+        self._terraform(
+            ["plan", "-input=false", "-no-color", "-out=terraform.tfplan"],
+            workspace,
+            env,
+            log,
+            "terraform plan",
+        )
+        self._terraform(
+            ["apply", "-auto-approve", "-input=false", "-no-color", "terraform.tfplan"],
+            workspace,
+            env,
+            log,
+            "terraform apply",
+        )
+        outputs = self._terraform_outputs(workspace, env, log)
+        missing = [key for key in _OUTPUT_KEYS if not outputs.get(key)]
+        if missing:
+            raise DeploymentError(
+                "Terraform did not return required outputs: " + ", ".join(missing)
+            )
+        self._push_image(request, outputs["ecr_repository_url"], env, log)
+        self._force_new_deployment(request, outputs, env, log)
+        return DeploymentResult(
+            status="live",
+            outputs={key: outputs[key] for key in _OUTPUT_KEYS},
+            plan_summary=plan_summary,
+            validation=plan_summary.get("validation", {}),
+            log=log,
+        )
+
+    def _assume_role(self, request: DeploymentRequest) -> dict[str, str]:
+        try:
+            import boto3
+            from botocore.exceptions import BotoCoreError, ClientError
+        except Exception as exc:  # pragma: no cover - dependency is pinned
+            raise DeploymentError("AWS SDK is unavailable.") from exc
+        try:
+            sts = boto3.client("sts", region_name=request.aws_region)
+            assumed = sts.assume_role(
+                RoleArn=request.role_arn,
+                RoleSessionName=f"cloudforge-deploy-{request.deployment_id[:8]}",
+                ExternalId=request.external_id,
+            )
+            credentials = assumed["Credentials"]
+            return {
+                "AWS_ACCESS_KEY_ID": credentials["AccessKeyId"],
+                "AWS_SECRET_ACCESS_KEY": credentials["SecretAccessKey"],
+                "AWS_SESSION_TOKEN": credentials["SessionToken"],
+            }
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "AccessDenied")
+            raise DeploymentError(f"AWS AssumeRole failed: {code}") from exc
+        except BotoCoreError as exc:
+            raise DeploymentError(
+                f"AWS AssumeRole failed: {type(exc).__name__}"
+            ) from exc
+        except KeyError as exc:
+            raise DeploymentError("AWS AssumeRole returned incomplete credentials.") from exc
+        except Exception as exc:  # noqa: BLE001 - never leak boto tracebacks
+            raise DeploymentError("AWS AssumeRole failed: unexpected error") from exc
+
+    @staticmethod
+    def _aws_env(request: DeploymentRequest, credentials: dict[str, str]) -> dict[str, str]:
+        env = dict(os.environ)
+        env.update(credentials)
+        env["AWS_DEFAULT_REGION"] = request.aws_region
+        env["AWS_REGION"] = request.aws_region
+        env["TF_IN_AUTOMATION"] = "1"
+        env["CHECKPOINT_DISABLE"] = "1"
+        return env
+
+    def _terraform(
+        self,
+        args: list[str],
+        workspace: Path,
+        env: dict[str, str],
+        log: list[str],
+        label: str,
+    ) -> _CommandResult:
+        binary = self.terraform_bin or _which("terraform") or _which("tofu")
+        if not binary:
+            raise DeploymentError("terraform/tofu not found on PATH.")
+        result = self._run_command(
+            [binary, *args],
+            cwd=workspace,
+            env=env,
+            timeout=self.timeout_seconds,
+        )
+        log.append(f"{label}: exit {result.returncode}")
+        if result.returncode != 0:
+            detail = self._redact(result.output, None)[-1200:]
+            raise DeploymentError(f"{label} failed: {detail or 'no output'}")
+        return result
+
+    def _terraform_outputs(
+        self, workspace: Path, env: dict[str, str], log: list[str]
+    ) -> dict[str, str]:
+        binary = self.terraform_bin or _which("terraform") or _which("tofu")
+        if not binary:
+            raise DeploymentError("terraform/tofu not found on PATH.")
+        result = self._run_command(
+            [binary, "output", "-json", "-no-color"],
+            cwd=workspace,
+            env=env,
+            timeout=self.command_timeout_seconds,
+        )
+        log.append(f"terraform output: exit {result.returncode}")
+        if result.returncode != 0:
+            raise DeploymentError(
+                "terraform output failed: " + self._redact(result.output, None)[-1200:]
+            )
+        try:
+            raw = json.loads(result.stdout or "{}")
+        except json.JSONDecodeError as exc:
+            raise DeploymentError("terraform output was not valid JSON.") from exc
+        return {
+            key: str(value.get("value", "")) if isinstance(value, dict) else str(value)
+            for key, value in raw.items()
+        }
+
+    def _push_image(
+        self,
+        request: DeploymentRequest,
+        repository_url: str,
+        env: dict[str, str],
+        log: list[str],
+    ) -> None:
+        if request.source_dir is None:
+            raise DeploymentError("The project workspace is not available.")
+        docker = self.docker_bin or _which("docker")
+        aws = self.aws_bin or _which("aws")
+        if not docker:
+            raise DeploymentError("docker not found on PATH.")
+        if not aws:
+            raise DeploymentError("aws CLI not found on PATH.")
+        registry = repository_url.split("/", 1)[0]
+        login = self._run_command(
+            [aws, "ecr", "get-login-password", "--region", request.aws_region],
+            cwd=Path(request.source_dir),
+            env=env,
+            timeout=self.command_timeout_seconds,
+        )
+        if login.returncode != 0:
+            raise DeploymentError(
+                "ECR login token request failed: "
+                + self._redact(login.output, request)[-1200:]
+            )
+        auth = self._run_command(
+            [docker, "login", "--username", "AWS", "--password-stdin", registry],
+            cwd=Path(request.source_dir),
+            env=env,
+            timeout=self.command_timeout_seconds,
+            input_text=login.stdout.strip(),
+        )
+        log.append(f"ecr login: exit {auth.returncode}")
+        if auth.returncode != 0:
+            raise DeploymentError(
+                "ECR login failed: " + self._redact(auth.output, request)[-1200:]
+            )
+        image = f"{repository_url}:{request.image_tag}"
+        build = self._run_command(
+            [
+                docker,
+                "build",
+                "--platform",
+                "linux/amd64",
+                "-t",
+                image,
+                str(request.source_dir),
+            ],
+            cwd=Path(request.source_dir),
+            env=env,
+            timeout=self.timeout_seconds,
+        )
+        log.append(f"docker build: exit {build.returncode}")
+        if build.returncode != 0:
+            raise DeploymentError(
+                "Docker build failed: " + self._redact(build.output, request)[-1200:]
+            )
+        push = self._run_command(
+            [docker, "push", image],
+            cwd=Path(request.source_dir),
+            env=env,
+            timeout=self.timeout_seconds,
+        )
+        log.append(f"docker push: exit {push.returncode}")
+        if push.returncode != 0:
+            raise DeploymentError(
+                "Docker push failed: " + self._redact(push.output, request)[-1200:]
+            )
+
+    def _force_new_deployment(
+        self,
+        request: DeploymentRequest,
+        outputs: dict[str, str],
+        env: dict[str, str],
+        log: list[str],
+    ) -> None:
+        aws = self.aws_bin or _which("aws")
+        if not aws:
+            raise DeploymentError("aws CLI not found on PATH.")
+        result = self._run_command(
+            [
+                aws,
+                "ecs",
+                "update-service",
+                "--cluster",
+                outputs["ecs_cluster_name"],
+                "--service",
+                outputs["ecs_service_name"],
+                "--force-new-deployment",
+                "--region",
+                request.aws_region,
+            ],
+            cwd=Path(request.source_dir or "."),
+            env=env,
+            timeout=self.command_timeout_seconds,
+        )
+        log.append(f"ecs update-service: exit {result.returncode}")
+        if result.returncode != 0:
+            raise DeploymentError(
+                "ECS force deployment failed: "
+                + self._redact(result.output, request)[-1200:]
+            )
+
+    # ------------------------------------------------------------------
+    # Process and secret hygiene
+    # ------------------------------------------------------------------
+    def _run_command(
+        self,
+        command: list[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        timeout: int,
+        input_text: str | None = None,
+    ) -> _CommandResult:
+        try:
+            proc = subprocess.run(
+                command,
+                cwd=str(cwd),
+                env=env,
+                input=input_text,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except FileNotFoundError:
+            return _CommandResult(127, "", f"{command[0]} not found")
+        except subprocess.TimeoutExpired:
+            return _CommandResult(124, "", f"{command[0]} timed out")
+        except OSError as exc:
+            return _CommandResult(126, "", f"{command[0]} failed: {type(exc).__name__}")
+        return _CommandResult(proc.returncode, proc.stdout or "", proc.stderr or "")
+
+    @staticmethod
+    def _redact(text: str, request: DeploymentRequest | None) -> str:
+        redacted = _HARDCODED_KEY_RE.sub("***REDACTED***", text)
+        if request is not None:
+            for value in (request.role_arn, request.external_id):
+                if value and len(value) >= 8:
+                    redacted = redacted.replace(value, "***REDACTED***")
+        redacted = re.sub(
+            r"(?i)(aws_secret_access_key|aws_session_token|password)\s*[=:]\s*\S+",
+            r"\1=***REDACTED***",
+            redacted,
+        )
+        return redacted[:4000]
+
+
+_HARDCODED_KEY_RE = re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
+
+
+def _which(name: str) -> str | None:
+    return shutil.which(name)
+
+
+__all__ = [
+    "DeploymentError",
+    "DeploymentRequest",
+    "DeploymentResult",
+    "DeploymentRunner",
+]

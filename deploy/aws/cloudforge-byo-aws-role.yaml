@@ -75,6 +75,9 @@ Resources:
                   - ecs:UpdateService
                   - ecs:DeleteService
                   - ecs:DescribeServices
+                  - ecs:ListTagsForResource
+                  - ecs:TagResource
+                  - ecs:UntagResource
                 Resource:
                   - !Sub "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:cluster/cloudforge-*"
                   - !Sub "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:service/cloudforge-*/cloudforge-*"
@@ -98,6 +101,23 @@ Resources:
                   - !Sub "arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:loadbalancer/app/cloudforge-*/*"
                   - !Sub "arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:targetgroup/cloudforge-*/*"
                   - !Sub "arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:listener/app/cloudforge-*/*"
+              - Sid: LoadBalancerReadOnly
+                Effect: Allow
+                Action:
+                  - elasticloadbalancing:Describe*
+                Resource: "*"
+              - Sid: LoadBalancerTagging
+                Effect: Allow
+                Action:
+                  - elasticloadbalancing:AddTags
+                  - elasticloadbalancing:RemoveTags
+                  - elasticloadbalancing:ModifyTargetGroup
+                  - elasticloadbalancing:ModifyTargetGroupAttributes
+                  - elasticloadbalancing:ModifyLoadBalancerAttributes
+                Resource:
+                  - !Sub "arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:loadbalancer/app/cloudforge-*/*"
+                  - !Sub "arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:targetgroup/cloudforge-*/*"
+                  - !Sub "arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:listener/app/cloudforge-*/*"
               - Sid: CloudWatchLogs
                 Effect: Allow
                 Action:
@@ -107,7 +127,31 @@ Resources:
                   - logs:CreateLogStream
                   - logs:PutLogEvents
                   - logs:DescribeLogStreams
-                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/cloudforge/*"
+                  - logs:PutRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                  - logs:ListTagsForResource
+                Resource:
+                  - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/cloudforge/*"
+                  - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/cloudforge-*"
+              - Sid: ManageCloudForgeTaskRoles
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:GetRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:ListInstanceProfilesForRole
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/cloudforge-*"
               - Sid: PassCloudForgeRoles
                 Effect: Allow
                 Action:

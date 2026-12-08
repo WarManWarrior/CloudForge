@@ -40,6 +40,8 @@ from cloudforge.control_plane.models import (
     ChatReplyOut,
     ChatSessionCreate,
     ChatSessionOut,
+    DeploymentCreate,
+    DeploymentOut,
     LoginRequest,
     PRCreateOut,
     PRCreateRequest,
@@ -92,6 +94,13 @@ from cloudforge.control_plane.services import (
     detect_repository,
 )
 from cloudforge.control_plane.settings import Settings
+from cloudforge.deploy.deployer import DeploymentRequest, DeploymentRunner
+from cloudforge.deploy.terraform_compiler import (
+    build_preflight_summary,
+    compile_terraform_bundle,
+    normalize_fargate_resources,
+)
+from cloudforge.sanitize import validate_probe_path
 
 logger = logging.getLogger("cloudforge.control_plane")
 
@@ -171,6 +180,198 @@ def _aws_account_out(row: dict[str, Any]) -> AwsAccountOut:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _deployment_out(row: dict[str, Any]) -> DeploymentOut:
+    try:
+        plan_summary = json.loads(row.get("plan_summary_json") or "{}")
+    except json.JSONDecodeError:
+        plan_summary = {}
+    try:
+        outputs = json.loads(row.get("outputs_json") or "{}")
+    except json.JSONDecodeError:
+        outputs = {}
+    return DeploymentOut(
+        id=row["id"],
+        project_id=row["project_id"],
+        aws_account_id=row["aws_account_id"],
+        mode=row["mode"],
+        status=row["status"],
+        region=row["region"],
+        cpu=row["cpu"],
+        memory=row["memory"],
+        desired_count=row["desired_count"],
+        container_port=row["container_port"],
+        health_check_path=row["health_check_path"],
+        plan_summary=plan_summary,
+        outputs=outputs,
+        error_message=row.get("error_message"),
+        last_event=row.get("last_event", ""),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        started_at=row.get("started_at"),
+        completed_at=row.get("completed_at"),
+    )
+
+
+def _project_environment(project: dict[str, Any]) -> str:
+    try:
+        config = json.loads(project.get("iac_config_json") or "{}")
+    except json.JSONDecodeError:
+        config = {}
+    environment = config.get("environment", "prod")
+    return environment if environment in {"dev", "staging", "prod"} else "prod"
+
+
+def _deployment_request(
+    settings: Settings,
+    deployment: dict[str, Any],
+    project: dict[str, Any],
+    account: dict[str, Any],
+) -> DeploymentRequest:
+    return DeploymentRequest(
+        deployment_id=deployment["id"],
+        project_id=project["id"],
+        project_name=project["name"],
+        aws_region=account["region"],
+        mode=deployment["mode"],
+        cpu=deployment["cpu"],
+        memory=deployment["memory"],
+        desired_count=deployment["desired_count"],
+        container_port=deployment["container_port"],
+        health_check_path=deployment["health_check_path"],
+        environment=_project_environment(project),
+        role_arn=account.get("role_arn"),
+        external_id=account.get("external_id"),
+        aws_account_id=account.get("aws_account_id"),
+        source_dir=Path(settings.workspace_root) / project["id"],
+        workspace_dir=Path(settings.deploy_workspace_root) / deployment["id"],
+        validate_external=(
+            settings.deploy_external_validation and deployment["mode"] == "dry_run"
+        ),
+        starter_credit_usd=settings.deploy_starter_credits_usd,
+    )
+
+
+def _complete_deployment(
+    database: Database,
+    deployment_id: str,
+    result: Any,
+    *,
+    success_event: str,
+) -> None:
+    error = result.error
+    last_event = success_event if error is None else (error or "Deployment failed.")
+    database.update_deployment(
+        deployment_id,
+        status=result.status,
+        plan_summary_json=json.dumps(result.plan_summary, sort_keys=True),
+        outputs_json=json.dumps(result.outputs, sort_keys=True),
+        error_message=error,
+        clear_error=error is None,
+        last_event=last_event[:500],
+        completed_at=utcnow_iso(),
+    )
+
+
+def _execute_deployment(app: FastAPI, deployment_id: str, user: dict[str, Any]) -> None:
+    database: Database = app.state.db
+    settings: Settings = app.state.settings
+
+    def fail(message: str) -> None:
+        database.update_deployment(
+            deployment_id,
+            status="failed",
+            error_message=message,
+            last_event=message[:500],
+            completed_at=utcnow_iso(),
+        )
+
+    deployment = database.get_deployment(deployment_id, user["id"], is_admin=True)
+    if deployment is None:
+        return
+    project = database.get_project(
+        deployment["project_id"], deployment["owner_id"], is_admin=True
+    )
+    if project is None:
+        fail("Project not found for deployment.")
+        return
+    account = database.get_aws_account(
+        deployment["aws_account_id"], deployment["owner_id"]
+    )
+    if account is None or account.get("role_arn") is None:
+        fail("AWS account not found for deployment.")
+        return
+    database.update_deployment(
+        deployment_id,
+        status="compiling",
+        last_event="Compiling and validating the Terraform bundle.",
+        started_at=utcnow_iso(),
+        clear_error=True,
+    )
+    try:
+        request = _deployment_request(settings, deployment, project, account)
+        runner: DeploymentRunner = app.state.deployment_runner
+        result = runner.execute(request)
+        _complete_deployment(
+            database,
+            deployment_id,
+            result,
+            success_event=(
+                "Deployment is live."
+                if result.status == "live"
+                else "Dry run complete; review the plan before going live."
+            ),
+        )
+    except Exception:  # noqa: BLE001 - background task must persist a failure
+        logger.exception("deployment execution failed", extra={"deployment_id": deployment_id})
+        fail("Deployment failed unexpectedly. Use the deployment id when requesting support.")
+
+
+def _destroy_deployment(app: FastAPI, deployment_id: str, user: dict[str, Any]) -> None:
+    database: Database = app.state.db
+    settings: Settings = app.state.settings
+
+    def fail(message: str) -> None:
+        database.update_deployment(
+            deployment_id,
+            status="failed",
+            error_message=message,
+            last_event=message[:500],
+            completed_at=utcnow_iso(),
+        )
+
+    deployment = database.get_deployment(deployment_id, user["id"], is_admin=True)
+    if deployment is None:
+        return
+    project = database.get_project(
+        deployment["project_id"], deployment["owner_id"], is_admin=True
+    )
+    account = database.get_aws_account(
+        deployment["aws_account_id"], deployment["owner_id"]
+    )
+    if project is None or account is None or account.get("role_arn") is None:
+        fail("Project or AWS account is no longer available.")
+        return
+    database.update_deployment(
+        deployment_id,
+        status="destroying",
+        last_event="Tearing down AWS resources.",
+        clear_error=True,
+    )
+    try:
+        request = _deployment_request(settings, deployment, project, account)
+        runner: DeploymentRunner = app.state.deployment_runner
+        result = runner.destroy(request)
+        _complete_deployment(
+            database,
+            deployment_id,
+            result,
+            success_event="Deployment resources were destroyed.",
+        )
+    except Exception:  # noqa: BLE001 - background task must persist a failure
+        logger.exception("deployment teardown failed", extra={"deployment_id": deployment_id})
+        fail("Teardown failed unexpectedly. Use the deployment id when requesting support.")
 
 
 def _cloudformation_quick_create_url(
@@ -478,6 +679,7 @@ def create_app(
     db: Database | None = None,
     runner_client: Any | None = None,
     chat_provider: ChatProvider | None = None,
+    deployment_runner: Any | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.validate()
@@ -495,6 +697,10 @@ def create_app(
     app.state.rate_limiter = RateLimiter()
     app.state.runner_client = runner_client or HttpRunnerClient(settings)
     app.state.chat_provider = chat_provider or build_provider(settings)
+    app.state.deployment_runner = deployment_runner or DeploymentRunner(
+        terraform_bin=settings.deploy_terraform_bin,
+        timeout_seconds=settings.deploy_timeout_seconds,
+    )
     app.state.clone_repository = clone_repository
     app.state.pr_service = GitHubPRService()
 
@@ -826,6 +1032,217 @@ def create_app(
         if not database.delete_aws_account(account_id, user["id"]):
             raise HTTPException(status_code=404, detail="AWS account not found")
         return {"status": "deleted"}
+
+    @app.get("/api/projects/{project_id}/deployments/preflight")
+    def deployment_preflight(
+        project_id: str,
+        user: UserDep,
+        deployment_id: str | None = Query(default=None, max_length=128),
+        cpu: int | None = Query(default=None, ge=256, le=16384),
+        memory: int | None = Query(default=None, ge=512, le=122880),
+        desired_count: int = Query(default=1, ge=1, le=10),
+        container_port: int = Query(default=8000, ge=1, le=65535),
+        health_check_path: str = Query(default="/health", min_length=1, max_length=200),
+    ) -> dict[str, Any]:
+        project = _project_or_404(database, project_id, user)
+        try:
+            validate_probe_path(health_check_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if cpu is not None and memory is None:
+            resolved_cpu, resolved_memory = normalize_fargate_resources(cpu, None)
+        else:
+            resolved_cpu, resolved_memory = normalize_fargate_resources(
+                cpu if cpu is not None else settings.deploy_default_cpu,
+                memory if memory is not None else settings.deploy_default_memory,
+            )
+        try:
+            iac_config = json.loads(project.get("iac_config_json") or "{}")
+        except json.JSONDecodeError:
+            iac_config = {}
+        bundle = compile_terraform_bundle(
+            project_name=project["name"],
+            project_id=project["id"],
+            deployment_id=deployment_id or project["id"],
+            aws_region=iac_config.get("aws_region", "us-east-1"),
+            cpu=resolved_cpu,
+            memory=resolved_memory,
+            desired_count=desired_count,
+            container_port=container_port,
+            health_check_path=health_check_path,
+            environment=iac_config.get("environment", "prod"),
+        )
+        return build_preflight_summary(
+            bundle, starter_credit_usd=settings.deploy_starter_credits_usd
+        ).as_dict()
+
+    @app.post(
+        "/api/projects/{project_id}/deployments",
+        response_model=DeploymentOut,
+        status_code=202,
+    )
+    def create_deployment(
+        project_id: str,
+        payload: DeploymentCreate,
+        background_tasks: BackgroundTasks,
+        request: Request,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> DeploymentOut:
+        project = _project_or_404(database, project_id, user)
+        if project["status"] != "ready":
+            raise HTTPException(
+                status_code=409,
+                detail="Project is not ready for deployment.",
+            )
+        account = database.get_aws_account(payload.aws_account_id, user["id"])
+        if account is None:
+            raise HTTPException(status_code=404, detail="AWS account not found")
+        if account["status"] != "verified" or not account.get("role_arn"):
+            raise HTTPException(
+                status_code=409,
+                detail="AWS account must be verified before deploying.",
+            )
+        requested_mode = payload.mode or settings.deploy_mode
+        if requested_mode == "live" and settings.deploy_mode != "live":
+            raise HTTPException(
+                status_code=409,
+                detail="Live deployments are disabled; set CLOUDFORGE_DEPLOY_MODE=live.",
+            )
+        if payload.cpu is not None and payload.memory is None:
+            cpu, memory = normalize_fargate_resources(payload.cpu, None)
+        else:
+            cpu, memory = normalize_fargate_resources(
+                payload.cpu if payload.cpu is not None else settings.deploy_default_cpu,
+                payload.memory
+                if payload.memory is not None
+                else settings.deploy_default_memory,
+            )
+        deployment = database.create_deployment(
+            project["id"],
+            user["id"],
+            account["id"],
+            mode=requested_mode,
+            region=account["region"],
+            cpu=cpu,
+            memory=memory,
+            desired_count=payload.desired_count,
+            container_port=payload.container_port,
+            health_check_path=payload.health_check_path,
+        )
+        database.log_audit(
+            user["id"],
+            "deployment.create",
+            deployment["id"],
+            request.client.host if request.client else None,
+        )
+        bundle = compile_terraform_bundle(
+            project_name=project["name"],
+            project_id=project["id"],
+            deployment_id=deployment["id"],
+            aws_region=account["region"],
+            cpu=cpu,
+            memory=memory,
+            desired_count=payload.desired_count,
+            container_port=payload.container_port,
+            health_check_path=payload.health_check_path,
+            environment=_project_environment(project),
+        )
+        preflight = build_preflight_summary(
+            bundle, starter_credit_usd=settings.deploy_starter_credits_usd
+        )
+        database.update_deployment(
+            deployment["id"],
+            plan_summary_json=json.dumps(
+                {"mode": requested_mode, **preflight.as_dict()}, sort_keys=True
+            ),
+        )
+        background_tasks.add_task(_execute_deployment, app, deployment["id"], user)
+        refreshed = database.get_deployment(
+            deployment["id"], user["id"], is_admin=True
+        )
+        return _deployment_out(refreshed or deployment)
+
+    @app.get(
+        "/api/projects/{project_id}/deployments",
+        response_model=list[DeploymentOut],
+    )
+    def list_project_deployments(
+        project_id: str, user: UserDep
+    ) -> list[DeploymentOut]:
+        _project_or_404(database, project_id, user)
+        return [
+            _deployment_out(row)
+            for row in database.list_deployments(
+                user["id"],
+                project_id=project_id,
+                is_admin=_is_admin(user),
+            )
+        ]
+
+    @app.get("/api/deployments/{deployment_id}", response_model=DeploymentOut)
+    def get_deployment(deployment_id: str, user: UserDep) -> DeploymentOut:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        return _deployment_out(row)
+
+    @app.post(
+        "/api/deployments/{deployment_id}/destroy",
+        response_model=DeploymentOut,
+        status_code=202,
+    )
+    @app.delete(
+        "/api/deployments/{deployment_id}",
+        response_model=DeploymentOut,
+        status_code=202,
+    )
+    def destroy_deployment(
+        deployment_id: str,
+        background_tasks: BackgroundTasks,
+        request: Request,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> DeploymentOut:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        if row["mode"] != "live":
+            raise HTTPException(
+                status_code=409, detail="Only live deployments can be destroyed."
+            )
+        if row["status"] in {"destroying", "destroyed"}:
+            raise HTTPException(
+                status_code=409, detail="Deployment is already being destroyed."
+            )
+        if row["status"] not in {"live", "failed"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Deployment has no live resources to destroy.",
+            )
+        database.update_deployment(
+            deployment_id,
+            status="destroying",
+            last_event="Teardown queued.",
+            clear_error=True,
+        )
+        database.log_audit(
+            user["id"],
+            "deployment.destroy",
+            deployment_id,
+            request.client.host if request.client else None,
+        )
+        background_tasks.add_task(_destroy_deployment, app, deployment_id, user)
+        updated = database.get_deployment(
+            deployment_id, user["id"], is_admin=True
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        return _deployment_out(updated)
 
     @app.post("/api/projects", response_model=ProjectOut, status_code=201)
     def create_project(
@@ -1403,6 +1820,12 @@ def create_app(
     @app.get("/api/admin/runs")
     def admin_runs(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
         return database.list_runs(admin["id"], is_admin=True)
+
+    @app.get("/api/admin/deployments")
+    def admin_deployments(
+        admin: AdminDep, _: AdminRateLimitDep
+    ) -> list[dict[str, Any]]:
+        return database.list_admin_deployments()
 
     @app.get("/api/admin/audit")
     def admin_audit(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:

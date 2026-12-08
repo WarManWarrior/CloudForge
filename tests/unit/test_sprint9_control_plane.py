@@ -1149,6 +1149,7 @@ def test_admin_overview_and_user_list_are_admin_only(tmp_path: Path) -> None:
         "total_runs": 1,
         "failed_runs": 1,
         "connected_aws_accounts": 0,
+        "active_deployments": 0,
     }
 
     users = client.get("/api/admin/users")
