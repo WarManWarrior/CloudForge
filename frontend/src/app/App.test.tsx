@@ -1,0 +1,87 @@
+import { render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+
+afterEach(() => {
+  window.history.pushState({}, "", "/");
+  vi.unstubAllGlobals();
+});
+
+describe("public routing", () => {
+  it("renders the landing page at the root instead of redirecting to login", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/auth/me") || url.includes("/api/auth/refresh")) {
+          return new Response(JSON.stringify({ detail: "Authentication required" }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("{}", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    window.history.pushState({}, "", "/");
+    render(<App />);
+    expect(
+      await screen.findByRole("heading", { name: /Your backend\. Your AWS\./i }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Get started/i })).toHaveAttribute("href", "/signup");
+    expect(screen.getAllByRole("link", { name: /Sign in/i }).some((link) => link.getAttribute("href") === "/login")).toBe(true);
+    expect(screen.getByRole("link", { name: /Operator console/i })).toHaveAttribute("href", "/admin/login");
+    expect(screen.getByRole("heading", { name: /From repository to your account/i })).toBeInTheDocument();
+  });
+
+  it("keeps the admin console out of an authenticated member session", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/auth/me") {
+        return new Response(JSON.stringify({ id: "member-1", username: "member", role: "user" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path === "/api/capabilities") {
+        return new Response(JSON.stringify({ research_ui: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ detail: "Not found" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    }));
+    window.history.pushState({}, "", "/admin");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Operator sign-in" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Admin console" })).not.toBeInTheDocument();
+  });
+
+  it("redirects member sessions from /admin to the separate operator login", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === "/api/auth/me") {
+        return new Response(JSON.stringify({ id: "member-1", username: "member", role: "user" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (path === "/api/capabilities") {
+        return new Response(JSON.stringify({ research_ui: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    window.history.pushState({}, "", "/admin");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Operator sign-in" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Admin console" })).not.toBeInTheDocument();
+  });
+});

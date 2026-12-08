@@ -191,6 +191,16 @@ def _deployment_out(row: dict[str, Any]) -> DeploymentOut:
         outputs = json.loads(row.get("outputs_json") or "{}")
     except json.JSONDecodeError:
         outputs = {}
+    try:
+        env_vars = json.loads(row.get("env_vars_json") or "{}")
+    except json.JSONDecodeError:
+        env_vars = {}
+    try:
+        logs = json.loads(row.get("logs_json") or "[]")
+    except json.JSONDecodeError:
+        logs = []
+    if not isinstance(logs, list):
+        logs = []
     return DeploymentOut(
         id=row["id"],
         project_id=row["project_id"],
@@ -203,8 +213,10 @@ def _deployment_out(row: dict[str, Any]) -> DeploymentOut:
         desired_count=row["desired_count"],
         container_port=row["container_port"],
         health_check_path=row["health_check_path"],
+        env_vars=env_vars if isinstance(env_vars, dict) else {},
         plan_summary=plan_summary,
         outputs=outputs,
+        logs=[str(line) for line in logs],
         error_message=row.get("error_message"),
         last_event=row.get("last_event", ""),
         created_at=row["created_at"],
@@ -221,6 +233,16 @@ def _project_environment(project: dict[str, Any]) -> str:
         config = {}
     environment = config.get("environment", "prod")
     return environment if environment in {"dev", "staging", "prod"} else "prod"
+
+
+def _deployment_env_vars(deployment: dict[str, Any]) -> dict[str, str]:
+    try:
+        value = json.loads(deployment.get("env_vars_json") or "{}")
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): str(item) for key, item in value.items()}
 
 
 def _deployment_request(
@@ -241,6 +263,7 @@ def _deployment_request(
         container_port=deployment["container_port"],
         health_check_path=deployment["health_check_path"],
         environment=_project_environment(project),
+        env_vars=_deployment_env_vars(deployment),
         role_arn=account.get("role_arn"),
         external_id=account.get("external_id"),
         aws_account_id=account.get("aws_account_id"),
@@ -267,6 +290,7 @@ def _complete_deployment(
         status=result.status,
         plan_summary_json=json.dumps(result.plan_summary, sort_keys=True),
         outputs_json=json.dumps(result.outputs, sort_keys=True),
+        logs_json=json.dumps(result.log, sort_keys=True),
         error_message=error,
         clear_error=error is None,
         last_event=last_event[:500],
@@ -1129,6 +1153,7 @@ def create_app(
             desired_count=payload.desired_count,
             container_port=payload.container_port,
             health_check_path=payload.health_check_path,
+            env_vars_json=json.dumps(payload.env_vars, sort_keys=True),
         )
         database.log_audit(
             user["id"],
@@ -1147,6 +1172,7 @@ def create_app(
             container_port=payload.container_port,
             health_check_path=payload.health_check_path,
             environment=_project_environment(project),
+            env_vars=payload.env_vars,
         )
         preflight = build_preflight_summary(
             bundle, starter_credit_usd=settings.deploy_starter_credits_usd
@@ -1189,13 +1215,46 @@ def create_app(
             raise HTTPException(status_code=404, detail="Deployment not found")
         return _deployment_out(row)
 
+    @app.get("/api/deployments/{deployment_id}/files")
+    def get_deployment_files(
+        deployment_id: str, user: UserDep
+    ) -> dict[str, Any]:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        project = database.get_project(
+            row["project_id"], row["owner_id"], is_admin=True
+        )
+        account = database.get_aws_account(
+            row["aws_account_id"], row["owner_id"]
+        )
+        if project is None or account is None:
+            raise HTTPException(
+                status_code=409, detail="Project or AWS account is unavailable"
+            )
+        bundle = compile_terraform_bundle(
+            project_name=project["name"],
+            project_id=project["id"],
+            deployment_id=row["id"],
+            aws_region=row["region"],
+            cpu=row["cpu"],
+            memory=row["memory"],
+            desired_count=row["desired_count"],
+            container_port=row["container_port"],
+            health_check_path=row["health_check_path"],
+            environment=_project_environment(project),
+            env_vars=_deployment_env_vars(row),
+        )
+        return {
+            "deployment_id": row["id"],
+            "name_prefix": bundle.name_prefix,
+            "files": bundle.files,
+        }
+
     @app.post(
         "/api/deployments/{deployment_id}/destroy",
-        response_model=DeploymentOut,
-        status_code=202,
-    )
-    @app.delete(
-        "/api/deployments/{deployment_id}",
         response_model=DeploymentOut,
         status_code=202,
     )
@@ -1243,6 +1302,33 @@ def create_app(
         if updated is None:
             raise HTTPException(status_code=404, detail="Deployment not found")
         return _deployment_out(updated)
+
+    @app.delete("/api/deployments/{deployment_id}")
+    def delete_deployment_record(
+        deployment_id: str,
+        request: Request,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> dict[str, str]:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        if row["status"] in {"live", "applying", "destroying"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Tear down live AWS resources before deleting this record.",
+            )
+        if not database.delete_deployment(deployment_id, row["owner_id"]):
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        database.log_audit(
+            user["id"],
+            "deployment.delete",
+            deployment_id,
+            request.client.host if request.client else None,
+        )
+        return {"status": "deleted"}
 
     @app.post("/api/projects", response_model=ProjectOut, status_code=201)
     def create_project(
@@ -1825,7 +1911,13 @@ def create_app(
     def admin_deployments(
         admin: AdminDep, _: AdminRateLimitDep
     ) -> list[dict[str, Any]]:
-        return database.list_admin_deployments()
+        rows: list[dict[str, Any]] = []
+        for row in database.list_admin_deployments():
+            item = _deployment_out(row).model_dump()
+            item["project_name"] = row.get("project_name")
+            item["owner_username"] = row.get("owner_username")
+            rows.append(item)
+        return rows
 
     @app.get("/api/admin/audit")
     def admin_audit(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:

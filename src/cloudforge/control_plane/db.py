@@ -72,8 +72,10 @@ CREATE TABLE IF NOT EXISTS deployments (
     desired_count INTEGER NOT NULL,
     container_port INTEGER NOT NULL,
     health_check_path TEXT NOT NULL,
+    env_vars_json TEXT NOT NULL DEFAULT '{}',
     plan_summary_json TEXT NOT NULL DEFAULT '{}',
     outputs_json TEXT NOT NULL DEFAULT '{}',
+    logs_json TEXT NOT NULL DEFAULT '[]',
     error_message TEXT,
     last_event TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
@@ -329,6 +331,12 @@ class Database:
             self._ensure_column(conn, "pipeline_runs", "startup_diagnostic", "TEXT")
             self._ensure_column(conn, "pipeline_runs", "diagnostic_code", "TEXT")
             self._ensure_column(conn, "artifacts", "validator_status_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(
+                conn, "deployments", "env_vars_json", "TEXT NOT NULL DEFAULT '{}'"
+            )
+            self._ensure_column(
+                conn, "deployments", "logs_json", "TEXT NOT NULL DEFAULT '[]'"
+            )
         try:
             self.path.chmod(0o600)
         except OSError:
@@ -678,6 +686,7 @@ class Database:
         health_check_path: str,
         status: str = "queued",
         last_event: str = "Deployment queued.",
+        env_vars_json: str = "{}",
     ) -> dict[str, Any]:
         deployment_id = new_id()
         now = utcnow_iso()
@@ -686,9 +695,9 @@ class Database:
                 "INSERT INTO deployments "
                 "(id, project_id, owner_id, aws_account_id, mode, status, region, "
                 "cpu, memory, desired_count, container_port, health_check_path, "
-                "plan_summary_json, outputs_json, error_message, last_event, "
+                "env_vars_json, plan_summary_json, outputs_json, logs_json, error_message, last_event, "
                 "created_at, updated_at, started_at, completed_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', NULL, ?, ?, ?, NULL, NULL)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', '[]', NULL, ?, ?, ?, NULL, NULL)",
                 (
                     deployment_id,
                     project_id,
@@ -702,6 +711,7 @@ class Database:
                     desired_count,
                     container_port,
                     health_check_path,
+                    env_vars_json,
                     last_event,
                     now,
                     now,
@@ -768,6 +778,7 @@ class Database:
         status: str | None = None,
         plan_summary_json: str | None = None,
         outputs_json: str | None = None,
+        logs_json: str | None = None,
         error_message: str | None = None,
         clear_error: bool = False,
         last_event: str | None = None,
@@ -780,6 +791,7 @@ class Database:
             ("status", status),
             ("plan_summary_json", plan_summary_json),
             ("outputs_json", outputs_json),
+            ("logs_json", logs_json),
             ("last_event", last_event),
             ("started_at", started_at),
             ("completed_at", completed_at),
@@ -795,6 +807,14 @@ class Database:
         values.append(deployment_id)
         with self.connection() as conn:
             conn.execute(f"UPDATE deployments SET {', '.join(sets)} WHERE id = ?", values)
+
+    def delete_deployment(self, deployment_id: str, owner_id: str) -> bool:
+        with self.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM deployments WHERE id = ? AND owner_id = ?",
+                (deployment_id, owner_id),
+            )
+        return cursor.rowcount > 0
 
     # Refresh tokens
     def create_refresh_token(self, user_id: str, token_hash: str, expires_at: str) -> None:

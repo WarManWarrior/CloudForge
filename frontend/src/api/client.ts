@@ -1,15 +1,26 @@
 import { z } from "zod";
 import type {
+  AdminDeployment,
+  AdminOverview,
+  AdminProject,
   AdminUser,
   Artifact,
   AuditEvent,
+  AwsAccount,
+  AwsAccountCreate,
+  AwsOnboarding,
   Capabilities,
   ChatReply,
   ChatSession,
+  Deployment,
+  DeploymentCreateInput,
+  DeploymentFiles,
   GateEvidence,
   GateSummary,
   PipelineRun,
+  PreflightSummary,
   Project,
+  RegisterInput,
   RouteIntelligenceResponse,
   Simulation,
   User,
@@ -88,19 +99,38 @@ export async function apiFetch<T>(
   return payload as T;
 }
 
+function queryString(params: Record<string, string | number | boolean | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : "";
+}
+
 export const api = {
   me: () => apiFetch<User>("/api/auth/me"),
   capabilities: () => apiFetch<Capabilities>("/api/capabilities"),
   refresh: () => apiFetch<User>("/api/auth/refresh", { method: "POST" }),
-  login: (username: string, password: string) =>
+  login: (identifier: string, password: string) =>
     apiFetch<User>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username: identifier, password }),
     }),
-  register: (username: string, password: string) =>
+  adminLogin: (identifier: string, password: string) =>
+    apiFetch<User>("/api/admin/login", {
+      method: "POST",
+      body: JSON.stringify({ username: identifier, password }),
+    }),
+  register: (input: RegisterInput) =>
     apiFetch<User>("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({
+        username: input.username,
+        email: input.email,
+        full_name: input.full_name || undefined,
+        password: input.password,
+      }),
     }),
   logout: () => apiFetch<{ status: string }>("/api/auth/logout", { method: "POST" }),
   projects: () => apiFetch<Project[]>("/api/projects"),
@@ -127,6 +157,57 @@ export const api = {
     apiFetch<GateEvidence>(
       `/api/projects/${encodeURIComponent(projectId)}/gates/${gate}`,
     ),
+  awsOnboarding: (region: string) =>
+    apiFetch<AwsOnboarding>(`/api/aws/onboarding${queryString({ region })}`),
+  awsAccounts: () => apiFetch<AwsAccount[]>("/api/aws/accounts"),
+  createAwsAccount: (body: AwsAccountCreate) =>
+    apiFetch<AwsAccount>("/api/aws/accounts", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  verifyAwsAccount: (id: string) =>
+    apiFetch<AwsAccount>(`/api/aws/accounts/${encodeURIComponent(id)}/verify`, {
+      method: "POST",
+    }),
+  disconnectAwsAccount: (id: string) =>
+    apiFetch<{ status: string }>(`/api/aws/accounts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  deploymentPreflight: (
+    projectId: string,
+    params: {
+      deployment_id?: string;
+      cpu?: number;
+      memory?: number;
+      desired_count?: number;
+      container_port?: number;
+      health_check_path?: string;
+    },
+  ) =>
+    apiFetch<PreflightSummary>(
+      `/api/projects/${encodeURIComponent(projectId)}/deployments/preflight${queryString(params)}`,
+    ),
+  createDeployment: (projectId: string, body: DeploymentCreateInput) =>
+    apiFetch<Deployment>(
+      `/api/projects/${encodeURIComponent(projectId)}/deployments`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  projectDeployments: (projectId: string) =>
+    apiFetch<Deployment[]>(
+      `/api/projects/${encodeURIComponent(projectId)}/deployments`,
+    ),
+  deployment: (id: string) =>
+    apiFetch<Deployment>(`/api/deployments/${encodeURIComponent(id)}`),
+  deploymentFiles: (id: string) =>
+    apiFetch<DeploymentFiles>(`/api/deployments/${encodeURIComponent(id)}/files`),
+  destroyDeployment: (id: string) =>
+    apiFetch<Deployment>(`/api/deployments/${encodeURIComponent(id)}/destroy`, {
+      method: "POST",
+    }),
+  deleteDeployment: (id: string) =>
+    apiFetch<{ status: string }>(`/api/deployments/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   createChatSession: (projectId: string) =>
     apiFetch<ChatSession>("/api/chat/sessions", {
       method: "POST",
@@ -157,12 +238,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  adminOverview: () => apiFetch<AdminOverview>("/api/admin/overview"),
   adminUsers: () => apiFetch<AdminUser[]>("/api/admin/users"),
   updateAdminUser: (id: string, body: { role?: string; disabled?: boolean }) =>
     apiFetch<{ status: string }>(`/api/admin/users/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+  adminProjects: () => apiFetch<AdminProject[]>("/api/admin/projects"),
+  adminDeployments: () => apiFetch<AdminDeployment[]>("/api/admin/deployments"),
   adminRuns: () => apiFetch<PipelineRun[]>("/api/admin/runs"),
   audit: () => apiFetch<AuditEvent[]>("/api/admin/audit"),
   createPr: (runId: string, githubPat: string, title: string, body: string) =>

@@ -10,6 +10,7 @@ workspace before running Terraform.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import textwrap
 from dataclasses import dataclass, field
@@ -247,6 +248,27 @@ def normalize_fargate_resources(
     return cpu, memory
 
 
+def _normalize_env_vars(env_vars: dict[str, str] | None) -> dict[str, str]:
+    if not env_vars:
+        return {}
+    if len(env_vars) > 32:
+        raise ValueError("at most 32 environment variables are allowed")
+    normalized: dict[str, str] = {}
+    for raw_key, raw_value in env_vars.items():
+        key = str(raw_key).strip()
+        value = str(raw_value)
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key):
+            raise ValueError(f"invalid environment variable name {key!r}")
+        if key == "PORT":
+            raise ValueError("PORT is managed by CloudForge")
+        if len(value) > 2048:
+            raise ValueError(f"environment variable {key} is too long")
+        if any(ord(ch) < 0x20 and ch not in "\n\t" for ch in value):
+            raise ValueError(f"environment variable {key} contains control characters")
+        normalized[key] = value
+    return normalized
+
+
 def _estimate_monthly_cost(
     cpu: int, memory: int, desired_count: int
 ) -> float:
@@ -286,6 +308,7 @@ def compile_terraform_bundle(
     log_retention_days: int = _DEFAULT_LOG_RETENTION,
     image_tag: str = _DEFAULT_IMAGE_TAG,
     environment: str = "prod",
+    env_vars: dict[str, str] | None = None,
 ) -> TerraformBundle:
     """Compile a deterministic ECS Fargate + ALB + ECR Terraform root module."""
     cpu, memory = normalize_fargate_resources(cpu, memory)
@@ -298,6 +321,19 @@ def compile_terraform_bundle(
         health_path = f"/{health_path}"
     retention = int(log_retention_days or _DEFAULT_LOG_RETENTION)
     tag = image_tag or _DEFAULT_IMAGE_TAG
+    env = _normalize_env_vars(env_vars)
+    env_items = [
+        "{\n                name  = \"PORT\"\n"
+        "                value = tostring(var.container_port)\n              }"
+    ]
+    for key, value in sorted(env.items()):
+        env_items.append(
+            "{\n"
+            f"                name  = {_hcl(key)}\n"
+            f"                value = {_hcl(value)}\n"
+            "              }"
+        )
+    env_block = "[\n              " + ",\n              ".join(env_items) + "\n            ]"
 
     versions = _clean(
         f"""
@@ -581,10 +617,7 @@ def compile_terraform_bundle(
                 protocol      = "tcp"
               }}]
 
-              environment = [{{
-                name  = "PORT"
-                value = tostring(var.container_port)
-              }}]
+              environment = {env_block}
 
               logConfiguration = {{
                 logDriver = "awslogs"
@@ -660,6 +693,20 @@ def compile_terraform_bundle(
         "variables.tf": variables,
         "main.tf": main,
         "outputs.tf": outputs,
+        "terraform.tfvars.json": json.dumps(
+            {
+                "aws_region": aws_region,
+                "container_port": port,
+                "deployment_id": deployment_id,
+                "desired_count": desired,
+                "environment": environment,
+                "image_tag": tag,
+                "project_id": project_id,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
     }
     resources, data_sources = _index_blocks(files)
     return TerraformBundle(

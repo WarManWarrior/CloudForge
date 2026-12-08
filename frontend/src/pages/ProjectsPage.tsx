@@ -1,12 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, ArrowRight, Box, Clock3, Plus, Server, Sparkles } from "lucide-react";
+import { Activity, ArrowRight, Box, Clock3, CloudCog, Plus, Rocket, Server, Sparkles } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { z } from "zod";
 import { ApiError, api } from "../api/client";
 import type { Project } from "../api/types";
 import { Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
-import { RunProgress } from "../components/RunProgress";
 import { BackingServiceBadges, TierBadge } from "../components/TierBadge";
 import { getStressProjects, StressDataSwitch, type StressMode } from "../dev/StressData";
 
@@ -34,7 +33,6 @@ export function ProjectsPage() {
   const [portOverride, setPortOverride] = useState("");
   const [healthPathOverride, setHealthPathOverride] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
-  const [activeRun, setActiveRun] = useState<string | null>(null);
 
   const createMutation = useMutation({
     mutationFn: (networkPolicyEgressAllowlist: z.infer<typeof egressListSchema>) =>
@@ -87,14 +85,6 @@ export function ProjectsPage() {
     },
   });
 
-  const runMutation = useMutation({
-    mutationFn: api.startRun,
-    onSuccess: async (run) => {
-      setActiveRun(run.id);
-      await queryClient.invalidateQueries({ queryKey: ["projects"] });
-    },
-  });
-
   function submitProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     try {
@@ -142,11 +132,16 @@ export function ProjectsPage() {
       <PageHeader
         eyebrow="Workspace"
         title="Projects"
-        description="Onboard a supported backend, follow its pipeline, and keep every artifact tied to its evidence."
+        description="Onboard a supported backend, follow its pipeline, and deploy the generated Terraform into your own AWS account."
         actions={
-          <a className="button button-secondary" href="#new-project">
-            <Plus size={16} aria-hidden="true" /> Add project
-          </a>
+          <>
+            <Link className="button button-secondary" to="/aws">
+              <CloudCog size={16} aria-hidden="true" /> Connect AWS
+            </Link>
+            <a className="button button-primary" href="#new-project">
+              <Plus size={16} aria-hidden="true" /> Add project
+            </a>
+          </>
         }
       />
 
@@ -155,8 +150,6 @@ export function ProjectsPage() {
         <SummaryCard icon={<Activity size={17} />} label="Supported backends" value="3" note="FastAPI · Flask · Express" />
         <SummaryCard icon={<Clock3 size={17} />} label="Latest evidence" value="Gate A–D" note="Source labels preserved" />
       </section>
-
-      {activeRun && <RunProgress runId={activeRun} />}
 
       <section className="section-block">
         <div className="section-heading">
@@ -180,8 +173,6 @@ export function ProjectsPage() {
               <ProjectCard
                 key={project.id}
                 project={project}
-                onRun={() => runMutation.mutate(project.id)}
-                runPending={runMutation.isPending}
               />
             ))}
           </div>
@@ -405,12 +396,8 @@ function SummaryCard({
 
 function ProjectCard({
   project,
-  onRun,
-  runPending,
 }: {
   project: Project;
-  onRun: () => void;
-  runPending: boolean;
 }) {
   const framework = project.framework ?? "Needs selection";
   const statusTone =
@@ -449,17 +436,12 @@ function ProjectCard({
         <span>{new Date(project.updated_at).toLocaleDateString()}</span>
       </div>
       <div className="project-card-actions">
-        <Link className="button button-secondary button-small" to={`/projects/${project.id}/routes`}>
-          Explore <ArrowRight size={14} aria-hidden="true" />
+        <Link className="button button-secondary button-small" to={`/projects/${project.id}`}>
+          Open project <ArrowRight size={14} aria-hidden="true" />
         </Link>
-        <Button
-          variant="ghost"
-          className="button-small"
-          onClick={onRun}
-          disabled={project.status !== "ready" || runPending}
-        >
-          Start run
-        </Button>
+        <Link className="button button-ghost button-small" to={`/projects/${project.id}/deploy`}>
+          <Rocket size={14} aria-hidden="true" /> Deploy
+        </Link>
       </div>
     </Card>
   );

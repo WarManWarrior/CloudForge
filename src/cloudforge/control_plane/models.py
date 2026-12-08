@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -373,10 +374,22 @@ class DeploymentCreate(BaseModel):
     desired_count: int = Field(default=1, ge=1, le=10)
     container_port: int = Field(default=8000, ge=1, le=65535)
     health_check_path: str = Field(default="/health", min_length=1, max_length=200)
+    env_vars: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_paths(self) -> DeploymentCreate:
         validate_probe_path(self.health_check_path)
+        if len(self.env_vars) > 32:
+            raise ValueError("at most 32 environment variables are allowed")
+        for key, value in self.env_vars.items():
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key):
+                raise ValueError(f"invalid environment variable name {key!r}")
+            if key == "PORT":
+                raise ValueError("PORT is managed by CloudForge")
+            if len(value) > 2048:
+                raise ValueError(f"environment variable {key} is too long")
+            if any(ord(ch) < 0x20 and ch not in "\n\t" for ch in value):
+                raise ValueError(f"environment variable {key} contains control characters")
         return self
 
 
@@ -392,8 +405,10 @@ class DeploymentOut(BaseModel):
     desired_count: int
     container_port: int
     health_check_path: str
+    env_vars: dict[str, str] = Field(default_factory=dict)
     plan_summary: dict[str, Any] = Field(default_factory=dict)
     outputs: dict[str, str] = Field(default_factory=dict)
+    logs: list[str] = Field(default_factory=list)
     error_message: str | None = None
     last_event: str = ""
     created_at: str

@@ -12,6 +12,7 @@ import {
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api/client";
+import { ProjectTabs } from "../components/ProjectTabs";
 import { Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 import { BackingServiceBadges, TierBadge } from "../components/TierBadge";
 
@@ -163,6 +164,7 @@ export function ArtifactsPage() {
           </span>
         }
       />
+      <ProjectTabs projectId={projectId} />
       {selectedRunData?.phase1_fallback && (
         <div className="notice notice-warning" role="status">
           Phase 1 fallback: sandbox boot failed and no calibration was measured.

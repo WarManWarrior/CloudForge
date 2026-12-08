@@ -188,7 +188,13 @@ def test_terraform_bundle_is_deterministic_and_complete() -> None:
     second = _bundle()
     assert first.files == second.files
     assert first.name_prefix == "cloudforge-demo-api-12345678"
-    assert set(first.files) == {"versions.tf", "variables.tf", "main.tf", "outputs.tf"}
+    assert set(first.files) == {
+        "versions.tf",
+        "variables.tf",
+        "main.tf",
+        "outputs.tf",
+        "terraform.tfvars.json",
+    }
     combined = "\n".join(first.files.values())
     assert 'source  = "hashicorp/aws"' in combined
     assert 'version = "~> 6.0"' in combined
@@ -618,6 +624,36 @@ def test_create_deployment_records_owner_scoped_result(
     )
 
 
+def test_deployment_env_vars_and_generated_files_endpoint(tmp_path: Path) -> None:
+    client, _runner, _db, _settings = build_client(tmp_path, aws_verify_mode="mock")
+    headers = login(client, "alice")
+    account = connect_aws(client, headers)
+    project = make_project(client, headers)
+    response = client.post(
+        f"/api/projects/{project['id']}/deployments",
+        json={
+            "aws_account_id": account["id"],
+            "env_vars": {"LOG_LEVEL": "info", "FEATURE_FLAG": "on"},
+        },
+        headers=headers,
+    )
+    assert response.status_code == 202, response.text
+    deployment = response.json()
+    assert deployment["env_vars"] == {"LOG_LEVEL": "info", "FEATURE_FLAG": "on"}
+    files = client.get(f"/api/deployments/{deployment['id']}/files")
+    assert files.status_code == 200, files.text
+    body = files.json()
+    assert set(body["files"]) == {
+        "versions.tf",
+        "variables.tf",
+        "main.tf",
+        "outputs.tf",
+        "terraform.tfvars.json",
+    }
+    assert "LOG_LEVEL" in body["files"]["main.tf"]
+    assert "info" in body["files"]["main.tf"]
+
+
 def test_live_mode_is_blocked_when_server_is_dry_run(tmp_path: Path) -> None:
     client, runner, _db, _settings = build_client(tmp_path, aws_verify_mode="mock")
     headers = login(client, "alice")
@@ -678,10 +714,11 @@ def test_destroy_requires_live_deployment_and_runs_teardown(tmp_path: Path) -> N
         headers=headers,
     )
     assert dry.status_code == 202
-    assert (
-        client.delete(f"/api/deployments/{dry.json()['id']}", headers=headers).status_code
-        == 409
+    deleted = client.delete(
+        f"/api/deployments/{dry.json()['id']}", headers=headers
     )
+    assert deleted.status_code == 200, deleted.text
+    assert client.get(f"/api/deployments/{dry.json()['id']}").status_code == 404
 
     live = client.post(
         f"/api/projects/{project['id']}/deployments",
@@ -689,8 +726,8 @@ def test_destroy_requires_live_deployment_and_runs_teardown(tmp_path: Path) -> N
         headers=headers,
     )
     assert live.status_code == 202
-    response = client.delete(
-        f"/api/deployments/{live.json()['id']}", headers=headers
+    response = client.post(
+        f"/api/deployments/{live.json()['id']}/destroy", headers=headers
     )
     assert response.status_code == 202, response.text
     assert response.json()["status"] == "destroying"
@@ -698,6 +735,10 @@ def test_destroy_requires_live_deployment_and_runs_teardown(tmp_path: Path) -> N
     assert final.status_code == 200
     assert final.json()["status"] == "destroyed"
     assert len(runner.destroyed) == 1
+    assert (
+        client.delete(f"/api/deployments/{live.json()['id']}", headers=headers).status_code
+        == 200
+    )
 
 
 def test_health_check_path_is_validated(tmp_path: Path) -> None:

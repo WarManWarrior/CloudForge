@@ -50,6 +50,7 @@ class DeploymentRequest:
     health_check_path: str = "/health"
     image_tag: str = "latest"
     environment: str = "prod"
+    env_vars: dict[str, str] = field(default_factory=dict)
     role_arn: str | None = None
     external_id: str | None = None
     aws_account_id: str | None = None
@@ -115,7 +116,7 @@ class DeploymentRunner:
             preflight = build_preflight_summary(
                 bundle, starter_credit_usd=request.starter_credit_usd
             )
-            plan_summary = self._plan_summary(bundle, preflight, report, request.mode)
+            plan_summary = self._plan_summary(bundle, preflight, report, request)
             if not report.passed:
                 return DeploymentResult(
                     status="failed",
@@ -219,6 +220,7 @@ class DeploymentRunner:
             health_check_path=request.health_check_path,
             image_tag=request.image_tag,
             environment=request.environment,
+            env_vars=request.env_vars,
         )
 
     def _workspace(
@@ -254,10 +256,10 @@ class DeploymentRunner:
         bundle: TerraformBundle,
         preflight: PreflightSummary,
         report: ValidationReport,
-        mode: str,
+        request: DeploymentRequest,
     ) -> dict[str, Any]:
         return {
-            "mode": mode,
+            "mode": request.mode,
             "name_prefix": bundle.name_prefix,
             "region": bundle.aws_region,
             "cpu": bundle.cpu,
@@ -269,6 +271,7 @@ class DeploymentRunner:
             "within_starter_credits": preflight.within_starter_credits,
             "resources": preflight.resources,
             "data_sources": preflight.data_sources,
+            "env_var_keys": sorted(request.env_vars),
             "notes": preflight.notes,
             "validation": report.as_dict(),
         }

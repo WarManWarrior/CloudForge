@@ -6,17 +6,21 @@ import { AuthProvider } from "../app/auth";
 import { AdminPage } from "./AdminPage";
 
 describe("Admin view contract", () => {
-  it("uses server-backed user, run, and audit endpoints", async () => {
+  it("loads the server-backed operator overview", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === "/api/admin/users") {
-        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
-      }
-      if (url === "/api/admin/runs") {
-        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
-      }
-      if (url === "/api/admin/audit") {
-        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      if (url === "/api/admin/overview") {
+        return new Response(
+          JSON.stringify({
+            total_users: 0,
+            active_projects: 0,
+            total_runs: 0,
+            failed_runs: 0,
+            connected_aws_accounts: 0,
+            active_deployments: 0,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -29,8 +33,13 @@ describe("Admin view contract", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByRole("heading", { name: "Admin console" })).toBeInTheDocument();
+    expect(await screen.findByText("Active deployments")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/me",
+      expect.objectContaining({ credentials: "include" }),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/admin/overview",
       expect.objectContaining({ credentials: "include" }),
     );
   });

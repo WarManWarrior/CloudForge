@@ -29,6 +29,16 @@ export interface User {
   id: string;
   username: string;
   role: Role;
+  email?: string | null;
+  full_name?: string | null;
+  is_active?: boolean;
+}
+
+export interface RegisterInput {
+  username: string;
+  email: string;
+  password: string;
+  full_name?: string;
 }
 
 export interface Capabilities {
@@ -236,7 +246,11 @@ export interface AdminUser {
   id: string;
   username: string;
   role: Role;
+  email?: string | null;
+  full_name?: string | null;
+  is_active?: boolean;
   disabled: boolean;
+  project_count?: number;
   created_at: string;
 }
 
@@ -247,4 +261,154 @@ export interface AuditEvent {
   target: string;
   ip: string | null;
   created_at: string;
+}
+
+export type AwsAccountStatus = "pending" | "verified" | "error";
+
+export interface AwsAccount {
+  id: string;
+  label: string;
+  role_arn: string | null;
+  aws_account_id: string | null;
+  region: string;
+  status: AwsAccountStatus;
+  last_error: string | null;
+  last_verified_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AwsOnboarding {
+  external_id: string;
+  region: string;
+  account_id: string;
+  cloudformation_url: string;
+  template_url: string;
+}
+
+export interface AwsAccountCreate {
+  label: string;
+  role_arn: string;
+  region: string;
+  external_id: string;
+}
+
+export type DeploymentMode = "dry_run" | "live";
+export type DeploymentStatus =
+  | "queued"
+  | "compiling"
+  | "validating"
+  | "planned"
+  | "applying"
+  | "live"
+  | "failed"
+  | "destroying"
+  | "destroyed";
+
+export interface ValidationCheck {
+  status: "passed" | "failed" | "skipped" | "unavailable";
+  output: string;
+}
+
+export interface ValidationReport {
+  status: "passed" | "failed";
+  structural: Record<string, boolean>;
+  checks: Record<string, ValidationCheck>;
+  errors: string[];
+}
+
+export interface DeploymentResource {
+  address: string;
+  kind?: string;
+}
+
+export interface PreflightSummary {
+  name_prefix: string;
+  aws_region: string;
+  resources: DeploymentResource[];
+  data_sources: string[];
+  cpu: number;
+  memory: number;
+  desired_count: number;
+  estimated_monthly_usd: number;
+  estimated_monthly_cost_usd?: number;
+  starter_credit_usd: number;
+  remaining_starter_credit_usd: number;
+  within_starter_credits: boolean;
+  credits_sufficient?: boolean;
+  notes: string[];
+}
+
+export interface DeploymentPlanSummary extends Partial<PreflightSummary> {
+  mode?: DeploymentMode;
+  env_var_keys?: string[];
+  validation?: ValidationReport;
+}
+
+export interface Deployment {
+  id: string;
+  project_id: string;
+  aws_account_id: string;
+  mode: DeploymentMode;
+  status: DeploymentStatus;
+  region: string;
+  cpu: number;
+  memory: number;
+  desired_count: number;
+  container_port: number;
+  health_check_path: string;
+  env_vars: Record<string, string>;
+  plan_summary: DeploymentPlanSummary;
+  outputs: Record<string, string>;
+  logs: string[];
+  error_message: string | null;
+  last_event: string;
+  created_at: string;
+  updated_at: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface AdminDeployment extends Deployment {
+  project_name: string;
+  owner_username: string;
+}
+
+export interface DeploymentCreateInput {
+  aws_account_id: string;
+  mode?: DeploymentMode;
+  cpu?: number;
+  memory?: number;
+  desired_count?: number;
+  container_port?: number;
+  health_check_path?: string;
+  env_vars?: Record<string, string>;
+}
+
+export interface DeploymentFiles {
+  deployment_id: string;
+  name_prefix: string;
+  files: Record<string, string>;
+}
+
+export interface AdminOverview {
+  total_users: number;
+  active_projects: number;
+  total_runs: number;
+  failed_runs: number;
+  connected_aws_accounts: number;
+  active_deployments: number;
+}
+
+export interface AdminProject {
+  id: string;
+  owner_id: string;
+  owner_username: string;
+  name: string;
+  repo_url: string;
+  framework: string | null;
+  status: string;
+  latest_run_status: string | null;
+  created_at: string;
+  updated_at: string;
 }
