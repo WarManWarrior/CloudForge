@@ -26,6 +26,7 @@ from cloudforge.control_plane.db import Database
 from cloudforge.control_plane.settings import Settings
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,64}$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?$")
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 _GIT_REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
@@ -73,6 +74,22 @@ def validate_username(username: str) -> str:
     if not _USERNAME_RE.match(cleaned):
         raise ValueError("username must be 3-64 characters using letters, numbers, '.', '_' or '-'")
     return cleaned
+
+
+def validate_email(email: str) -> str:
+    if not isinstance(email, str):
+        raise ValueError("email must be a string")
+    cleaned = email.strip().lower()
+    if len(cleaned) < 5 or len(cleaned) > 254 or not _EMAIL_RE.match(cleaned):
+        raise ValueError("invalid email address")
+    return cleaned
+
+
+def user_is_active(user: dict[str, Any]) -> bool:
+    value = user.get("is_active")
+    if value is None:
+        return not bool(user.get("disabled"))
+    return bool(int(value))
 
 
 def validate_password(password: str) -> str:
@@ -277,7 +294,7 @@ def get_current_user(request: Request) -> dict[str, Any]:
     user = _db(request).get_user_by_id(payload["sub"])
     if (
         user is None
-        or user["disabled"]
+        or not user_is_active(user)
         or user["role"] != payload["role"]
         or int(user["token_version"]) != int(payload["ver"])
     ):
@@ -378,7 +395,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         limit: int | None = None
         name = ""
-        if path.startswith("/api/auth/"):
+        if path.startswith("/api/auth/") or path == "/api/admin/login":
             limit, name = settings.auth_rate_limit, "auth"
         elif path.startswith("/api/chat/"):
             limit, name = settings.chat_rate_limit, "chat"

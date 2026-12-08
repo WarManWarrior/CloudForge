@@ -62,6 +62,8 @@ from cloudforge.control_plane.security import (
     require_csrf,
     require_user,
     set_auth_cookies,
+    user_is_active,
+    validate_email,
     validate_github_url,
     validate_message,
     validate_password,
@@ -102,7 +104,38 @@ AdminRateLimitDep = Annotated[
 
 
 def _user_out(user: dict[str, Any]) -> UserOut:
-    return UserOut(id=user["id"], username=user["username"], role=user["role"])
+    return UserOut(
+        id=user["id"],
+        username=user["username"],
+        role=user["role"],
+        email=user.get("email"),
+        full_name=user.get("full_name"),
+        is_active=user_is_active(user),
+    )
+
+
+def _clean_full_name(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        raise HTTPException(status_code=422, detail="full_name contains invalid characters")
+    return cleaned
+
+
+def _authenticate_credentials(database: Database, payload: LoginRequest) -> dict[str, Any]:
+    identifier = (payload.username or payload.email or "").strip()
+    user = database.get_user_by_login(identifier) if identifier else None
+    if user is None:
+        dummy_verify(payload.password)
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not verify_password(user["password_hash"], payload.password):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not user_is_active(user):
+        raise HTTPException(status_code=403, detail="Account is suspended")
+    return user
 
 
 def _project_out(row: dict[str, Any]) -> ProjectOut:
@@ -507,12 +540,40 @@ def create_app(
         return {"status": "accepted"}
 
     @app.post("/api/auth/register", response_model=UserOut, status_code=201)
-    def register(payload: RegisterRequest, request: Request) -> UserOut:
-        username = validate_username(payload.username)
-        password = validate_password(payload.password)
+    def register(
+        payload: RegisterRequest, response: Response, request: Request
+    ) -> UserOut:
+        try:
+            password = validate_password(payload.password)
+            email = validate_email(payload.email) if payload.email else None
+            username = validate_username(payload.username) if payload.username else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if username is None:
+            if email is None:
+                raise HTTPException(
+                    status_code=422, detail="username or email is required"
+                )
+            if len(email) > 64:
+                raise HTTPException(
+                    status_code=422,
+                    detail="email is too long for username; provide a username",
+                )
+            username = email
+        full_name = _clean_full_name(payload.full_name)
         if database.get_user_by_username(username) is not None:
             raise HTTPException(status_code=409, detail="Username already exists")
-        user = database.create_user(username, hash_password(password), "user")
+        if email is not None and database.get_user_by_email(email) is not None:
+            raise HTTPException(status_code=409, detail="Email already exists")
+        user = database.create_user(
+            username,
+            hash_password(password),
+            "user",
+            email=email,
+            full_name=full_name,
+        )
+        access, refresh, csrf = create_session_tokens(database, user, settings)
+        set_auth_cookies(response, access, refresh, csrf, settings)
         database.log_audit(
             user["id"], "user.register", username, request.client.host if request.client else None
         )
@@ -520,17 +581,27 @@ def create_app(
 
     @app.post("/api/auth/login", response_model=UserOut)
     def login(payload: LoginRequest, response: Response, request: Request) -> UserOut:
-        user = database.get_user_by_username(validate_username(payload.username))
-        if user is None:
-            dummy_verify(payload.password)
-            raise HTTPException(status_code=401, detail="Invalid credentials")
-        if user["disabled"] or not verify_password(user["password_hash"], payload.password):
-            raise HTTPException(status_code=401, detail="Invalid credentials")
+        user = _authenticate_credentials(database, payload)
         access, refresh, csrf = create_session_tokens(database, user, settings)
         set_auth_cookies(response, access, refresh, csrf, settings)
         database.log_audit(
             user["id"],
             "user.login",
+            user["username"],
+            request.client.host if request.client else None,
+        )
+        return _user_out(user)
+
+    @app.post("/api/admin/login", response_model=UserOut)
+    def admin_login(payload: LoginRequest, response: Response, request: Request) -> UserOut:
+        user = _authenticate_credentials(database, payload)
+        if user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Administrator access required")
+        access, refresh, csrf = create_session_tokens(database, user, settings)
+        set_auth_cookies(response, access, refresh, csrf, settings)
+        database.log_audit(
+            user["id"],
+            "admin.login",
             user["username"],
             request.client.host if request.client else None,
         )
@@ -549,7 +620,7 @@ def create_app(
         if datetime.fromisoformat(row["expires_at"]) <= datetime.now().astimezone():
             raise HTTPException(status_code=401, detail="Refresh token expired")
         user = database.get_user_by_id(row["user_id"])
-        if user is None or user["disabled"]:
+        if user is None or not user_is_active(user):
             raise HTTPException(status_code=401, detail="User is disabled")
         database.revoke_refresh_token(row["token_hash"])
         access, new_refresh, csrf = create_session_tokens(database, user, settings)
@@ -1096,6 +1167,10 @@ def create_app(
             messages=messages,
         )
 
+    @app.get("/api/admin/overview")
+    def admin_overview(admin: AdminDep, _: AdminRateLimitDep) -> dict[str, int]:
+        return database.admin_overview()
+
     @app.get("/api/admin/users")
     def admin_users(user: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
         return database.list_users()
@@ -1117,11 +1192,18 @@ def create_app(
                 if database.count_active_admins() <= 1:
                     raise HTTPException(status_code=409, detail="Cannot remove the last admin")
             database.update_user_role(user_id, payload.role)
-        if payload.disabled is not None:
-            if target["role"] == "admin" and payload.disabled:
+        active_change = payload.is_active
+        if active_change is None and payload.disabled is not None:
+            active_change = not payload.disabled
+        if active_change is not None:
+            if not active_change and target["id"] == admin["id"]:
+                raise HTTPException(
+                    status_code=409, detail="Cannot deactivate your own account"
+                )
+            if target["role"] == "admin" and not active_change:
                 if database.count_active_admins() <= 1:
                     raise HTTPException(status_code=409, detail="Cannot disable the last admin")
-            database.set_user_disabled(user_id, payload.disabled)
+            database.set_user_active(user_id, active_change)
         database.log_audit(
             admin["id"],
             "admin.user_update",
@@ -1129,6 +1211,10 @@ def create_app(
             request.client.host if request.client else None,
         )
         return {"status": "updated"}
+
+    @app.get("/api/admin/projects")
+    def admin_projects(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
+        return database.list_admin_projects()
 
     @app.get("/api/admin/runs")
     def admin_runs(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:

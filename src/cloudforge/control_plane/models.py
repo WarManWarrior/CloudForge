@@ -11,19 +11,37 @@ from cloudforge.sanitize import validate_port, validate_probe_path
 
 
 class RegisterRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=64)
+    username: str | None = Field(default=None, min_length=3, max_length=64)
+    email: str | None = Field(default=None, max_length=254)
     password: str = Field(min_length=12, max_length=128)
+    full_name: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def _require_username_or_email(self) -> RegisterRequest:
+        if not (self.username or self.email):
+            raise ValueError("username or email is required")
+        return self
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=64)
+    username: str | None = Field(default=None, min_length=3, max_length=254)
+    email: str | None = Field(default=None, max_length=254)
     password: str = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _require_username_or_email(self) -> LoginRequest:
+        if not (self.username or self.email):
+            raise ValueError("username or email is required")
+        return self
 
 
 class UserOut(BaseModel):
     id: str
     username: str
     role: Literal["user", "admin"]
+    email: str | None = None
+    full_name: str | None = None
+    is_active: bool = True
 
 
 class CapabilitiesOut(BaseModel):
@@ -315,6 +333,7 @@ class PRCreateOut(BaseModel):
 
 class AdminUserUpdate(BaseModel):
     role: Literal["user", "admin"] | None = None
+    is_active: bool | None = None
     disabled: bool | None = None
 
 

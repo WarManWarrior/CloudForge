@@ -21,10 +21,13 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
+    email TEXT,
+    full_name TEXT,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
     token_version INTEGER NOT NULL DEFAULT 0,
     disabled INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 
@@ -218,6 +221,20 @@ class Database:
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(_SCHEMA)
+            self._ensure_column(conn, "users", "email", "TEXT")
+            self._ensure_column(conn, "users", "full_name", "TEXT")
+            self._ensure_column(conn, "users", "disabled", "INTEGER NOT NULL DEFAULT 0")
+            is_active_added = self._ensure_column(
+                conn, "users", "is_active", "INTEGER NOT NULL DEFAULT 1"
+            )
+            if is_active_added:
+                conn.execute(
+                    "UPDATE users SET is_active = CASE WHEN disabled = 0 THEN 1 ELSE 0 END"
+                )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email "
+                "ON users(email) WHERE email IS NOT NULL"
+            )
             self._ensure_column(conn, "projects", "source_kind", "TEXT NOT NULL DEFAULT 'github'")
             self._ensure_column(conn, "projects", "builtin_app", "TEXT")
             self._ensure_column(
@@ -272,26 +289,48 @@ class Database:
     @staticmethod
     def _ensure_column(
         conn: sqlite3.Connection, table: str, column: str, declaration: str
-    ) -> None:
+    ) -> bool:
         columns = {
             row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
         }
         if column not in columns:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+            return True
+        return False
 
     @staticmethod
     def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row is not None else None
 
     # Users
-    def create_user(self, username: str, password_hash: str, role: str) -> dict[str, Any]:
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        role: str,
+        *,
+        email: str | None = None,
+        full_name: str | None = None,
+        is_active: bool = True,
+    ) -> dict[str, Any]:
         user_id = new_id()
         now = utcnow_iso()
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO users (id, username, password_hash, role, token_version, disabled, created_at) "
-                "VALUES (?, ?, ?, ?, 0, 0, ?)",
-                (user_id, username, password_hash, role, now),
+                "INSERT INTO users (id, username, email, full_name, password_hash, role, "
+                "token_version, disabled, is_active, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                (
+                    user_id,
+                    username,
+                    email,
+                    full_name,
+                    password_hash,
+                    role,
+                    int(not is_active),
+                    int(is_active),
+                    now,
+                ),
             )
         return self.get_user_by_id(user_id)  # type: ignore[return-value]
 
@@ -299,6 +338,19 @@ class Database:
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
         return self._dict(row)
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE email = ?", (email.strip().lower(),)
+            ).fetchone()
+        return self._dict(row)
+
+    def get_user_by_login(self, identifier: str) -> dict[str, Any] | None:
+        cleaned = identifier.strip().lower()
+        if "@" in cleaned:
+            return self.get_user_by_email(cleaned)
+        return self.get_user_by_username(cleaned)
 
     def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
         with self.connection() as conn:
@@ -309,9 +361,15 @@ class Database:
         with self.connection() as conn:
             conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
 
-    def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+    def set_user_active(self, user_id: str, active: bool) -> None:
         with self.connection() as conn:
-            conn.execute("UPDATE users SET disabled = ? WHERE id = ?", (int(disabled), user_id))
+            conn.execute(
+                "UPDATE users SET is_active = ?, disabled = ? WHERE id = ?",
+                (int(active), int(not active), user_id),
+            )
+
+    def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+        self.set_user_active(user_id, not disabled)
 
     def bump_token_version(self, user_id: str) -> None:
         with self.connection() as conn:
@@ -322,14 +380,70 @@ class Database:
     def count_active_admins(self) -> int:
         with self.connection() as conn:
             row = conn.execute(
-                "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND disabled = 0"
+                "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND is_active = 1"
             ).fetchone()
         return int(row["count"]) if row else 0
 
     def list_users(self, limit: int = 200) -> list[dict[str, Any]]:
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT id, username, role, disabled, created_at FROM users ORDER BY created_at LIMIT ?",
+                "SELECT u.id, u.username, u.email, u.full_name, u.role, "
+                "u.is_active, u.created_at, "
+                "(SELECT COUNT(*) FROM projects p WHERE p.owner_id = u.id) AS project_count "
+                "FROM users u ORDER BY u.created_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["is_active"] = bool(item["is_active"])
+            item["disabled"] = not item["is_active"]
+            result.append(item)
+        return result
+
+    def admin_overview(self) -> dict[str, int]:
+        with self.connection() as conn:
+            total_users = int(
+                conn.execute("SELECT COUNT(*) AS count FROM users").fetchone()["count"]
+            )
+            active_projects = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS count FROM projects WHERE status = 'ready'"
+                ).fetchone()["count"]
+            )
+            total_runs = int(
+                conn.execute("SELECT COUNT(*) AS count FROM pipeline_runs").fetchone()["count"]
+            )
+            failed_runs = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS count FROM pipeline_runs WHERE status = 'failed'"
+                ).fetchone()["count"]
+            )
+            connected_aws_accounts = 0
+            table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'aws_accounts'"
+            ).fetchone()
+            if table is not None:
+                connected_aws_accounts = int(
+                    conn.execute("SELECT COUNT(*) AS count FROM aws_accounts").fetchone()["count"]
+                )
+        return {
+            "total_users": total_users,
+            "active_projects": active_projects,
+            "total_runs": total_runs,
+            "failed_runs": failed_runs,
+            "connected_aws_accounts": connected_aws_accounts,
+        }
+
+    def list_admin_projects(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT p.id, p.owner_id, p.name, p.repo_url, p.framework, p.status, "
+                "p.created_at, p.updated_at, u.username AS owner_username, "
+                "(SELECT r.status FROM pipeline_runs r WHERE r.project_id = p.id "
+                "ORDER BY r.created_at DESC LIMIT 1) AS latest_run_status "
+                "FROM projects p JOIN users u ON u.id = p.owner_id "
+                "ORDER BY p.created_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         return [dict(row) for row in rows]

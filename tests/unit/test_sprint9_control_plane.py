@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -986,3 +987,281 @@ def test_phase1_fallback_result_is_persisted_with_redacted_diagnostic(
     assert payload["phase1_fallback"] is True
     assert payload["startup_diagnostic"] == "KeyError: DATABASE_URL\nDATABASE_URL=[REDACTED]"
     assert db.get_run(payload["id"], "alice", is_admin=True) is not None
+
+
+def test_public_registration_assigns_user_role_and_session_cookies(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    response = client.post(
+        "/api/auth/register",
+        json={
+            "username": "alice",
+            "email": "Alice@Example.com",
+            "password": PASSWORD,
+            "full_name": "Alice Example",
+            "role": "admin",
+        },
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["role"] == "user"
+    assert body["email"] == "alice@example.com"
+    assert body["full_name"] == "Alice Example"
+    assert client.cookies.get("cf_access")
+    assert client.cookies.get("cf_refresh")
+    assert client.cookies.get("cf_csrf")
+    user = db.get_user_by_username("alice")
+    assert user is not None
+    assert user["role"] == "user"
+    assert user["email"] == "alice@example.com"
+    assert user["is_active"] == 1
+    assert user["password_hash"].startswith("$argon2id$")
+    assert client.get("/api/auth/me").status_code == 200
+
+
+def test_public_registration_rejects_duplicate_username_and_email(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    first = client.post(
+        "/api/auth/register",
+        json={
+            "username": "alice",
+            "email": "alice@example.com",
+            "password": PASSWORD,
+        },
+    )
+    assert first.status_code == 201, first.text
+    duplicate_username = client.post(
+        "/api/auth/register",
+        json={"username": "alice", "password": PASSWORD},
+    )
+    assert duplicate_username.status_code == 409
+    duplicate_email = client.post(
+        "/api/auth/register",
+        json={
+            "username": "bob",
+            "email": "alice@example.com",
+            "password": PASSWORD,
+        },
+    )
+    assert duplicate_email.status_code == 409
+
+
+def test_email_only_registration_and_login(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path)
+    email = "selfserve@example.com"
+    response = client.post(
+        "/api/auth/register", json={"email": email, "password": PASSWORD}
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["username"] == email
+    client.cookies.clear()
+    login = client.post(
+        "/api/auth/login", json={"email": email, "password": PASSWORD}
+    )
+    assert login.status_code == 200, login.text
+    assert login.json()["username"] == email
+
+
+def test_admin_login_requires_admin_role(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    registered = client.post(
+        "/api/auth/register",
+        json={"username": "alice", "password": PASSWORD},
+    )
+    assert registered.status_code == 201
+    regular_admin_attempt = client.post(
+        "/api/admin/login", json={"username": "alice", "password": PASSWORD}
+    )
+    assert regular_admin_attempt.status_code == 403
+    db.create_user("admin", hash_password(PASSWORD), "admin")
+    admin_login = client.post(
+        "/api/admin/login", json={"username": "admin", "password": PASSWORD}
+    )
+    assert admin_login.status_code == 200, admin_login.text
+    assert admin_login.json()["role"] == "admin"
+    assert client.cookies.get("cf_csrf")
+    regular_login = client.post(
+        "/api/auth/login", json={"username": "alice", "password": PASSWORD}
+    )
+    assert regular_login.status_code == 200
+
+
+def test_suspended_user_login_returns_403(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    registered = client.post(
+        "/api/auth/register",
+        json={"username": "alice", "password": PASSWORD},
+    )
+    assert registered.status_code == 201
+    user = db.get_user_by_username("alice")
+    assert user is not None
+    db.set_user_active(user["id"], False)
+    client.cookies.clear()
+    assert (
+        client.post(
+            "/api/auth/login", json={"username": "alice", "password": PASSWORD}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/admin/login", json={"username": "alice", "password": PASSWORD}
+        ).status_code
+        == 403
+    )
+    db.set_user_active(user["id"], True)
+    assert (
+        client.post(
+            "/api/auth/login", json={"username": "alice", "password": PASSWORD}
+        ).status_code
+        == 200
+    )
+
+
+def test_admin_overview_and_user_list_are_admin_only(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers, name="demo")
+    started = client.post(f"/api/projects/{project['id']}/runs", headers=headers)
+    assert started.status_code == 202, started.text
+    run = started.json()
+    db.update_run(run["id"], status="failed")
+
+    assert client.get("/api/admin/overview").status_code == 403
+    assert client.get("/api/admin/users").status_code == 403
+    assert client.get("/api/admin/projects").status_code == 403
+
+    db.create_user("admin", hash_password(PASSWORD), "admin")
+    admin_login = client.post(
+        "/api/admin/login", json={"username": "admin", "password": PASSWORD}
+    )
+    assert admin_login.status_code == 200, admin_login.text
+    csrf = client.cookies.get("cf_csrf")
+    assert csrf
+
+    overview = client.get("/api/admin/overview")
+    assert overview.status_code == 200, overview.text
+    assert overview.json() == {
+        "total_users": 2,
+        "active_projects": 1,
+        "total_runs": 1,
+        "failed_runs": 1,
+        "connected_aws_accounts": 0,
+    }
+
+    users = client.get("/api/admin/users")
+    assert users.status_code == 200
+    payload = users.json()
+    assert all("password_hash" not in item for item in payload)
+    alice = next(item for item in payload if item["username"] == "alice")
+    assert alice["role"] == "user"
+    assert alice["is_active"] is True
+    assert alice["project_count"] == 1
+    admin = next(item for item in payload if item["username"] == "admin")
+    assert admin["role"] == "admin"
+    assert admin["is_active"] is True
+
+    projects = client.get("/api/admin/projects")
+    assert projects.status_code == 200
+    row = projects.json()[0]
+    assert row["owner_username"] == "alice"
+    assert row["latest_run_status"] == "failed"
+
+
+def test_admin_cannot_deactivate_self(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    admin = db.create_user("admin", hash_password(PASSWORD), "admin")
+    login_response = client.post(
+        "/api/admin/login", json={"username": "admin", "password": PASSWORD}
+    )
+    assert login_response.status_code == 200
+    headers = {"X-CSRF-Token": client.cookies.get("cf_csrf")}
+    for payload in ({"is_active": False}, {"disabled": True}):
+        response = client.patch(
+            f"/api/admin/users/{admin['id']}", json=payload, headers=headers
+        )
+        assert response.status_code == 409
+    assert db.get_user_by_id(admin["id"])["is_active"] == 1
+
+
+def test_user_schema_migration_preserves_disabled_and_adds_is_active(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+            token_version INTEGER NOT NULL DEFAULT 0,
+            disabled INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO users "
+        "(id, username, password_hash, role, token_version, disabled, created_at) "
+        "VALUES (?, ?, ?, ?, 0, 1, ?)",
+        ("legacy-id", "legacy", hash_password(PASSWORD), "user", "2026-01-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    db.initialize()
+    legacy = db.get_user_by_username("legacy")
+    assert legacy is not None
+    assert legacy["is_active"] == 0
+    assert legacy["disabled"] == 1
+    assert "email" in legacy
+    assert "full_name" in legacy
+    fresh = db.create_user("modern", hash_password(PASSWORD), "user")
+    assert fresh["is_active"] == 1
+
+
+def test_admin_can_suspend_and_reactivate_a_user(tmp_path: Path) -> None:
+    client, _app, db, _settings = build_client(tmp_path)
+    login(client, "alice")
+    alice = db.get_user_by_username("alice")
+    assert alice is not None
+    db.create_user("admin", hash_password(PASSWORD), "admin")
+    admin_login = client.post(
+        "/api/admin/login", json={"username": "admin", "password": PASSWORD}
+    )
+    assert admin_login.status_code == 200
+    headers = {"X-CSRF-Token": client.cookies.get("cf_csrf")}
+    suspended = client.patch(
+        f"/api/admin/users/{alice['id']}",
+        json={"is_active": False},
+        headers=headers,
+    )
+    assert suspended.status_code == 200, suspended.text
+    assert db.get_user_by_id(alice["id"])["is_active"] == 0
+    client.cookies.clear()
+    assert (
+        client.post(
+            "/api/auth/login", json={"username": "alice", "password": PASSWORD}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/admin/login", json={"username": "admin", "password": PASSWORD}
+        ).status_code
+        == 200
+    )
+    headers = {"X-CSRF-Token": client.cookies.get("cf_csrf")}
+    reactivated = client.patch(
+        f"/api/admin/users/{alice['id']}",
+        json={"is_active": True},
+        headers=headers,
+    )
+    assert reactivated.status_code == 200, reactivated.text
+    assert db.get_user_by_id(alice["id"])["is_active"] == 1
+    assert (
+        client.post(
+            "/api/auth/login", json={"username": "alice", "password": PASSWORD}
+        ).status_code
+        == 200
+    )
