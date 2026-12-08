@@ -41,6 +41,24 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS aws_accounts (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    role_arn TEXT,
+    aws_account_id TEXT,
+    region TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'verified', 'error')),
+    last_error TEXT,
+    last_verified_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_aws_accounts_owner ON aws_accounts(owner_id);
+
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -425,7 +443,9 @@ class Database:
             ).fetchone()
             if table is not None:
                 connected_aws_accounts = int(
-                    conn.execute("SELECT COUNT(*) AS count FROM aws_accounts").fetchone()["count"]
+                    conn.execute(
+                        "SELECT COUNT(*) AS count FROM aws_accounts WHERE status = 'verified'"
+                    ).fetchone()["count"]
                 )
         return {
             "total_users": total_users,
@@ -447,6 +467,159 @@ class Database:
                 (limit,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    # BYO-AWS accounts
+    def create_pending_aws_onboarding(
+        self, owner_id: str, region: str, external_id: str
+    ) -> dict[str, Any]:
+        account_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO aws_accounts "
+                "(id, owner_id, label, role_arn, aws_account_id, region, external_id, "
+                "status, last_error, last_verified_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, NULL, NULL, ?, ?, 'pending', NULL, NULL, ?, ?)",
+                (account_id, owner_id, "Pending connection", region, external_id, now, now),
+            )
+        return self.get_aws_account(account_id, owner_id)  # type: ignore[return-value]
+
+    def get_pending_aws_onboarding(
+        self, owner_id: str, region: str
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM aws_accounts WHERE owner_id = ? AND region = ? "
+                "AND status = 'pending' AND role_arn IS NULL "
+                "ORDER BY created_at DESC LIMIT 1",
+                (owner_id, region),
+            ).fetchone()
+        return self._dict(row)
+
+    def find_pending_aws_onboarding_by_external_id(
+        self, owner_id: str, external_id: str
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM aws_accounts WHERE owner_id = ? AND external_id = ? "
+                "AND status = 'pending' AND role_arn IS NULL "
+                "ORDER BY created_at DESC LIMIT 1",
+                (owner_id, external_id),
+            ).fetchone()
+        return self._dict(row)
+
+    def create_aws_account(
+        self,
+        owner_id: str,
+        *,
+        label: str,
+        role_arn: str,
+        aws_account_id: str,
+        region: str,
+        external_id: str,
+        status: str,
+        last_error: str | None = None,
+        last_verified_at: str | None = None,
+    ) -> dict[str, Any]:
+        account_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO aws_accounts "
+                "(id, owner_id, label, role_arn, aws_account_id, region, external_id, "
+                "status, last_error, last_verified_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    account_id,
+                    owner_id,
+                    label,
+                    role_arn,
+                    aws_account_id,
+                    region,
+                    external_id,
+                    status,
+                    last_error,
+                    last_verified_at,
+                    now,
+                    now,
+                ),
+            )
+        return self.get_aws_account(account_id, owner_id)  # type: ignore[return-value]
+
+    def update_aws_account_connection(
+        self,
+        account_id: str,
+        owner_id: str,
+        *,
+        label: str,
+        role_arn: str,
+        aws_account_id: str,
+        region: str,
+        external_id: str,
+        status: str,
+        last_error: str | None,
+        last_verified_at: str | None,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE aws_accounts SET label = ?, role_arn = ?, aws_account_id = ?, "
+                "region = ?, external_id = ?, status = ?, last_error = ?, "
+                "last_verified_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+                (
+                    label,
+                    role_arn,
+                    aws_account_id,
+                    region,
+                    external_id,
+                    status,
+                    last_error,
+                    last_verified_at,
+                    utcnow_iso(),
+                    account_id,
+                    owner_id,
+                ),
+            )
+
+    def get_aws_account(self, account_id: str, owner_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM aws_accounts WHERE id = ? AND owner_id = ?",
+                (account_id, owner_id),
+            ).fetchone()
+        return self._dict(row)
+
+    def list_aws_accounts(self, owner_id: str) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM aws_accounts WHERE owner_id = ? AND status != 'pending' "
+                "ORDER BY created_at DESC",
+                (owner_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_aws_account_verification(
+        self,
+        account_id: str,
+        owner_id: str,
+        *,
+        status: str,
+        last_error: str | None,
+        last_verified_at: str | None,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE aws_accounts SET status = ?, last_error = ?, "
+                "last_verified_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+                (status, last_error, last_verified_at, utcnow_iso(), account_id, owner_id),
+            )
+
+    def delete_aws_account(self, account_id: str, owner_id: str) -> bool:
+        with self.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM aws_accounts WHERE id = ? AND owner_id = ?",
+                (account_id, owner_id),
+            )
+        return cursor.rowcount > 0
 
     # Refresh tokens
     def create_refresh_token(self, user_id: str, token_hash: str, expires_at: str) -> None:

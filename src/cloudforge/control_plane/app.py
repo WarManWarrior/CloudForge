@@ -10,17 +10,31 @@ import shutil
 import uuid
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from cloudforge.control_plane.aws_verifier import AwsConnectionVerifier
 from cloudforge.control_plane.chat import ChatProvider, build_provider
-from cloudforge.control_plane.db import Database
+from cloudforge.control_plane.db import Database, utcnow_iso
 from cloudforge.control_plane.models import (
     AdminUserUpdate,
     ArtifactOut,
+    AwsAccountCreate,
+    AwsAccountOut,
+    AwsOnboardingOut,
     CapabilitiesOut,
     ChatMessageRequest,
     ChatReplyOut,
@@ -136,6 +150,41 @@ def _authenticate_credentials(database: Database, payload: LoginRequest) -> dict
     if not user_is_active(user):
         raise HTTPException(status_code=403, detail="Account is suspended")
     return user
+
+
+_BYO_AWS_TEMPLATE = (
+    Path(__file__).resolve().parents[3] / "deploy" / "aws" / "cloudforge-byo-aws-role.yaml"
+)
+_BYO_AWS_TEMPLATE_ENDPOINT = "/api/aws/cloudformation-template"
+
+
+def _aws_account_out(row: dict[str, Any]) -> AwsAccountOut:
+    return AwsAccountOut(
+        id=row["id"],
+        label=row["label"],
+        role_arn=row.get("role_arn"),
+        aws_account_id=row.get("aws_account_id"),
+        region=row["region"],
+        status=row["status"],
+        last_error=row.get("last_error"),
+        last_verified_at=row.get("last_verified_at"),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _cloudformation_quick_create_url(
+    settings: Settings, region: str, external_id: str
+) -> str:
+    encoded_template = quote(settings.cfn_template_url, safe="")
+    encoded_external_id = quote(external_id, safe="")
+    return (
+        f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}"
+        f"#/stacks/quickcreate?templateURL={encoded_template}"
+        f"&stackName=cloudforge-deployer"
+        f"&param_CloudForgeAccountId={settings.aws_account_id}"
+        f"&param_ExternalId={encoded_external_id}"
+    )
 
 
 def _project_out(row: dict[str, Any]) -> ProjectOut:
@@ -642,6 +691,141 @@ def create_app(
     @app.get("/api/capabilities", response_model=CapabilitiesOut)
     def capabilities(user: UserDep) -> CapabilitiesOut:
         return CapabilitiesOut(research_ui=settings.research_ui)
+
+    @app.get("/api/aws/onboarding", response_model=AwsOnboardingOut)
+    def aws_onboarding(
+        user: UserDep,
+        region: str = Query(
+            default="ap-southeast-2", pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d$"
+        ),
+    ) -> AwsOnboardingOut:
+        pending = database.get_pending_aws_onboarding(user["id"], region)
+        if pending is None:
+            external_id = f"cf-ext-{secrets.token_hex(16)}"
+            pending = database.create_pending_aws_onboarding(
+                user["id"], region, external_id
+            )
+        return AwsOnboardingOut(
+            external_id=pending["external_id"],
+            region=region,
+            account_id=settings.aws_account_id,
+            cloudformation_url=_cloudformation_quick_create_url(
+                settings, region, pending["external_id"]
+            ),
+            template_url=_BYO_AWS_TEMPLATE_ENDPOINT,
+        )
+
+    @app.get("/api/aws/cloudformation-template")
+    def aws_cloudformation_template() -> Response:
+        template = _BYO_AWS_TEMPLATE
+        if not template.is_file():
+            template = (
+                Path.cwd() / "deploy" / "aws" / "cloudforge-byo-aws-role.yaml"
+            )
+        if not template.is_file():
+            raise HTTPException(status_code=404, detail="CloudFormation template not available")
+        return Response(
+            content=template.read_text(encoding="utf-8"),
+            media_type="text/yaml",
+            headers={
+                "Content-Disposition": (
+                    'attachment; filename="cloudforge-byo-aws-role.yaml"'
+                )
+            },
+        )
+
+    @app.get("/api/aws/accounts", response_model=list[AwsAccountOut])
+    def aws_accounts(user: UserDep) -> list[AwsAccountOut]:
+        return [
+            _aws_account_out(row) for row in database.list_aws_accounts(user["id"])
+        ]
+
+    @app.post("/api/aws/accounts", response_model=AwsAccountOut, status_code=201)
+    def create_aws_account(
+        payload: AwsAccountCreate, user: UserDep, _: CsrfDep
+    ) -> AwsAccountOut:
+        aws_account_id = payload.role_arn.split(":")[4]
+        verified, error = AwsConnectionVerifier(settings.aws_verify_mode).verify(
+            payload.role_arn,
+            payload.external_id,
+            payload.region,
+            expected_account_id=aws_account_id,
+        )
+        status = "verified" if verified else "error"
+        last_verified_at = utcnow_iso() if verified else None
+        pending = database.find_pending_aws_onboarding_by_external_id(
+            user["id"], payload.external_id
+        )
+        if pending is not None:
+            database.update_aws_account_connection(
+                pending["id"],
+                user["id"],
+                label=payload.label,
+                role_arn=payload.role_arn,
+                aws_account_id=aws_account_id,
+                region=payload.region,
+                external_id=payload.external_id,
+                status=status,
+                last_error=error,
+                last_verified_at=last_verified_at,
+            )
+            row = database.get_aws_account(pending["id"], user["id"])
+        else:
+            row = database.create_aws_account(
+                user["id"],
+                label=payload.label,
+                role_arn=payload.role_arn,
+                aws_account_id=aws_account_id,
+                region=payload.region,
+                external_id=payload.external_id,
+                status=status,
+                last_error=error,
+                last_verified_at=last_verified_at,
+            )
+        if row is None:
+            raise HTTPException(status_code=500, detail="AWS account save failed")
+        return _aws_account_out(row)
+
+    @app.post(
+        "/api/aws/accounts/{account_id}/verify", response_model=AwsAccountOut
+    )
+    def verify_aws_account(
+        account_id: str, user: UserDep, _: CsrfDep
+    ) -> AwsAccountOut:
+        row = database.get_aws_account(account_id, user["id"])
+        if row is None:
+            raise HTTPException(status_code=404, detail="AWS account not found")
+        role_arn = row.get("role_arn")
+        external_id = row.get("external_id")
+        region = row.get("region")
+        if not role_arn or not external_id or not region:
+            raise HTTPException(status_code=400, detail="AWS account has no role to verify")
+        verified, error = AwsConnectionVerifier(settings.aws_verify_mode).verify(
+            role_arn,
+            external_id,
+            region,
+            expected_account_id=row.get("aws_account_id"),
+        )
+        status = "verified" if verified else "error"
+        database.update_aws_account_verification(
+            account_id,
+            user["id"],
+            status=status,
+            last_error=error,
+            last_verified_at=utcnow_iso() if verified else None,
+        )
+        updated = database.get_aws_account(account_id, user["id"])
+        if updated is None:
+            raise HTTPException(status_code=404, detail="AWS account not found")
+        return _aws_account_out(updated)
+
+    @app.delete("/api/aws/accounts/{account_id}")
+    def delete_aws_account(
+        account_id: str, user: UserDep, _: CsrfDep
+    ) -> dict[str, str]:
+        if not database.delete_aws_account(account_id, user["id"]):
+            raise HTTPException(status_code=404, detail="AWS account not found")
+        return {"status": "deleted"}
 
     @app.post("/api/projects", response_model=ProjectOut, status_code=201)
     def create_project(

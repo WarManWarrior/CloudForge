@@ -331,6 +331,40 @@ class PRCreateOut(BaseModel):
     pr_url: str
 
 
+class AwsAccountCreate(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    role_arn: str = Field(pattern=r"^arn:aws:iam::\d{12}:role/[\w+=,.@-]+$")
+    region: str = Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d$")
+    external_id: str = Field(min_length=16, max_length=128)
+
+    @model_validator(mode="after")
+    def _validate_external_id(self) -> AwsAccountCreate:
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in self.external_id):
+            raise ValueError("external_id contains invalid characters")
+        return self
+
+
+class AwsAccountOut(BaseModel):
+    id: str
+    label: str
+    role_arn: str | None
+    aws_account_id: str | None
+    region: str
+    status: Literal["pending", "verified", "error"]
+    last_error: str | None = None
+    last_verified_at: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class AwsOnboardingOut(BaseModel):
+    external_id: str
+    region: str
+    account_id: str
+    cloudformation_url: str
+    template_url: str
+
+
 class AdminUserUpdate(BaseModel):
     role: Literal["user", "admin"] | None = None
     is_active: bool | None = None

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 import yaml
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -1265,3 +1268,271 @@ def test_admin_can_suspend_and_reactivate_a_user(tmp_path: Path) -> None:
         ).status_code
         == 200
     )
+
+
+CFN_TEMPLATE = REPO_ROOT / "deploy" / "aws" / "cloudforge-byo-aws-role.yaml"
+
+
+class _CfnLoader(yaml.SafeLoader):
+    pass
+
+
+def _cfn_multi_constructor(loader, tag_suffix, node):
+    if isinstance(node, yaml.ScalarNode):
+        value = loader.construct_scalar(node)
+    elif isinstance(node, yaml.SequenceNode):
+        value = loader.construct_sequence(node)
+    else:
+        value = loader.construct_mapping(node)
+    return {f"!{tag_suffix}": value}
+
+
+_CfnLoader.add_multi_constructor("!", _cfn_multi_constructor)
+
+
+def _aws_onboarding(client: TestClient, region: str = "ap-southeast-2") -> dict:
+    response = client.get(f"/api/aws/onboarding?region={region}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+class _FakeSts:
+    def __init__(self, account: str = "123456789012", error: Exception | None = None):
+        self.account = account
+        self.error = error
+
+    def assume_role(self, **kwargs):
+        if self.error is not None:
+            raise self.error
+        return {
+            "Credentials": {
+                "AccessKeyId": "ASIAFAKE",
+                "SecretAccessKey": "fake-secret",
+                "SessionToken": "fake-session",
+            }
+        }
+
+    def get_caller_identity(self):
+        return {"Account": self.account}
+
+
+def test_byo_aws_cloudformation_template_is_valid_and_scoped() -> None:
+    template = yaml.load(CFN_TEMPLATE.read_text(encoding="utf-8"), Loader=_CfnLoader)
+    assert template["AWSTemplateFormatVersion"] == "2010-09-09"
+    assert template["Parameters"]["CloudForgeAccountId"]["AllowedPattern"] == r"^\d{12}$"
+    assert template["Parameters"]["ExternalId"]["MinLength"] == 16
+    role = template["Resources"]["CloudForgeDeployerRole"]
+    assert role["Type"] == "AWS::IAM::Role"
+    assert role["Properties"]["RoleName"] == "CloudForgeDeployerRole"
+    trust = role["Properties"]["AssumeRolePolicyDocument"]["Statement"][0]
+    assert trust["Principal"]["AWS"] == {
+        "!Sub": "arn:aws:iam::${CloudForgeAccountId}:root"
+    }
+    assert trust["Condition"]["StringEquals"]["sts:ExternalId"] == {"!Ref": "ExternalId"}
+    assert template["Outputs"]["CloudForgeRoleArn"]["Value"] == {
+        "!GetAtt": "CloudForgeDeployerRole.Arn"
+    }
+    assert template["Outputs"]["AwsAccountId"]["Value"] == {"!Ref": "AWS::AccountId"}
+    assert "cloudforge-*" in json.dumps(role["Properties"]["Policies"])
+
+
+def test_byo_aws_onboarding_builds_quick_create_url_and_serves_template(
+    tmp_path: Path,
+) -> None:
+    client, _app, _db, settings = build_client(
+        tmp_path,
+        aws_verify_mode="mock",
+        aws_account_id="123456789012",
+        cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
+    )
+    login(client, "alice")
+    body = _aws_onboarding(client)
+    assert re.fullmatch(r"cf-ext-[0-9a-f]{32}", body["external_id"])
+    assert body["account_id"] == "123456789012"
+    assert body["template_url"] == "/api/aws/cloudformation-template"
+
+    url = urlsplit(body["cloudformation_url"])
+    assert url.scheme == "https"
+    assert url.netloc == "ap-southeast-2.console.aws.amazon.com"
+    assert url.fragment.startswith("/stacks/quickcreate?")
+    params = parse_qs(url.fragment.split("?", 1)[1])
+    assert params["templateURL"] == [settings.cfn_template_url]
+    assert params["stackName"] == ["cloudforge-deployer"]
+    assert params["param_CloudForgeAccountId"] == ["123456789012"]
+    assert params["param_ExternalId"] == [body["external_id"]]
+
+    assert _aws_onboarding(client)["external_id"] == body["external_id"]
+
+    template = client.get(body["template_url"])
+    assert template.status_code == 200
+    assert template.headers["content-type"].startswith("text/yaml")
+    assert (
+        template.headers["content-disposition"]
+        == 'attachment; filename="cloudforge-byo-aws-role.yaml"'
+    )
+    assert "CloudForgeDeployerRole" in template.text
+
+
+def test_byo_aws_account_rejects_malformed_arn_and_region(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path, aws_verify_mode="mock")
+    headers = login(client, "alice")
+    external_id = "cf-ext-" + "a" * 32
+    bad_arn = client.post(
+        "/api/aws/accounts",
+        json={
+            "label": "Bad ARN",
+            "role_arn": "arn:aws:iam::123:role/cloudforge-deployer",
+            "region": "ap-southeast-2",
+            "external_id": external_id,
+        },
+        headers=headers,
+    )
+    assert bad_arn.status_code == 422
+    bad_region = client.post(
+        "/api/aws/accounts",
+        json={
+            "label": "Bad region",
+            "role_arn": "arn:aws:iam::123456789012:role/cloudforge-deployer",
+            "region": "not-a-region",
+            "external_id": external_id,
+        },
+        headers=headers,
+    )
+    assert bad_region.status_code == 422
+
+
+def test_byo_aws_account_assume_role_success(tmp_path: Path, monkeypatch) -> None:
+    client, _app, _db, _settings = build_client(tmp_path, aws_verify_mode="live")
+    headers = login(client, "alice")
+    onboarding = _aws_onboarding(client)
+    fake = _FakeSts()
+    monkeypatch.setattr(
+        "cloudforge.control_plane.aws_verifier.boto3.client",
+        lambda *args, **kwargs: fake,
+    )
+    response = client.post(
+        "/api/aws/accounts",
+        json={
+            "label": "Production",
+            "role_arn": "arn:aws:iam::123456789012:role/cloudforge-deployer",
+            "region": "ap-southeast-2",
+            "external_id": onboarding["external_id"],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "verified"
+    assert body["last_error"] is None
+    assert body["last_verified_at"] is not None
+    assert body["aws_account_id"] == "123456789012"
+    accounts = client.get("/api/aws/accounts").json()
+    assert len(accounts) == 1
+    assert accounts[0]["id"] == body["id"]
+
+
+def test_byo_aws_access_denied_is_redacted_and_can_retry(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, _app, _db, _settings = build_client(tmp_path, aws_verify_mode="live")
+    headers = login(client, "alice")
+    onboarding = _aws_onboarding(client)
+    error = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "not authorized"}},
+        "AssumeRole",
+    )
+    monkeypatch.setattr(
+        "cloudforge.control_plane.aws_verifier.boto3.client",
+        lambda *args, **kwargs: _FakeSts(error=error),
+    )
+    response = client.post(
+        "/api/aws/accounts",
+        json={
+            "label": "Denied",
+            "role_arn": "arn:aws:iam::123456789012:role/cloudforge-deployer",
+            "region": "ap-southeast-2",
+            "external_id": onboarding["external_id"],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["status"] == "error"
+    assert body["last_error"] == "AWS AssumeRole failed: AccessDenied"
+    assert "Traceback" not in body["last_error"]
+
+    monkeypatch.setattr(
+        "cloudforge.control_plane.aws_verifier.boto3.client",
+        lambda *args, **kwargs: _FakeSts(),
+    )
+    verified = client.post(
+        f"/api/aws/accounts/{body['id']}/verify", headers=headers
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["status"] == "verified"
+    assert verified.json()["last_error"] is None
+
+
+def test_byo_aws_accounts_are_owner_scoped(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(tmp_path, aws_verify_mode="mock")
+    alice_headers = login(client, "alice")
+    onboarding = _aws_onboarding(client)
+    created = client.post(
+        "/api/aws/accounts",
+        json={
+            "label": "Alice account",
+            "role_arn": "arn:aws:iam::123456789012:role/cloudforge-deployer",
+            "region": "ap-southeast-2",
+            "external_id": onboarding["external_id"],
+        },
+        headers=alice_headers,
+    )
+    assert created.status_code == 201, created.text
+    alice_account_id = created.json()["id"]
+
+    client.cookies.clear()
+    bob_headers = login(client, "bob")
+    assert client.get("/api/aws/accounts").json() == []
+    assert (
+        client.post(
+            f"/api/aws/accounts/{alice_account_id}/verify", headers=bob_headers
+        ).status_code
+        == 404
+    )
+    assert (
+        client.delete(
+            f"/api/aws/accounts/{alice_account_id}", headers=bob_headers
+        ).status_code
+        == 404
+    )
+
+
+def test_admin_overview_counts_verified_aws_accounts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, _app, db, _settings = build_client(tmp_path, aws_verify_mode="live")
+    headers = login(client, "alice")
+    onboarding = _aws_onboarding(client)
+    monkeypatch.setattr(
+        "cloudforge.control_plane.aws_verifier.boto3.client",
+        lambda *args, **kwargs: _FakeSts(),
+    )
+    created = client.post(
+        "/api/aws/accounts",
+        json={
+            "label": "Connected",
+            "role_arn": "arn:aws:iam::123456789012:role/cloudforge-deployer",
+            "region": "ap-southeast-2",
+            "external_id": onboarding["external_id"],
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    db.create_user("admin", hash_password(PASSWORD), "admin")
+    admin_login = client.post(
+        "/api/admin/login", json={"username": "admin", "password": PASSWORD}
+    )
+    assert admin_login.status_code == 200
+    overview = client.get("/api/admin/overview")
+    assert overview.status_code == 200
+    assert overview.json()["connected_aws_accounts"] == 1
