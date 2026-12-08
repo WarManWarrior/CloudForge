@@ -34,6 +34,11 @@ def _env_int(name: str, default: int) -> int:
     return int(raw) if raw not in (None, "") else default
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    return float(raw) if raw not in (None, "") else default
+
+
 def _env_secret(name: str) -> SecretStr | None:
     raw = os.getenv(name)
     return SecretStr(raw) if raw else None
@@ -95,6 +100,21 @@ class Settings(BaseModel):
     bedrock_region: str | None = None
     bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20240620-v1:0"
     admission_token: SecretStr | None = None
+    aws_account_id: str = Field(default="", pattern=r"^(?:\d{12})?$")
+    cfn_template_url: str = (
+        "https://raw.githubusercontent.com/WarManWarrior/CloudForge/main/"
+        "deploy/aws/cloudforge-byo-aws-role.yaml"
+    )
+    aws_verify_mode: Literal["live", "mock"] = "live"
+    deploy_mode: Literal["dry_run", "live"] = "dry_run"
+    deploy_workspace_root: Path = Path("var/deployments")
+    deploy_terraform_bin: str | None = None
+    deploy_timeout_seconds: int = Field(default=1800, ge=60, le=7200)
+    deploy_external_validation: bool = False
+    deploy_starter_credits_usd: float = Field(default=100.0, ge=0.0)
+    deploy_default_cpu: int = Field(default=256, ge=256, le=16384)
+    deploy_default_memory: int = Field(default=512, ge=512, le=122880)
+    deploy_default_desired_count: int = Field(default=1, ge=1, le=10)
     auth_rate_limit: int = Field(default=20, ge=1)
     chat_rate_limit: int = Field(default=30, ge=1)
     project_rate_limit: int = Field(default=10, ge=1)
@@ -220,6 +240,41 @@ class Settings(BaseModel):
                 "BEDROCK_MODEL_ID", "anthropic.claude-3-5-sonnet-20240620-v1:0"
             ),
             admission_token=_env_secret("CF_ADMISSION_TOKEN"),
+            aws_account_id=os.getenv("CLOUDFORGE_AWS_ACCOUNT_ID", "").strip(),
+            cfn_template_url=os.getenv(
+                "CLOUDFORGE_CFN_TEMPLATE_URL",
+                "https://raw.githubusercontent.com/WarManWarrior/CloudForge/main/"
+                "deploy/aws/cloudforge-byo-aws-role.yaml",
+            ).strip(),
+            aws_verify_mode=os.getenv(
+                "CLOUDFORGE_AWS_VERIFY_MODE", "live"
+            ).strip().lower(),
+            deploy_mode=os.getenv(
+                "CLOUDFORGE_DEPLOY_MODE", "dry_run"
+            ).strip().lower(),
+            deploy_workspace_root=Path(
+                os.getenv("CLOUDFORGE_DEPLOY_WORKSPACE_ROOT", "var/deployments")
+            ),
+            deploy_terraform_bin=(
+                os.getenv("CLOUDFORGE_TERRAFORM_BIN") or ""
+            ).strip()
+            or None,
+            deploy_timeout_seconds=_env_int(
+                "CLOUDFORGE_DEPLOY_TIMEOUT_SECONDS", 1800
+            ),
+            deploy_external_validation=_env_bool(
+                "CLOUDFORGE_DEPLOY_EXTERNAL_VALIDATION", False
+            ),
+            deploy_starter_credits_usd=_env_float(
+                "CLOUDFORGE_DEPLOY_STARTER_CREDITS_USD", 100.0
+            ),
+            deploy_default_cpu=_env_int("CLOUDFORGE_DEPLOY_DEFAULT_CPU", 256),
+            deploy_default_memory=_env_int(
+                "CLOUDFORGE_DEPLOY_DEFAULT_MEMORY", 512
+            ),
+            deploy_default_desired_count=_env_int(
+                "CLOUDFORGE_DEPLOY_DEFAULT_DESIRED_COUNT", 1
+            ),
             auth_rate_limit=_env_int("CLOUDFORGE_AUTH_RATE_LIMIT", 20),
             chat_rate_limit=_env_int("CLOUDFORGE_CHAT_RATE_LIMIT", 30),
             project_rate_limit=_env_int("CLOUDFORGE_PROJECT_RATE_LIMIT", 10),
@@ -287,6 +342,10 @@ class Settings(BaseModel):
                 or runner_token.lower().startswith(_WEAK_PREFIXES)
             ):
                 raise ValueError("CLOUDFORGE_RUNNER_TOKEN must be a strong 32+ byte secret")
+            if self.deploy_mode == "live" and not self.deploy_workspace_root.is_absolute():
+                raise ValueError(
+                    "CLOUDFORGE_DEPLOY_WORKSPACE_ROOT must be absolute in production"
+                )
             if not self.db_path.is_absolute():
                 raise ValueError("CLOUDFORGE_DB_PATH must be absolute in production")
             if self.chat_provider == "gemini":

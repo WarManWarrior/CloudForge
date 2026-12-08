@@ -1,37 +1,49 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Suspense, lazy, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { Toaster } from "sonner";
 import { AuthProvider, useAuth } from "./auth";
 import { queryClient } from "./query";
-import { LoginPage } from "../pages/LoginPage";
-import { ProjectsPage } from "../pages/ProjectsPage";
-import { AppShell } from "../components/AppShell";
+import { AdminLayout } from "../components/AdminLayout";
 import { LoadingState } from "../components/ui";
+import { LandingPage } from "../pages/LandingPage";
+import { LoginPage } from "../pages/LoginPage";
+import { SignupPage } from "../pages/SignupPage";
+import { AdminLoginPage } from "../pages/AdminLoginPage";
+import { ProjectsPage } from "../pages/ProjectsPage";
+import { ProjectWorkspacePage } from "../pages/ProjectWorkspacePage";
+import { AppShell } from "../components/AppShell";
 
-const AdminPage = lazy(() =>
-  import("../pages/AdminPage").then((module) => ({ default: module.AdminPage })),
-);
-const ArtifactsPage = lazy(() =>
-  import("../pages/ArtifactsPage").then((module) => ({ default: module.ArtifactsPage })),
-);
-const EvidencePage = lazy(() =>
-  import("../pages/EvidencePage").then((module) => ({ default: module.EvidencePage })),
-);
-const RoutesPage = lazy(() =>
-  import("../pages/RoutesPage").then((module) => ({ default: module.RoutesPage })),
-);
+const AdminPage = lazy(() => import("../pages/AdminPage").then((module) => ({ default: module.AdminPage })));
+const AwsPage = lazy(() => import("../pages/AwsPage").then((module) => ({ default: module.AwsPage })));
+const DeployPage = lazy(() => import("../pages/DeployPage").then((module) => ({ default: module.DeployPage })));
+const ArtifactsPage = lazy(() => import("../pages/ArtifactsPage").then((module) => ({ default: module.ArtifactsPage })));
+const EvidencePage = lazy(() => import("../pages/EvidencePage").then((module) => ({ default: module.EvidencePage })));
+const RoutesPage = lazy(() => import("../pages/RoutesPage").then((module) => ({ default: module.RoutesPage })));
+
+function PageLoading({ label = "Loading workspace" }: { label?: string }) {
+  return <LoadingState label={label} />;
+}
+
+function PublicOnly({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <PageLoading label="Checking session" />;
+  return user ? <Navigate to="/projects" replace /> : <>{children}</>;
+}
 
 function AuthGate() {
   const { user, loading } = useAuth();
   const location = useLocation();
-  if (loading) return <LoadingState label="Restoring secure session" />;
+  if (loading) return <PageLoading label="Restoring secure session" />;
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   return <AppShell><Outlet /></AppShell>;
 }
 
 function AdminGate() {
-  const { user } = useAuth();
-  return user?.role === "admin" ? <Outlet /> : <Navigate to="/projects" replace />;
+  const { user, loading } = useAuth();
+  if (loading) return <PageLoading label="Checking operator session" />;
+  if (!user || user.role !== "admin") return <Navigate to="/admin/login" replace />;
+  return <AdminLayout><Outlet /></AdminLayout>;
 }
 
 function ResearchGate({ children }: { children: ReactNode }) {
@@ -41,40 +53,60 @@ function ResearchGate({ children }: { children: ReactNode }) {
 
 function RouterView() {
   const { user, loading } = useAuth();
-  if (loading) return <LoadingState label="Loading CloudForge" />;
   return (
     <Routes>
+      <Route path="/" element={<LandingPage />} />
+      <Route
+        path="/signup"
+        element={<PublicOnly><SignupPage /></PublicOnly>}
+      />
       <Route
         path="/login"
-        element={user ? <Navigate to="/projects" replace /> : <LoginPage />}
+        element={<PublicOnly><LoginPage /></PublicOnly>}
+      />
+      <Route
+        path="/admin/login"
+        element={
+          loading ? (
+            <PageLoading label="Checking operator session" />
+          ) : user?.role === "admin" ? (
+            <Navigate to="/admin" replace />
+          ) : (
+            <AdminLoginPage />
+          )
+        }
       />
       <Route element={<AuthGate />}>
-        <Route index element={<Navigate to="/projects" replace />} />
         <Route path="/projects" element={<ProjectsPage />} />
+        <Route path="/projects/:projectId" element={<ProjectWorkspacePage />} />
+        <Route
+          path="/projects/:projectId/deploy"
+          element={<Suspense fallback={<PageLoading label="Loading deploy studio" />}><DeployPage /></Suspense>}
+        />
         <Route
           path="/projects/:projectId/routes"
-          element={<Suspense fallback={<LoadingState />}><RoutesPage /></Suspense>}
+          element={<Suspense fallback={<PageLoading />}><RoutesPage /></Suspense>}
         />
         <Route
           path="/projects/:projectId/artifacts"
-          element={<Suspense fallback={<LoadingState />}><ArtifactsPage /></Suspense>}
+          element={<Suspense fallback={<PageLoading />}><ArtifactsPage /></Suspense>}
+        />
+        <Route
+          path="/aws"
+          element={<Suspense fallback={<PageLoading label="Loading AWS connection studio" />}><AwsPage /></Suspense>}
         />
         <Route
           path="/evidence"
-          element={
-            <ResearchGate>
-              <Suspense fallback={<LoadingState />}><EvidencePage /></Suspense>
-            </ResearchGate>
-          }
+          element={<ResearchGate><Suspense fallback={<PageLoading />}><EvidencePage /></Suspense></ResearchGate>}
         />
-        <Route element={<AdminGate />}>
-          <Route
-            path="/admin"
-            element={<Suspense fallback={<LoadingState />}><AdminPage /></Suspense>}
-          />
-        </Route>
       </Route>
-      <Route path="*" element={<Navigate to={user ? "/projects" : "/login"} replace />} />
+      <Route element={<AdminGate />}>
+        <Route
+          path="/admin"
+          element={<Suspense fallback={<PageLoading label="Loading operator console" />}><AdminPage /></Suspense>}
+        />
+      </Route>
+      <Route path="*" element={<Navigate to={user ? "/projects" : "/"} replace />} />
     </Routes>
   );
 }
@@ -85,6 +117,13 @@ export default function App() {
       <AuthProvider>
         <BrowserRouter>
           <RouterView />
+          <Toaster
+            position="bottom-right"
+            theme="dark"
+            richColors
+            closeButton
+            toastOptions={{ className: "cloudforge-toast" }}
+          />
         </BrowserRouter>
       </AuthProvider>
     </QueryClientProvider>

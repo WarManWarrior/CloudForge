@@ -1,0 +1,310 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AwsAccount, Deployment, PreflightSummary, Project } from "../api/types";
+import { DeployPage } from "./DeployPage";
+import { jsonResponse } from "../test/helpers";
+
+const project: Project = {
+  id: "project-1",
+  name: "Ledger API",
+  repo_url: "https://github.com/acme/ledger-api",
+  source_kind: "github",
+  framework: "fastapi",
+  status: "ready",
+  compatibility: {
+    supported: true,
+    framework: "fastapi",
+    candidates: [],
+    needs_selection: false,
+    reason: null,
+  },
+  network_policy_egress_allowlist: [],
+  created_at: "2026-12-01T10:00:00Z",
+  updated_at: "2026-12-01T10:00:00Z",
+};
+
+const awsAccount: AwsAccount = {
+  id: "aws-1",
+  label: "Production",
+  role_arn: "arn:aws:iam::123456789012:role/CloudForgeDeployerRole",
+  aws_account_id: "123456789012",
+  region: "ap-southeast-2",
+  status: "verified",
+  last_error: null,
+  last_verified_at: "2026-12-01T10:00:00Z",
+  created_at: "2026-12-01T09:00:00Z",
+  updated_at: "2026-12-01T10:00:00Z",
+};
+
+const preflight: PreflightSummary = {
+  name_prefix: "cloudforge-ledger-12345678",
+  aws_region: "ap-southeast-2",
+  resources: [
+    { address: "aws_ecs_service.app", kind: "aws_ecs_service" },
+    { address: "aws_lb.app", kind: "aws_lb" },
+    { address: "aws_ecr_repository.app", kind: "aws_ecr_repository" },
+  ],
+  data_sources: ["data.aws_vpc.default"],
+  cpu: 256,
+  memory: 512,
+  desired_count: 1,
+  estimated_monthly_usd: 35.48,
+  starter_credit_usd: 100,
+  remaining_starter_credit_usd: 64.52,
+  within_starter_credits: true,
+  notes: ["Estimate excludes data transfer."],
+};
+
+function makeDeployment(overrides: Partial<Deployment> = {}): Deployment {
+  return {
+    id: "deployment-1234",
+    project_id: project.id,
+    aws_account_id: awsAccount.id,
+    mode: "dry_run",
+    status: "planned",
+    region: awsAccount.region,
+    cpu: 256,
+    memory: 512,
+    desired_count: 1,
+    container_port: 8000,
+    health_check_path: "/health",
+    env_vars: {},
+    plan_summary: {
+      mode: "dry_run",
+      env_var_keys: [],
+      estimated_monthly_usd: 35.48,
+      within_starter_credits: true,
+      resources: preflight.resources,
+      validation: {
+        status: "passed",
+        structural: {
+          terraform_present: true,
+          aws_provider_constraint: true,
+          no_hardcoded_credentials: true,
+          no_public_ssh: true,
+          cloudforge_naming_prefix: true,
+          required_tags: true,
+        },
+        checks: {
+          terraform_init: { status: "skipped", output: "external validation disabled" },
+          terraform_validate: { status: "skipped", output: "external validation disabled" },
+          tflint: { status: "skipped", output: "tflint not found" },
+          checkov: { status: "skipped", output: "checkov not found" },
+        },
+        errors: [],
+      },
+    },
+    outputs: {},
+    logs: ["Compiled 5 Terraform files.", "Dry run complete; no AWS role was assumed."],
+    error_message: null,
+    last_event: "Dry run complete; review the plan before going live.",
+    created_at: "2026-12-08T10:00:00Z",
+    updated_at: "2026-12-08T10:01:00Z",
+    completed_at: "2026-12-08T10:01:00Z",
+    ...overrides,
+  };
+}
+
+const generatedFiles = {
+  "main.tf": "resource \"aws_ecs_service\" \"app\" {}\n",
+  "variables.tf": "variable \"aws_region\" { type = string }\n",
+  "outputs.tf": "output \"public_url\" { value = \"http://example\" }\n",
+  "terraform.tfvars.json": "{\n  \"aws_region\": \"ap-southeast-2\"\n}\n",
+};
+
+function setupDeploy({
+  accounts = [awsAccount],
+  initialDeployments = [] as Deployment[],
+  failPreflight = false,
+}: {
+  accounts?: AwsAccount[];
+  initialDeployments?: Deployment[];
+  failPreflight?: boolean;
+} = {}) {
+  let deployments = [...initialDeployments];
+  const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    calls.push({ path, method, body });
+
+    if (path === `/api/projects/${project.id}`) return jsonResponse(project);
+    if (path === "/api/aws/accounts") return jsonResponse(accounts);
+    if (path.startsWith(`/api/projects/${project.id}/deployments/preflight`)) {
+      if (failPreflight) return jsonResponse({ detail: "preflight unavailable" }, 503);
+      return jsonResponse(preflight);
+    }
+    if (path === `/api/projects/${project.id}/deployments` && method === "GET") {
+      return jsonResponse(deployments);
+    }
+    if (path === `/api/projects/${project.id}/deployments` && method === "POST") {
+      const selected = makeDeployment({
+        id: "deployment-created",
+        mode: (body?.mode as Deployment["mode"]) ?? "dry_run",
+        env_vars: (body?.env_vars as Record<string, string>) ?? {},
+        plan_summary: {
+          ...makeDeployment().plan_summary,
+          env_var_keys: Object.keys((body?.env_vars as Record<string, string>) ?? {}),
+        },
+      });
+      deployments = [selected, ...deployments];
+      return jsonResponse(selected, 202);
+    }
+    if (path === "/api/deployments/deployment-created/files") {
+      return jsonResponse({
+        deployment_id: "deployment-created",
+        name_prefix: "cloudforge-ledger-12345678",
+        files: generatedFiles,
+      });
+    }
+    if (path === "/api/deployments/deployment-1234/files") {
+      return jsonResponse({
+        deployment_id: "deployment-1234",
+        name_prefix: "cloudforge-ledger-12345678",
+        files: generatedFiles,
+      });
+    }
+    if (path.endsWith("/destroy") && method === "POST") {
+      const destroyed = makeDeployment({
+        id: "deployment-1234",
+        mode: "live",
+        status: "destroyed",
+        outputs: {},
+        logs: ["terraform destroy: exit 0"],
+        last_event: "Deployment resources were destroyed.",
+      });
+      deployments = deployments.map((item) => item.id === destroyed.id ? destroyed : item);
+      return jsonResponse({ ...destroyed, status: "destroying" }, 202);
+    }
+    if (path === "/api/deployments/deployment-1234" && method === "DELETE") {
+      deployments = deployments.filter((item) => item.id !== "deployment-1234");
+      return jsonResponse({ status: "deleted" });
+    }
+    return jsonResponse({ detail: `Unexpected request ${method} ${path}` }, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[`/projects/${project.id}/deploy`]}>
+        <Routes>
+          <Route path="/projects/:projectId/deploy" element={<DeployPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return { calls, fetchMock, queryClient };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("Deploy Studio", () => {
+  it("shows a verified-account selector and the resource/cost/credit preview", async () => {
+    setupDeploy();
+    expect(await screen.findByRole("combobox", { name: /Verified AWS account/i })).toHaveValue("aws-1");
+    expect(await screen.findByRole("heading", { name: "Pre-flight summary" })).toBeInTheDocument();
+    expect(screen.getByText("$35.48")).toBeInTheDocument();
+    expect(screen.getByText(/Fits \$100 starter credit/i)).toBeInTheDocument();
+    expect(screen.getByText("aws_ecs_service.app")).toBeInTheDocument();
+    expect(screen.getByText("512 MiB")).toBeInTheDocument();
+  });
+
+  it("shows the AWS empty state when no verified account exists", async () => {
+    setupDeploy({ accounts: [] });
+    expect(await screen.findByText("Connect AWS before deploying")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open AWS connection studio/i })).toHaveAttribute("href", "/aws");
+  });
+
+  it("edits environment rows and creates a dry-run deployment", async () => {
+    const { calls } = setupDeploy();
+    await screen.findByRole("heading", { name: "Pre-flight summary" });
+    const envName = screen.getByRole("textbox", { name: "Environment variable name" });
+    await userEvent.clear(envName);
+    await userEvent.type(envName, "LOG_LEVEL");
+    await userEvent.clear(screen.getByRole("textbox", { name: "Value for LOG_LEVEL" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Value for LOG_LEVEL" }), "info");
+    await userEvent.click(screen.getByRole("button", { name: /Add key/i }));
+    const nameInputs = screen.getAllByRole("textbox", { name: "Environment variable name" });
+    await userEvent.type(nameInputs[1], "FEATURE_FLAG");
+    await userEvent.type(screen.getByRole("textbox", { name: "Value for FEATURE_FLAG" }), "enabled");
+    expect(nameInputs).toHaveLength(2);
+    await userEvent.click(screen.getAllByRole("button", { name: "Remove environment variable" })[1]);
+    expect(screen.getAllByRole("textbox", { name: "Environment variable name" })).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: /Run preflight/i }));
+    expect(await screen.findByRole("heading", { name: "Dry Run Preview" })).toBeInTheDocument();
+    expect(screen.getByText("terraform validate")).toBeInTheDocument();
+    expect(screen.getByText("Built-in structural check")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /main\.tf/i })).toBeInTheDocument();
+    expect(screen.getByText(/resource "aws_ecs_service"/)).toBeInTheDocument();
+    expect(screen.getByText(/Dry run complete; no AWS role was assumed/)).toBeInTheDocument();
+    const createCall = calls.find((call) => call.method === "POST" && call.path.endsWith("/deployments"));
+    expect(createCall?.body).toMatchObject({
+      aws_account_id: "aws-1",
+      mode: "dry_run",
+      desired_count: 1,
+      health_check_path: "/health",
+      env_vars: { LOG_LEVEL: "info" },
+    });
+  });
+
+  it("updates mode/count/health path and rejects malformed env keys before submit", async () => {
+    const { calls } = setupDeploy();
+    await screen.findByRole("heading", { name: "Pre-flight summary" });
+    await userEvent.selectOptions(screen.getAllByRole("combobox")[1], "live");
+    await userEvent.clear(screen.getByRole("spinbutton"));
+    await userEvent.type(screen.getByRole("spinbutton"), "3");
+    await userEvent.clear(document.querySelector<HTMLInputElement>('input[maxlength="200"]')!);
+    await userEvent.type(document.querySelector<HTMLInputElement>('input[maxlength="200"]')!, "healthz");
+    await userEvent.click(screen.getByRole("button", { name: /Add key/i }));
+    await userEvent.type(screen.getAllByRole("textbox", { name: "Environment variable name" })[1], "BAD KEY");
+    await userEvent.click(screen.getByRole("button", { name: /Deploy live/i }));
+    expect(await screen.findByText(/not a valid environment variable/i)).toHaveAttribute("role", "alert");
+    expect(calls.some((call) => call.method === "POST" && call.path.endsWith("/deployments"))).toBe(false);
+  });
+
+  it("confirms live teardown and record deletion separately", async () => {
+    const live = makeDeployment({
+      mode: "live",
+      status: "live",
+      outputs: {
+        public_url: "http://cloudforge-test.example",
+        ecs_cluster_name: "cloudforge-ledger-12345678",
+        ecs_service_name: "cloudforge-ledger-12345678",
+        ecr_repository_url: "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/cloudforge-ledger-12345678",
+      },
+    });
+    setupDeploy({ initialDeployments: [live] });
+    expect(await screen.findByRole("heading", { name: "Live on AWS" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open public URL/i })).toHaveAttribute("href", live.outputs.public_url);
+
+    await userEvent.click(screen.getByRole("button", { name: /1-click teardown/i }));
+    expect(screen.getByRole("dialog", { name: /Tear down this live deployment/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /1-click teardown/i }));
+    await userEvent.click(screen.getByRole("button", { name: /Tear down resources/i }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("requires teardown confirmation before deleting a deployment record", async () => {
+    setupDeploy({ initialDeployments: [makeDeployment()] });
+    expect(await screen.findByRole("heading", { name: "Dry Run Preview" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Delete record/i }));
+    expect(screen.getByRole("dialog", { name: /Delete this deployment record/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("renders a preflight service error without blocking the form", async () => {
+    setupDeploy({ failPreflight: true });
+    expect(await screen.findByText(/Preflight preview is unavailable/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Run preflight/i })).toBeEnabled();
+  });
+});

@@ -19,12 +19,12 @@ import type { Simulation } from "../api/types";
 import { Card, DataTable, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 
 const tone = {
-  forest: "#1d5949",
-  sage: "#8aa696",
-  amber: "#c07a21",
-  red: "#a43e37",
-  ink: "#17211d",
-  grid: "#e5e9e3",
+  forest: "#56d3ae",
+  sage: "#8ca99a",
+  amber: "#f5b545",
+  red: "#f07870",
+  ink: "#edf2f4",
+  grid: "#2b3842",
 };
 
 export function EvidencePage() {
@@ -257,7 +257,7 @@ function SimulationExplorer({
                 <YAxis yAxisId="replicas" orientation="right" tickLine={false} axisLine={false} allowDecimals={false} />
                 <Tooltip />
                 <Legend />
-                {scenario === "S3" && <ReferenceArea yAxisId="cpu" x1={4.5} x2={5.5} fill="#f3e7d4" fillOpacity={0.55} />}
+                {scenario === "S3" && <ReferenceArea yAxisId="cpu" x1={4.5} x2={5.5} fill="#f5b545" fillOpacity={0.12} />}
                 <Line yAxisId="cpu" type="monotone" dataKey="l_cpu" name="CPU level" stroke={tone.sage} dot={false} strokeWidth={2} />
                 <Line yAxisId="cpu" type="monotone" dataKey="l_hat_cpu" name="CPU forecast" stroke={tone.forest} dot={false} strokeWidth={2.5} />
                 <Line yAxisId="replicas" type="stepAfter" dataKey="active_replicas" name="Replicas" stroke={tone.amber} dot={false} strokeWidth={2} />

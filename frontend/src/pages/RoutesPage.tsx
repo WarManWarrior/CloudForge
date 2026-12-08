@@ -12,6 +12,7 @@ import {
 import { ArrowLeft, ArrowRight, ShieldAlert } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
+import { ProjectTabs } from "../components/ProjectTabs";
 import { Card, DataTable, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 import { TierBadge } from "../components/TierBadge";
 
@@ -66,6 +67,7 @@ export function RoutesPage() {
           </span>
         }
       />
+      <ProjectTabs projectId={projectId} />
       {gateA && (
         <div className="notice notice-warning">
           <ShieldAlert size={18} aria-hidden="true" />
@@ -119,13 +121,13 @@ export function RoutesPage() {
             <div className="chart-frame chart-frame-tall" role="img" aria-label="Bar chart comparing AST CPU prior and calibrated CPU weight by route">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData} margin={{ top: 16, right: 12, bottom: 8, left: 4 }}>
-                  <CartesianGrid stroke="#e5e9e3" vertical={false} />
+                  <CartesianGrid stroke="#2b3842" vertical={false} />
                   <XAxis dataKey="route" tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
                   <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
                   <Tooltip />
                   <Legend />
-                  <Bar dataKey="AST prior" fill="#91aa9e" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Calibrated" fill="#1d5949" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="AST prior" fill="#8ca99a" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Calibrated" fill="#56d3ae" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

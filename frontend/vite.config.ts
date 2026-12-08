@@ -27,6 +27,15 @@ export default defineConfig({
   build: {
     sourcemap: false,
     manifest: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom", "react-router-dom"],
+          query: ["@tanstack/react-query"],
+          ui: ["lucide-react", "sonner", "zod"],
+        },
+      },
+    },
   },
   preview: {
     headers: {

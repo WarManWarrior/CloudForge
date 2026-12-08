@@ -21,10 +21,13 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
+    email TEXT,
+    full_name TEXT,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
     token_version INTEGER NOT NULL DEFAULT 0,
     disabled INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 
@@ -37,6 +40,56 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     created_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS aws_accounts (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    role_arn TEXT,
+    aws_account_id TEXT,
+    region TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'verified', 'error')),
+    last_error TEXT,
+    last_verified_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_aws_accounts_owner ON aws_accounts(owner_id);
+
+CREATE TABLE IF NOT EXISTS deployments (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    aws_account_id TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('dry_run', 'live')),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'compiling', 'validating', 'planned', 'applying', 'live', 'failed', 'destroying', 'destroyed')),
+    region TEXT NOT NULL,
+    cpu INTEGER NOT NULL,
+    memory INTEGER NOT NULL,
+    desired_count INTEGER NOT NULL,
+    container_port INTEGER NOT NULL,
+    health_check_path TEXT NOT NULL,
+    env_vars_json TEXT NOT NULL DEFAULT '{}',
+    plan_summary_json TEXT NOT NULL DEFAULT '{}',
+    outputs_json TEXT NOT NULL DEFAULT '{}',
+    logs_json TEXT NOT NULL DEFAULT '[]',
+    error_message TEXT,
+    last_event TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    completed_at TEXT,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (aws_account_id) REFERENCES aws_accounts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployments_owner ON deployments(owner_id);
+CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id);
+CREATE INDEX IF NOT EXISTS idx_deployments_aws_account ON deployments(aws_account_id);
 
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
@@ -218,6 +271,20 @@ class Database:
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(_SCHEMA)
+            self._ensure_column(conn, "users", "email", "TEXT")
+            self._ensure_column(conn, "users", "full_name", "TEXT")
+            self._ensure_column(conn, "users", "disabled", "INTEGER NOT NULL DEFAULT 0")
+            is_active_added = self._ensure_column(
+                conn, "users", "is_active", "INTEGER NOT NULL DEFAULT 1"
+            )
+            if is_active_added:
+                conn.execute(
+                    "UPDATE users SET is_active = CASE WHEN disabled = 0 THEN 1 ELSE 0 END"
+                )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email "
+                "ON users(email) WHERE email IS NOT NULL"
+            )
             self._ensure_column(conn, "projects", "source_kind", "TEXT NOT NULL DEFAULT 'github'")
             self._ensure_column(conn, "projects", "builtin_app", "TEXT")
             self._ensure_column(
@@ -264,6 +331,12 @@ class Database:
             self._ensure_column(conn, "pipeline_runs", "startup_diagnostic", "TEXT")
             self._ensure_column(conn, "pipeline_runs", "diagnostic_code", "TEXT")
             self._ensure_column(conn, "artifacts", "validator_status_json", "TEXT NOT NULL DEFAULT '{}'")
+            self._ensure_column(
+                conn, "deployments", "env_vars_json", "TEXT NOT NULL DEFAULT '{}'"
+            )
+            self._ensure_column(
+                conn, "deployments", "logs_json", "TEXT NOT NULL DEFAULT '[]'"
+            )
         try:
             self.path.chmod(0o600)
         except OSError:
@@ -272,26 +345,48 @@ class Database:
     @staticmethod
     def _ensure_column(
         conn: sqlite3.Connection, table: str, column: str, declaration: str
-    ) -> None:
+    ) -> bool:
         columns = {
             row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
         }
         if column not in columns:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+            return True
+        return False
 
     @staticmethod
     def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return dict(row) if row is not None else None
 
     # Users
-    def create_user(self, username: str, password_hash: str, role: str) -> dict[str, Any]:
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        role: str,
+        *,
+        email: str | None = None,
+        full_name: str | None = None,
+        is_active: bool = True,
+    ) -> dict[str, Any]:
         user_id = new_id()
         now = utcnow_iso()
         with self.connection() as conn:
             conn.execute(
-                "INSERT INTO users (id, username, password_hash, role, token_version, disabled, created_at) "
-                "VALUES (?, ?, ?, ?, 0, 0, ?)",
-                (user_id, username, password_hash, role, now),
+                "INSERT INTO users (id, username, email, full_name, password_hash, role, "
+                "token_version, disabled, is_active, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                (
+                    user_id,
+                    username,
+                    email,
+                    full_name,
+                    password_hash,
+                    role,
+                    int(not is_active),
+                    int(is_active),
+                    now,
+                ),
             )
         return self.get_user_by_id(user_id)  # type: ignore[return-value]
 
@@ -299,6 +394,19 @@ class Database:
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
         return self._dict(row)
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE email = ?", (email.strip().lower(),)
+            ).fetchone()
+        return self._dict(row)
+
+    def get_user_by_login(self, identifier: str) -> dict[str, Any] | None:
+        cleaned = identifier.strip().lower()
+        if "@" in cleaned:
+            return self.get_user_by_email(cleaned)
+        return self.get_user_by_username(cleaned)
 
     def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
         with self.connection() as conn:
@@ -309,9 +417,15 @@ class Database:
         with self.connection() as conn:
             conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
 
-    def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+    def set_user_active(self, user_id: str, active: bool) -> None:
         with self.connection() as conn:
-            conn.execute("UPDATE users SET disabled = ? WHERE id = ?", (int(disabled), user_id))
+            conn.execute(
+                "UPDATE users SET is_active = ?, disabled = ? WHERE id = ?",
+                (int(active), int(not active), user_id),
+            )
+
+    def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+        self.set_user_active(user_id, not disabled)
 
     def bump_token_version(self, user_id: str) -> None:
         with self.connection() as conn:
@@ -322,17 +436,385 @@ class Database:
     def count_active_admins(self) -> int:
         with self.connection() as conn:
             row = conn.execute(
-                "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND disabled = 0"
+                "SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND is_active = 1"
             ).fetchone()
         return int(row["count"]) if row else 0
 
     def list_users(self, limit: int = 200) -> list[dict[str, Any]]:
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT id, username, role, disabled, created_at FROM users ORDER BY created_at LIMIT ?",
+                "SELECT u.id, u.username, u.email, u.full_name, u.role, "
+                "u.is_active, u.created_at, "
+                "(SELECT COUNT(*) FROM projects p WHERE p.owner_id = u.id) AS project_count "
+                "FROM users u ORDER BY u.created_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["is_active"] = bool(item["is_active"])
+            item["disabled"] = not item["is_active"]
+            result.append(item)
+        return result
+
+    def admin_overview(self) -> dict[str, int]:
+        with self.connection() as conn:
+            total_users = int(
+                conn.execute("SELECT COUNT(*) AS count FROM users").fetchone()["count"]
+            )
+            active_projects = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS count FROM projects WHERE status = 'ready'"
+                ).fetchone()["count"]
+            )
+            total_runs = int(
+                conn.execute("SELECT COUNT(*) AS count FROM pipeline_runs").fetchone()["count"]
+            )
+            failed_runs = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS count FROM pipeline_runs WHERE status = 'failed'"
+                ).fetchone()["count"]
+            )
+            connected_aws_accounts = 0
+            table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'aws_accounts'"
+            ).fetchone()
+            if table is not None:
+                connected_aws_accounts = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS count FROM aws_accounts WHERE status = 'verified'"
+                    ).fetchone()["count"]
+                )
+            active_deployments = 0
+            deployment_table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deployments'"
+            ).fetchone()
+            if deployment_table is not None:
+                active_deployments = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS count FROM deployments WHERE status = 'live'"
+                    ).fetchone()["count"]
+                )
+        return {
+            "total_users": total_users,
+            "active_projects": active_projects,
+            "total_runs": total_runs,
+            "failed_runs": failed_runs,
+            "connected_aws_accounts": connected_aws_accounts,
+            "active_deployments": active_deployments,
+        }
+
+    def list_admin_projects(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT p.id, p.owner_id, p.name, p.repo_url, p.framework, p.status, "
+                "p.created_at, p.updated_at, u.username AS owner_username, "
+                "(SELECT r.status FROM pipeline_runs r WHERE r.project_id = p.id "
+                "ORDER BY r.created_at DESC LIMIT 1) AS latest_run_status "
+                "FROM projects p JOIN users u ON u.id = p.owner_id "
+                "ORDER BY p.created_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    # BYO-AWS accounts
+    def create_pending_aws_onboarding(
+        self, owner_id: str, region: str, external_id: str
+    ) -> dict[str, Any]:
+        account_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO aws_accounts "
+                "(id, owner_id, label, role_arn, aws_account_id, region, external_id, "
+                "status, last_error, last_verified_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, NULL, NULL, ?, ?, 'pending', NULL, NULL, ?, ?)",
+                (account_id, owner_id, "Pending connection", region, external_id, now, now),
+            )
+        return self.get_aws_account(account_id, owner_id)  # type: ignore[return-value]
+
+    def get_pending_aws_onboarding(
+        self, owner_id: str, region: str
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM aws_accounts WHERE owner_id = ? AND region = ? "
+                "AND status = 'pending' AND role_arn IS NULL "
+                "ORDER BY created_at DESC LIMIT 1",
+                (owner_id, region),
+            ).fetchone()
+        return self._dict(row)
+
+    def find_pending_aws_onboarding_by_external_id(
+        self, owner_id: str, external_id: str
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM aws_accounts WHERE owner_id = ? AND external_id = ? "
+                "AND status = 'pending' AND role_arn IS NULL "
+                "ORDER BY created_at DESC LIMIT 1",
+                (owner_id, external_id),
+            ).fetchone()
+        return self._dict(row)
+
+    def create_aws_account(
+        self,
+        owner_id: str,
+        *,
+        label: str,
+        role_arn: str,
+        aws_account_id: str,
+        region: str,
+        external_id: str,
+        status: str,
+        last_error: str | None = None,
+        last_verified_at: str | None = None,
+    ) -> dict[str, Any]:
+        account_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO aws_accounts "
+                "(id, owner_id, label, role_arn, aws_account_id, region, external_id, "
+                "status, last_error, last_verified_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    account_id,
+                    owner_id,
+                    label,
+                    role_arn,
+                    aws_account_id,
+                    region,
+                    external_id,
+                    status,
+                    last_error,
+                    last_verified_at,
+                    now,
+                    now,
+                ),
+            )
+        return self.get_aws_account(account_id, owner_id)  # type: ignore[return-value]
+
+    def update_aws_account_connection(
+        self,
+        account_id: str,
+        owner_id: str,
+        *,
+        label: str,
+        role_arn: str,
+        aws_account_id: str,
+        region: str,
+        external_id: str,
+        status: str,
+        last_error: str | None,
+        last_verified_at: str | None,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE aws_accounts SET label = ?, role_arn = ?, aws_account_id = ?, "
+                "region = ?, external_id = ?, status = ?, last_error = ?, "
+                "last_verified_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+                (
+                    label,
+                    role_arn,
+                    aws_account_id,
+                    region,
+                    external_id,
+                    status,
+                    last_error,
+                    last_verified_at,
+                    utcnow_iso(),
+                    account_id,
+                    owner_id,
+                ),
+            )
+
+    def get_aws_account(self, account_id: str, owner_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM aws_accounts WHERE id = ? AND owner_id = ?",
+                (account_id, owner_id),
+            ).fetchone()
+        return self._dict(row)
+
+    def list_aws_accounts(self, owner_id: str) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM aws_accounts WHERE owner_id = ? AND status != 'pending' "
+                "ORDER BY created_at DESC",
+                (owner_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_aws_account_verification(
+        self,
+        account_id: str,
+        owner_id: str,
+        *,
+        status: str,
+        last_error: str | None,
+        last_verified_at: str | None,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE aws_accounts SET status = ?, last_error = ?, "
+                "last_verified_at = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+                (status, last_error, last_verified_at, utcnow_iso(), account_id, owner_id),
+            )
+
+    def delete_aws_account(self, account_id: str, owner_id: str) -> bool:
+        with self.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM aws_accounts WHERE id = ? AND owner_id = ?",
+                (account_id, owner_id),
+            )
+        return cursor.rowcount > 0
+
+    # Deployments
+    def create_deployment(
+        self,
+        project_id: str,
+        owner_id: str,
+        aws_account_id: str,
+        *,
+        mode: str,
+        region: str,
+        cpu: int,
+        memory: int,
+        desired_count: int,
+        container_port: int,
+        health_check_path: str,
+        status: str = "queued",
+        last_event: str = "Deployment queued.",
+        env_vars_json: str = "{}",
+    ) -> dict[str, Any]:
+        deployment_id = new_id()
+        now = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO deployments "
+                "(id, project_id, owner_id, aws_account_id, mode, status, region, "
+                "cpu, memory, desired_count, container_port, health_check_path, "
+                "env_vars_json, plan_summary_json, outputs_json, logs_json, error_message, last_event, "
+                "created_at, updated_at, started_at, completed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', '[]', NULL, ?, ?, ?, NULL, NULL)",
+                (
+                    deployment_id,
+                    project_id,
+                    owner_id,
+                    aws_account_id,
+                    mode,
+                    status,
+                    region,
+                    cpu,
+                    memory,
+                    desired_count,
+                    container_port,
+                    health_check_path,
+                    env_vars_json,
+                    last_event,
+                    now,
+                    now,
+                ),
+            )
+        return self.get_deployment(deployment_id, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def get_deployment(
+        self, deployment_id: str, owner_id: str, *, is_admin: bool = False
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            if is_admin:
+                row = conn.execute(
+                    "SELECT * FROM deployments WHERE id = ?", (deployment_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM deployments WHERE id = ? AND owner_id = ?",
+                    (deployment_id, owner_id),
+                ).fetchone()
+        return self._dict(row)
+
+    def list_deployments(
+        self,
+        owner_id: str,
+        *,
+        project_id: str | None = None,
+        is_admin: bool = False,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        values: list[Any] = []
+        if not is_admin:
+            clauses.append("owner_id = ?")
+            values.append(owner_id)
+        if project_id is not None:
+            clauses.append("project_id = ?")
+            values.append(project_id)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        values.append(limit)
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM deployments {where}ORDER BY created_at DESC LIMIT ?",
+                values,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_admin_deployments(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT d.*, p.name AS project_name, u.username AS owner_username "
+                "FROM deployments d "
+                "JOIN projects p ON p.id = d.project_id "
+                "JOIN users u ON u.id = d.owner_id "
+                "ORDER BY d.created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_deployment(
+        self,
+        deployment_id: str,
+        *,
+        status: str | None = None,
+        plan_summary_json: str | None = None,
+        outputs_json: str | None = None,
+        logs_json: str | None = None,
+        error_message: str | None = None,
+        clear_error: bool = False,
+        last_event: str | None = None,
+        started_at: str | None = None,
+        completed_at: str | None = None,
+    ) -> None:
+        sets = ["updated_at = ?"]
+        values: list[Any] = [utcnow_iso()]
+        for column, value in (
+            ("status", status),
+            ("plan_summary_json", plan_summary_json),
+            ("outputs_json", outputs_json),
+            ("logs_json", logs_json),
+            ("last_event", last_event),
+            ("started_at", started_at),
+            ("completed_at", completed_at),
+        ):
+            if value is not None:
+                sets.append(f"{column} = ?")
+                values.append(value)
+        if error_message is not None:
+            sets.append("error_message = ?")
+            values.append(error_message)
+        elif clear_error:
+            sets.append("error_message = NULL")
+        values.append(deployment_id)
+        with self.connection() as conn:
+            conn.execute(f"UPDATE deployments SET {', '.join(sets)} WHERE id = ?", values)
+
+    def delete_deployment(self, deployment_id: str, owner_id: str) -> bool:
+        with self.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM deployments WHERE id = ? AND owner_id = ?",
+                (deployment_id, owner_id),
+            )
+        return cursor.rowcount > 0
 
     # Refresh tokens
     def create_refresh_token(self, user_id: str, token_hash: str, expires_at: str) -> None:

@@ -10,22 +10,38 @@ import shutil
 import uuid
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from cloudforge.control_plane.aws_verifier import AwsConnectionVerifier
 from cloudforge.control_plane.chat import ChatProvider, build_provider
-from cloudforge.control_plane.db import Database
+from cloudforge.control_plane.db import Database, utcnow_iso
 from cloudforge.control_plane.models import (
     AdminUserUpdate,
     ArtifactOut,
+    AwsAccountCreate,
+    AwsAccountOut,
+    AwsOnboardingOut,
     CapabilitiesOut,
     ChatMessageRequest,
     ChatReplyOut,
     ChatSessionCreate,
     ChatSessionOut,
+    DeploymentCreate,
+    DeploymentOut,
     LoginRequest,
     PRCreateOut,
     PRCreateRequest,
@@ -62,6 +78,8 @@ from cloudforge.control_plane.security import (
     require_csrf,
     require_user,
     set_auth_cookies,
+    user_is_active,
+    validate_email,
     validate_github_url,
     validate_message,
     validate_password,
@@ -76,6 +94,13 @@ from cloudforge.control_plane.services import (
     detect_repository,
 )
 from cloudforge.control_plane.settings import Settings
+from cloudforge.deploy.deployer import DeploymentRequest, DeploymentRunner
+from cloudforge.deploy.terraform_compiler import (
+    build_preflight_summary,
+    compile_terraform_bundle,
+    normalize_fargate_resources,
+)
+from cloudforge.sanitize import validate_probe_path
 
 logger = logging.getLogger("cloudforge.control_plane")
 
@@ -102,7 +127,326 @@ AdminRateLimitDep = Annotated[
 
 
 def _user_out(user: dict[str, Any]) -> UserOut:
-    return UserOut(id=user["id"], username=user["username"], role=user["role"])
+    return UserOut(
+        id=user["id"],
+        username=user["username"],
+        role=user["role"],
+        email=user.get("email"),
+        full_name=user.get("full_name"),
+        is_active=user_is_active(user),
+    )
+
+
+def _clean_full_name(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        raise HTTPException(status_code=422, detail="full_name contains invalid characters")
+    return cleaned
+
+
+def _authenticate_credentials(database: Database, payload: LoginRequest) -> dict[str, Any]:
+    identifier = (payload.username or payload.email or "").strip()
+    user = database.get_user_by_login(identifier) if identifier else None
+    if user is None:
+        dummy_verify(payload.password)
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not verify_password(user["password_hash"], payload.password):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not user_is_active(user):
+        raise HTTPException(status_code=403, detail="Account is suspended")
+    return user
+
+
+_BYO_AWS_TEMPLATE = (
+    Path(__file__).resolve().parents[3] / "deploy" / "aws" / "cloudforge-byo-aws-role.yaml"
+)
+_BYO_AWS_TEMPLATE_ENDPOINT = "/api/aws/cloudformation-template"
+_PLACEHOLDER_AWS_ACCOUNT_ID = "123456789012"
+
+
+def _aws_account_out(row: dict[str, Any]) -> AwsAccountOut:
+    return AwsAccountOut(
+        id=row["id"],
+        label=row["label"],
+        role_arn=row.get("role_arn"),
+        aws_account_id=row.get("aws_account_id"),
+        region=row["region"],
+        status=row["status"],
+        last_error=row.get("last_error"),
+        last_verified_at=row.get("last_verified_at"),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _deployment_out(row: dict[str, Any]) -> DeploymentOut:
+    try:
+        plan_summary = json.loads(row.get("plan_summary_json") or "{}")
+    except json.JSONDecodeError:
+        plan_summary = {}
+    try:
+        outputs = json.loads(row.get("outputs_json") or "{}")
+    except json.JSONDecodeError:
+        outputs = {}
+    try:
+        env_vars = json.loads(row.get("env_vars_json") or "{}")
+    except json.JSONDecodeError:
+        env_vars = {}
+    try:
+        logs = json.loads(row.get("logs_json") or "[]")
+    except json.JSONDecodeError:
+        logs = []
+    if not isinstance(logs, list):
+        logs = []
+    return DeploymentOut(
+        id=row["id"],
+        project_id=row["project_id"],
+        aws_account_id=row["aws_account_id"],
+        mode=row["mode"],
+        status=row["status"],
+        region=row["region"],
+        cpu=row["cpu"],
+        memory=row["memory"],
+        desired_count=row["desired_count"],
+        container_port=row["container_port"],
+        health_check_path=row["health_check_path"],
+        env_vars=env_vars if isinstance(env_vars, dict) else {},
+        plan_summary=plan_summary,
+        outputs=outputs,
+        logs=[str(line) for line in logs],
+        error_message=row.get("error_message"),
+        last_event=row.get("last_event", ""),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        started_at=row.get("started_at"),
+        completed_at=row.get("completed_at"),
+    )
+
+
+def _project_environment(project: dict[str, Any]) -> str:
+    try:
+        config = json.loads(project.get("iac_config_json") or "{}")
+    except json.JSONDecodeError:
+        config = {}
+    environment = config.get("environment", "prod")
+    return environment if environment in {"dev", "staging", "prod"} else "prod"
+
+
+def _deployment_env_vars(deployment: dict[str, Any]) -> dict[str, str]:
+    try:
+        value = json.loads(deployment.get("env_vars_json") or "{}")
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): str(item) for key, item in value.items()}
+
+
+def _deployment_request(
+    settings: Settings,
+    deployment: dict[str, Any],
+    project: dict[str, Any],
+    account: dict[str, Any],
+) -> DeploymentRequest:
+    return DeploymentRequest(
+        deployment_id=deployment["id"],
+        project_id=project["id"],
+        project_name=project["name"],
+        aws_region=account["region"],
+        mode=deployment["mode"],
+        cpu=deployment["cpu"],
+        memory=deployment["memory"],
+        desired_count=deployment["desired_count"],
+        container_port=deployment["container_port"],
+        health_check_path=deployment["health_check_path"],
+        environment=_project_environment(project),
+        env_vars=_deployment_env_vars(deployment),
+        role_arn=account.get("role_arn"),
+        external_id=account.get("external_id"),
+        aws_account_id=account.get("aws_account_id"),
+        source_dir=Path(settings.workspace_root) / project["id"],
+        workspace_dir=Path(settings.deploy_workspace_root) / deployment["id"],
+        validate_external=(
+            settings.deploy_external_validation and deployment["mode"] == "dry_run"
+        ),
+        starter_credit_usd=settings.deploy_starter_credits_usd,
+    )
+
+
+def _complete_deployment(
+    database: Database,
+    deployment_id: str,
+    result: Any,
+    *,
+    success_event: str,
+) -> None:
+    error = result.error
+    last_event = success_event if error is None else (error or "Deployment failed.")
+    database.update_deployment(
+        deployment_id,
+        status=result.status,
+        plan_summary_json=json.dumps(result.plan_summary, sort_keys=True),
+        outputs_json=json.dumps(result.outputs, sort_keys=True),
+        logs_json=json.dumps(result.log, sort_keys=True),
+        error_message=error,
+        clear_error=error is None,
+        last_event=last_event[:500],
+        completed_at=utcnow_iso(),
+    )
+
+
+def _execute_deployment(app: FastAPI, deployment_id: str, user: dict[str, Any]) -> None:
+    database: Database = app.state.db
+    settings: Settings = app.state.settings
+
+    def fail(message: str) -> None:
+        database.update_deployment(
+            deployment_id,
+            status="failed",
+            error_message=message,
+            last_event=message[:500],
+            completed_at=utcnow_iso(),
+        )
+
+    deployment = database.get_deployment(deployment_id, user["id"], is_admin=True)
+    if deployment is None:
+        return
+    project = database.get_project(
+        deployment["project_id"], deployment["owner_id"], is_admin=True
+    )
+    if project is None:
+        fail("Project not found for deployment.")
+        return
+    account = database.get_aws_account(
+        deployment["aws_account_id"], deployment["owner_id"]
+    )
+    if account is None or account.get("role_arn") is None:
+        fail("AWS account not found for deployment.")
+        return
+    database.update_deployment(
+        deployment_id,
+        status="compiling",
+        last_event="Compiling and validating the Terraform bundle.",
+        started_at=utcnow_iso(),
+        clear_error=True,
+    )
+    try:
+        request = _deployment_request(settings, deployment, project, account)
+        runner: DeploymentRunner = app.state.deployment_runner
+        result = runner.execute(request)
+        _complete_deployment(
+            database,
+            deployment_id,
+            result,
+            success_event=(
+                "Deployment is live."
+                if result.status == "live"
+                else "Dry run complete; review the plan before going live."
+            ),
+        )
+    except Exception:  # noqa: BLE001 - background task must persist a failure
+        logger.exception("deployment execution failed", extra={"deployment_id": deployment_id})
+        fail("Deployment failed unexpectedly. Use the deployment id when requesting support.")
+
+
+def _destroy_deployment(app: FastAPI, deployment_id: str, user: dict[str, Any]) -> None:
+    database: Database = app.state.db
+    settings: Settings = app.state.settings
+
+    def fail(message: str) -> None:
+        database.update_deployment(
+            deployment_id,
+            status="failed",
+            error_message=message,
+            last_event=message[:500],
+            completed_at=utcnow_iso(),
+        )
+
+    deployment = database.get_deployment(deployment_id, user["id"], is_admin=True)
+    if deployment is None:
+        return
+    project = database.get_project(
+        deployment["project_id"], deployment["owner_id"], is_admin=True
+    )
+    account = database.get_aws_account(
+        deployment["aws_account_id"], deployment["owner_id"]
+    )
+    if project is None or account is None or account.get("role_arn") is None:
+        fail("Project or AWS account is no longer available.")
+        return
+    database.update_deployment(
+        deployment_id,
+        status="destroying",
+        last_event="Tearing down AWS resources.",
+        clear_error=True,
+    )
+    try:
+        request = _deployment_request(settings, deployment, project, account)
+        runner: DeploymentRunner = app.state.deployment_runner
+        result = runner.destroy(request)
+        _complete_deployment(
+            database,
+            deployment_id,
+            result,
+            success_event="Deployment resources were destroyed.",
+        )
+    except Exception:  # noqa: BLE001 - background task must persist a failure
+        logger.exception("deployment teardown failed", extra={"deployment_id": deployment_id})
+        fail("Teardown failed unexpectedly. Use the deployment id when requesting support.")
+
+
+def _is_aws_account_id(value: str) -> bool:
+    return len(value) == 12 and value.isascii() and value.isdigit()
+
+
+def _resolve_cloudforge_account_id(
+    requested: str | None, settings: Settings
+) -> str | None:
+    """Pick the account whose credentials CloudForge uses to assume customer roles.
+
+    Never fabricates an account ID: an unset environment variable and an absent
+    query parameter both resolve to ``None`` so the studio can ask for a real one.
+    """
+
+    if requested is not None:
+        candidate = requested.strip()
+        if not _is_aws_account_id(candidate):
+            raise HTTPException(
+                status_code=400,
+                detail="account_id must be a 12 digit AWS account ID",
+            )
+        if candidate == _PLACEHOLDER_AWS_ACCOUNT_ID:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "account_id must be a real 12 digit AWS account ID, not the "
+                    f"{_PLACEHOLDER_AWS_ACCOUNT_ID} placeholder"
+                ),
+            )
+        return candidate
+    configured = (settings.aws_account_id or "").strip()
+    if _is_aws_account_id(configured) and configured != _PLACEHOLDER_AWS_ACCOUNT_ID:
+        return configured
+    return None
+
+
+def _cloudformation_quick_create_url(
+    settings: Settings, region: str, external_id: str, cloudforge_account_id: str
+) -> str:
+    encoded_template = quote(settings.cfn_template_url, safe="")
+    encoded_external_id = quote(external_id, safe="")
+    encoded_account_id = quote(cloudforge_account_id, safe="")
+    return (
+        f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}"
+        f"#/stacks/quickcreate?templateURL={encoded_template}"
+        f"&stackName=cloudforge-deployer"
+        f"&param_CloudForgeAccountId={encoded_account_id}"
+        f"&param_ExternalId={encoded_external_id}"
+    )
 
 
 def _project_out(row: dict[str, Any]) -> ProjectOut:
@@ -396,6 +740,7 @@ def create_app(
     db: Database | None = None,
     runner_client: Any | None = None,
     chat_provider: ChatProvider | None = None,
+    deployment_runner: Any | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.validate()
@@ -413,6 +758,10 @@ def create_app(
     app.state.rate_limiter = RateLimiter()
     app.state.runner_client = runner_client or HttpRunnerClient(settings)
     app.state.chat_provider = chat_provider or build_provider(settings)
+    app.state.deployment_runner = deployment_runner or DeploymentRunner(
+        terraform_bin=settings.deploy_terraform_bin,
+        timeout_seconds=settings.deploy_timeout_seconds,
+    )
     app.state.clone_repository = clone_repository
     app.state.pr_service = GitHubPRService()
 
@@ -507,12 +856,40 @@ def create_app(
         return {"status": "accepted"}
 
     @app.post("/api/auth/register", response_model=UserOut, status_code=201)
-    def register(payload: RegisterRequest, request: Request) -> UserOut:
-        username = validate_username(payload.username)
-        password = validate_password(payload.password)
+    def register(
+        payload: RegisterRequest, response: Response, request: Request
+    ) -> UserOut:
+        try:
+            password = validate_password(payload.password)
+            email = validate_email(payload.email) if payload.email else None
+            username = validate_username(payload.username) if payload.username else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if username is None:
+            if email is None:
+                raise HTTPException(
+                    status_code=422, detail="username or email is required"
+                )
+            if len(email) > 64:
+                raise HTTPException(
+                    status_code=422,
+                    detail="email is too long for username; provide a username",
+                )
+            username = email
+        full_name = _clean_full_name(payload.full_name)
         if database.get_user_by_username(username) is not None:
             raise HTTPException(status_code=409, detail="Username already exists")
-        user = database.create_user(username, hash_password(password), "user")
+        if email is not None and database.get_user_by_email(email) is not None:
+            raise HTTPException(status_code=409, detail="Email already exists")
+        user = database.create_user(
+            username,
+            hash_password(password),
+            "user",
+            email=email,
+            full_name=full_name,
+        )
+        access, refresh, csrf = create_session_tokens(database, user, settings)
+        set_auth_cookies(response, access, refresh, csrf, settings)
         database.log_audit(
             user["id"], "user.register", username, request.client.host if request.client else None
         )
@@ -520,17 +897,27 @@ def create_app(
 
     @app.post("/api/auth/login", response_model=UserOut)
     def login(payload: LoginRequest, response: Response, request: Request) -> UserOut:
-        user = database.get_user_by_username(validate_username(payload.username))
-        if user is None:
-            dummy_verify(payload.password)
-            raise HTTPException(status_code=401, detail="Invalid credentials")
-        if user["disabled"] or not verify_password(user["password_hash"], payload.password):
-            raise HTTPException(status_code=401, detail="Invalid credentials")
+        user = _authenticate_credentials(database, payload)
         access, refresh, csrf = create_session_tokens(database, user, settings)
         set_auth_cookies(response, access, refresh, csrf, settings)
         database.log_audit(
             user["id"],
             "user.login",
+            user["username"],
+            request.client.host if request.client else None,
+        )
+        return _user_out(user)
+
+    @app.post("/api/admin/login", response_model=UserOut)
+    def admin_login(payload: LoginRequest, response: Response, request: Request) -> UserOut:
+        user = _authenticate_credentials(database, payload)
+        if user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Administrator access required")
+        access, refresh, csrf = create_session_tokens(database, user, settings)
+        set_auth_cookies(response, access, refresh, csrf, settings)
+        database.log_audit(
+            user["id"],
+            "admin.login",
             user["username"],
             request.client.host if request.client else None,
         )
@@ -549,7 +936,7 @@ def create_app(
         if datetime.fromisoformat(row["expires_at"]) <= datetime.now().astimezone():
             raise HTTPException(status_code=401, detail="Refresh token expired")
         user = database.get_user_by_id(row["user_id"])
-        if user is None or user["disabled"]:
+        if user is None or not user_is_active(user):
             raise HTTPException(status_code=401, detail="User is disabled")
         database.revoke_refresh_token(row["token_hash"])
         access, new_refresh, csrf = create_session_tokens(database, user, settings)
@@ -571,6 +958,423 @@ def create_app(
     @app.get("/api/capabilities", response_model=CapabilitiesOut)
     def capabilities(user: UserDep) -> CapabilitiesOut:
         return CapabilitiesOut(research_ui=settings.research_ui)
+
+    @app.get("/api/aws/onboarding", response_model=AwsOnboardingOut)
+    def aws_onboarding(
+        user: UserDep,
+        region: str = Query(
+            default="ap-southeast-2", pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d$"
+        ),
+        account_id: str | None = Query(default=None, max_length=32),
+    ) -> AwsOnboardingOut:
+        pending = database.get_pending_aws_onboarding(user["id"], region)
+        if pending is None:
+            external_id = f"cf-ext-{secrets.token_hex(16)}"
+            pending = database.create_pending_aws_onboarding(
+                user["id"], region, external_id
+            )
+        cloudforge_account_id = _resolve_cloudforge_account_id(account_id, settings)
+        return AwsOnboardingOut(
+            external_id=pending["external_id"],
+            region=region,
+            cloudforge_account_id=cloudforge_account_id,
+            quick_create_url=(
+                _cloudformation_quick_create_url(
+                    settings,
+                    region,
+                    pending["external_id"],
+                    cloudforge_account_id,
+                )
+                if cloudforge_account_id
+                else None
+            ),
+            template_url=_BYO_AWS_TEMPLATE_ENDPOINT,
+        )
+
+    @app.get("/api/aws/cloudformation-template")
+    def aws_cloudformation_template() -> Response:
+        template = _BYO_AWS_TEMPLATE
+        if not template.is_file():
+            template = (
+                Path.cwd() / "deploy" / "aws" / "cloudforge-byo-aws-role.yaml"
+            )
+        if not template.is_file():
+            raise HTTPException(status_code=404, detail="CloudFormation template not available")
+        return Response(
+            content=template.read_text(encoding="utf-8"),
+            media_type="text/yaml",
+            headers={
+                "Content-Disposition": (
+                    'attachment; filename="cloudforge-byo-aws-role.yaml"'
+                )
+            },
+        )
+
+    @app.get("/api/aws/accounts", response_model=list[AwsAccountOut])
+    def aws_accounts(user: UserDep) -> list[AwsAccountOut]:
+        return [
+            _aws_account_out(row) for row in database.list_aws_accounts(user["id"])
+        ]
+
+    @app.post("/api/aws/accounts", response_model=AwsAccountOut, status_code=201)
+    def create_aws_account(
+        payload: AwsAccountCreate, user: UserDep, _: CsrfDep
+    ) -> AwsAccountOut:
+        aws_account_id = payload.role_arn.split(":")[4]
+        verified, error = AwsConnectionVerifier(settings.aws_verify_mode).verify(
+            payload.role_arn,
+            payload.external_id,
+            payload.region,
+            expected_account_id=aws_account_id,
+        )
+        status = "verified" if verified else "error"
+        last_verified_at = utcnow_iso() if verified else None
+        pending = database.find_pending_aws_onboarding_by_external_id(
+            user["id"], payload.external_id
+        )
+        if pending is not None:
+            database.update_aws_account_connection(
+                pending["id"],
+                user["id"],
+                label=payload.label,
+                role_arn=payload.role_arn,
+                aws_account_id=aws_account_id,
+                region=payload.region,
+                external_id=payload.external_id,
+                status=status,
+                last_error=error,
+                last_verified_at=last_verified_at,
+            )
+            row = database.get_aws_account(pending["id"], user["id"])
+        else:
+            row = database.create_aws_account(
+                user["id"],
+                label=payload.label,
+                role_arn=payload.role_arn,
+                aws_account_id=aws_account_id,
+                region=payload.region,
+                external_id=payload.external_id,
+                status=status,
+                last_error=error,
+                last_verified_at=last_verified_at,
+            )
+        if row is None:
+            raise HTTPException(status_code=500, detail="AWS account save failed")
+        return _aws_account_out(row)
+
+    @app.post(
+        "/api/aws/accounts/{account_id}/verify", response_model=AwsAccountOut
+    )
+    def verify_aws_account(
+        account_id: str, user: UserDep, _: CsrfDep
+    ) -> AwsAccountOut:
+        row = database.get_aws_account(account_id, user["id"])
+        if row is None:
+            raise HTTPException(status_code=404, detail="AWS account not found")
+        role_arn = row.get("role_arn")
+        external_id = row.get("external_id")
+        region = row.get("region")
+        if not role_arn or not external_id or not region:
+            raise HTTPException(status_code=400, detail="AWS account has no role to verify")
+        verified, error = AwsConnectionVerifier(settings.aws_verify_mode).verify(
+            role_arn,
+            external_id,
+            region,
+            expected_account_id=row.get("aws_account_id"),
+        )
+        status = "verified" if verified else "error"
+        database.update_aws_account_verification(
+            account_id,
+            user["id"],
+            status=status,
+            last_error=error,
+            last_verified_at=utcnow_iso() if verified else None,
+        )
+        updated = database.get_aws_account(account_id, user["id"])
+        if updated is None:
+            raise HTTPException(status_code=404, detail="AWS account not found")
+        return _aws_account_out(updated)
+
+    @app.delete("/api/aws/accounts/{account_id}")
+    def delete_aws_account(
+        account_id: str, user: UserDep, _: CsrfDep
+    ) -> dict[str, str]:
+        if not database.delete_aws_account(account_id, user["id"]):
+            raise HTTPException(status_code=404, detail="AWS account not found")
+        return {"status": "deleted"}
+
+    @app.get("/api/projects/{project_id}/deployments/preflight")
+    def deployment_preflight(
+        project_id: str,
+        user: UserDep,
+        deployment_id: str | None = Query(default=None, max_length=128),
+        cpu: int | None = Query(default=None, ge=256, le=16384),
+        memory: int | None = Query(default=None, ge=512, le=122880),
+        desired_count: int = Query(default=1, ge=1, le=10),
+        container_port: int = Query(default=8000, ge=1, le=65535),
+        health_check_path: str = Query(default="/health", min_length=1, max_length=200),
+    ) -> dict[str, Any]:
+        project = _project_or_404(database, project_id, user)
+        try:
+            validate_probe_path(health_check_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if cpu is not None and memory is None:
+            resolved_cpu, resolved_memory = normalize_fargate_resources(cpu, None)
+        else:
+            resolved_cpu, resolved_memory = normalize_fargate_resources(
+                cpu if cpu is not None else settings.deploy_default_cpu,
+                memory if memory is not None else settings.deploy_default_memory,
+            )
+        try:
+            iac_config = json.loads(project.get("iac_config_json") or "{}")
+        except json.JSONDecodeError:
+            iac_config = {}
+        bundle = compile_terraform_bundle(
+            project_name=project["name"],
+            project_id=project["id"],
+            deployment_id=deployment_id or project["id"],
+            aws_region=iac_config.get("aws_region", "us-east-1"),
+            cpu=resolved_cpu,
+            memory=resolved_memory,
+            desired_count=desired_count,
+            container_port=container_port,
+            health_check_path=health_check_path,
+            environment=iac_config.get("environment", "prod"),
+        )
+        return build_preflight_summary(
+            bundle, starter_credit_usd=settings.deploy_starter_credits_usd
+        ).as_dict()
+
+    @app.post(
+        "/api/projects/{project_id}/deployments",
+        response_model=DeploymentOut,
+        status_code=202,
+    )
+    def create_deployment(
+        project_id: str,
+        payload: DeploymentCreate,
+        background_tasks: BackgroundTasks,
+        request: Request,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> DeploymentOut:
+        project = _project_or_404(database, project_id, user)
+        if project["status"] != "ready":
+            raise HTTPException(
+                status_code=409,
+                detail="Project is not ready for deployment.",
+            )
+        account = database.get_aws_account(payload.aws_account_id, user["id"])
+        if account is None:
+            raise HTTPException(status_code=404, detail="AWS account not found")
+        if account["status"] != "verified" or not account.get("role_arn"):
+            raise HTTPException(
+                status_code=409,
+                detail="AWS account must be verified before deploying.",
+            )
+        requested_mode = payload.mode or settings.deploy_mode
+        if requested_mode == "live" and settings.deploy_mode != "live":
+            raise HTTPException(
+                status_code=409,
+                detail="Live deployments are disabled; set CLOUDFORGE_DEPLOY_MODE=live.",
+            )
+        if payload.cpu is not None and payload.memory is None:
+            cpu, memory = normalize_fargate_resources(payload.cpu, None)
+        else:
+            cpu, memory = normalize_fargate_resources(
+                payload.cpu if payload.cpu is not None else settings.deploy_default_cpu,
+                payload.memory
+                if payload.memory is not None
+                else settings.deploy_default_memory,
+            )
+        deployment = database.create_deployment(
+            project["id"],
+            user["id"],
+            account["id"],
+            mode=requested_mode,
+            region=account["region"],
+            cpu=cpu,
+            memory=memory,
+            desired_count=payload.desired_count,
+            container_port=payload.container_port,
+            health_check_path=payload.health_check_path,
+            env_vars_json=json.dumps(payload.env_vars, sort_keys=True),
+        )
+        database.log_audit(
+            user["id"],
+            "deployment.create",
+            deployment["id"],
+            request.client.host if request.client else None,
+        )
+        bundle = compile_terraform_bundle(
+            project_name=project["name"],
+            project_id=project["id"],
+            deployment_id=deployment["id"],
+            aws_region=account["region"],
+            cpu=cpu,
+            memory=memory,
+            desired_count=payload.desired_count,
+            container_port=payload.container_port,
+            health_check_path=payload.health_check_path,
+            environment=_project_environment(project),
+            env_vars=payload.env_vars,
+        )
+        preflight = build_preflight_summary(
+            bundle, starter_credit_usd=settings.deploy_starter_credits_usd
+        )
+        database.update_deployment(
+            deployment["id"],
+            plan_summary_json=json.dumps(
+                {"mode": requested_mode, **preflight.as_dict()}, sort_keys=True
+            ),
+        )
+        background_tasks.add_task(_execute_deployment, app, deployment["id"], user)
+        refreshed = database.get_deployment(
+            deployment["id"], user["id"], is_admin=True
+        )
+        return _deployment_out(refreshed or deployment)
+
+    @app.get(
+        "/api/projects/{project_id}/deployments",
+        response_model=list[DeploymentOut],
+    )
+    def list_project_deployments(
+        project_id: str, user: UserDep
+    ) -> list[DeploymentOut]:
+        _project_or_404(database, project_id, user)
+        return [
+            _deployment_out(row)
+            for row in database.list_deployments(
+                user["id"],
+                project_id=project_id,
+                is_admin=_is_admin(user),
+            )
+        ]
+
+    @app.get("/api/deployments/{deployment_id}", response_model=DeploymentOut)
+    def get_deployment(deployment_id: str, user: UserDep) -> DeploymentOut:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        return _deployment_out(row)
+
+    @app.get("/api/deployments/{deployment_id}/files")
+    def get_deployment_files(
+        deployment_id: str, user: UserDep
+    ) -> dict[str, Any]:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        project = database.get_project(
+            row["project_id"], row["owner_id"], is_admin=True
+        )
+        account = database.get_aws_account(
+            row["aws_account_id"], row["owner_id"]
+        )
+        if project is None or account is None:
+            raise HTTPException(
+                status_code=409, detail="Project or AWS account is unavailable"
+            )
+        bundle = compile_terraform_bundle(
+            project_name=project["name"],
+            project_id=project["id"],
+            deployment_id=row["id"],
+            aws_region=row["region"],
+            cpu=row["cpu"],
+            memory=row["memory"],
+            desired_count=row["desired_count"],
+            container_port=row["container_port"],
+            health_check_path=row["health_check_path"],
+            environment=_project_environment(project),
+            env_vars=_deployment_env_vars(row),
+        )
+        return {
+            "deployment_id": row["id"],
+            "name_prefix": bundle.name_prefix,
+            "files": bundle.files,
+        }
+
+    @app.post(
+        "/api/deployments/{deployment_id}/destroy",
+        response_model=DeploymentOut,
+        status_code=202,
+    )
+    def destroy_deployment(
+        deployment_id: str,
+        background_tasks: BackgroundTasks,
+        request: Request,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> DeploymentOut:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        if row["mode"] != "live":
+            raise HTTPException(
+                status_code=409, detail="Only live deployments can be destroyed."
+            )
+        if row["status"] in {"destroying", "destroyed"}:
+            raise HTTPException(
+                status_code=409, detail="Deployment is already being destroyed."
+            )
+        if row["status"] not in {"live", "failed"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Deployment has no live resources to destroy.",
+            )
+        database.update_deployment(
+            deployment_id,
+            status="destroying",
+            last_event="Teardown queued.",
+            clear_error=True,
+        )
+        database.log_audit(
+            user["id"],
+            "deployment.destroy",
+            deployment_id,
+            request.client.host if request.client else None,
+        )
+        background_tasks.add_task(_destroy_deployment, app, deployment_id, user)
+        updated = database.get_deployment(
+            deployment_id, user["id"], is_admin=True
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        return _deployment_out(updated)
+
+    @app.delete("/api/deployments/{deployment_id}")
+    def delete_deployment_record(
+        deployment_id: str,
+        request: Request,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> dict[str, str]:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        if row["status"] in {"live", "applying", "destroying"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Tear down live AWS resources before deleting this record.",
+            )
+        if not database.delete_deployment(deployment_id, row["owner_id"]):
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        database.log_audit(
+            user["id"],
+            "deployment.delete",
+            deployment_id,
+            request.client.host if request.client else None,
+        )
+        return {"status": "deleted"}
 
     @app.post("/api/projects", response_model=ProjectOut, status_code=201)
     def create_project(
@@ -1096,6 +1900,10 @@ def create_app(
             messages=messages,
         )
 
+    @app.get("/api/admin/overview")
+    def admin_overview(admin: AdminDep, _: AdminRateLimitDep) -> dict[str, int]:
+        return database.admin_overview()
+
     @app.get("/api/admin/users")
     def admin_users(user: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
         return database.list_users()
@@ -1117,11 +1925,18 @@ def create_app(
                 if database.count_active_admins() <= 1:
                     raise HTTPException(status_code=409, detail="Cannot remove the last admin")
             database.update_user_role(user_id, payload.role)
-        if payload.disabled is not None:
-            if target["role"] == "admin" and payload.disabled:
+        active_change = payload.is_active
+        if active_change is None and payload.disabled is not None:
+            active_change = not payload.disabled
+        if active_change is not None:
+            if not active_change and target["id"] == admin["id"]:
+                raise HTTPException(
+                    status_code=409, detail="Cannot deactivate your own account"
+                )
+            if target["role"] == "admin" and not active_change:
                 if database.count_active_admins() <= 1:
                     raise HTTPException(status_code=409, detail="Cannot disable the last admin")
-            database.set_user_disabled(user_id, payload.disabled)
+            database.set_user_active(user_id, active_change)
         database.log_audit(
             admin["id"],
             "admin.user_update",
@@ -1130,9 +1945,25 @@ def create_app(
         )
         return {"status": "updated"}
 
+    @app.get("/api/admin/projects")
+    def admin_projects(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
+        return database.list_admin_projects()
+
     @app.get("/api/admin/runs")
     def admin_runs(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
         return database.list_runs(admin["id"], is_admin=True)
+
+    @app.get("/api/admin/deployments")
+    def admin_deployments(
+        admin: AdminDep, _: AdminRateLimitDep
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for row in database.list_admin_deployments():
+            item = _deployment_out(row).model_dump()
+            item["project_name"] = row.get("project_name")
+            item["owner_username"] = row.get("owner_username")
+            rows.append(item)
+        return rows
 
     @app.get("/api/admin/audit")
     def admin_audit(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:

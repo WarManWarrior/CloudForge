@@ -8,14 +8,15 @@ import {
   type ReactNode,
 } from "react";
 import { api } from "../api/client";
-import type { User } from "../api/types";
+import type { RegisterInput, User } from "../api/types";
 
 interface AuthValue {
   user: User | null;
   loading: boolean;
   researchUi: boolean;
-  login: (username: string, password: string) => Promise<User>;
-  register: (username: string, password: string) => Promise<User>;
+  login: (identifier: string, password: string) => Promise<User>;
+  adminLogin: (identifier: string, password: string) => Promise<User>;
+  register: (input: RegisterInput) => Promise<User>;
   logout: () => Promise<void>;
   reload: () => Promise<User | null>;
 }
@@ -72,16 +73,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [user]);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const loggedIn = await api.login(username, password);
+  const login = useCallback(async (identifier: string, password: string) => {
+    const loggedIn = await api.login(identifier, password);
     setUser(loggedIn);
     return loggedIn;
   }, []);
 
-  const register = useCallback(async (username: string, password: string) => {
-    await api.register(username, password);
-    return login(username, password);
-  }, [login]);
+  const adminLogin = useCallback(async (identifier: string, password: string) => {
+    const loggedIn = await api.adminLogin(identifier, password);
+    setUser(loggedIn);
+    return loggedIn;
+  }, []);
+
+  const register = useCallback(
+    async (input: RegisterInput) => {
+      await api.register(input);
+      return login(input.username, input.password);
+    },
+    [login],
+  );
 
   const logout = useCallback(async () => {
     try {
@@ -92,8 +102,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ user, loading, researchUi, login, register, logout, reload }),
-    [user, loading, researchUi, login, register, logout, reload],
+    () => ({ user, loading, researchUi, login, adminLogin, register, logout, reload }),
+    [user, loading, researchUi, login, adminLogin, register, logout, reload],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -11,19 +12,37 @@ from cloudforge.sanitize import validate_port, validate_probe_path
 
 
 class RegisterRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=64)
+    username: str | None = Field(default=None, min_length=3, max_length=64)
+    email: str | None = Field(default=None, max_length=254)
     password: str = Field(min_length=12, max_length=128)
+    full_name: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def _require_username_or_email(self) -> RegisterRequest:
+        if not (self.username or self.email):
+            raise ValueError("username or email is required")
+        return self
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=64)
+    username: str | None = Field(default=None, min_length=3, max_length=254)
+    email: str | None = Field(default=None, max_length=254)
     password: str = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _require_username_or_email(self) -> LoginRequest:
+        if not (self.username or self.email):
+            raise ValueError("username or email is required")
+        return self
 
 
 class UserOut(BaseModel):
     id: str
     username: str
     role: Literal["user", "admin"]
+    email: str | None = None
+    full_name: str | None = None
+    is_active: bool = True
 
 
 class CapabilitiesOut(BaseModel):
@@ -313,8 +332,94 @@ class PRCreateOut(BaseModel):
     pr_url: str
 
 
+class AwsAccountCreate(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    role_arn: str = Field(pattern=r"^arn:aws:iam::\d{12}:role/[\w+=,.@-]+$")
+    region: str = Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d$")
+    external_id: str = Field(min_length=16, max_length=128)
+
+    @model_validator(mode="after")
+    def _validate_external_id(self) -> AwsAccountCreate:
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in self.external_id):
+            raise ValueError("external_id contains invalid characters")
+        return self
+
+
+class AwsAccountOut(BaseModel):
+    id: str
+    label: str
+    role_arn: str | None
+    aws_account_id: str | None
+    region: str
+    status: Literal["pending", "verified", "error"]
+    last_error: str | None = None
+    last_verified_at: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class AwsOnboardingOut(BaseModel):
+    external_id: str
+    region: str
+    cloudforge_account_id: str | None = None
+    quick_create_url: str | None = None
+    template_url: str
+
+
+class DeploymentCreate(BaseModel):
+    aws_account_id: str = Field(min_length=1, max_length=64)
+    mode: Literal["dry_run", "live"] | None = None
+    cpu: int | None = Field(default=None, ge=256, le=16384)
+    memory: int | None = Field(default=None, ge=512, le=122880)
+    desired_count: int = Field(default=1, ge=1, le=10)
+    container_port: int = Field(default=8000, ge=1, le=65535)
+    health_check_path: str = Field(default="/health", min_length=1, max_length=200)
+    env_vars: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_paths(self) -> DeploymentCreate:
+        validate_probe_path(self.health_check_path)
+        if len(self.env_vars) > 32:
+            raise ValueError("at most 32 environment variables are allowed")
+        for key, value in self.env_vars.items():
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key):
+                raise ValueError(f"invalid environment variable name {key!r}")
+            if key == "PORT":
+                raise ValueError("PORT is managed by CloudForge")
+            if len(value) > 2048:
+                raise ValueError(f"environment variable {key} is too long")
+            if any(ord(ch) < 0x20 and ch not in "\n\t" for ch in value):
+                raise ValueError(f"environment variable {key} contains control characters")
+        return self
+
+
+class DeploymentOut(BaseModel):
+    id: str
+    project_id: str
+    aws_account_id: str
+    mode: Literal["dry_run", "live"]
+    status: str
+    region: str
+    cpu: int
+    memory: int
+    desired_count: int
+    container_port: int
+    health_check_path: str
+    env_vars: dict[str, str] = Field(default_factory=dict)
+    plan_summary: dict[str, Any] = Field(default_factory=dict)
+    outputs: dict[str, str] = Field(default_factory=dict)
+    logs: list[str] = Field(default_factory=list)
+    error_message: str | None = None
+    last_event: str = ""
+    created_at: str
+    updated_at: str
+    started_at: str | None = None
+    completed_at: str | None = None
+
+
 class AdminUserUpdate(BaseModel):
     role: Literal["user", "admin"] | None = None
+    is_active: bool | None = None
     disabled: bool | None = None
 
 

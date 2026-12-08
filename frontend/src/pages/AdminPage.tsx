@@ -1,72 +1,302 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { api } from "../api/client";
-import type { AdminUser } from "../api/types";
-import { Button, Card, DataTable, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
+import {
+  Activity,
+  Boxes,
+  CloudCog,
+  ExternalLink,
+  Rocket,
+  Search,
+  ShieldCheck,
+  Users,
+} from "lucide-react";
+import { useDeferredValue, useMemo, useState } from "react";
+import { toast } from "sonner";
+import { ApiError, api } from "../api/client";
+import type { AdminDeployment, AdminProject, AdminUser, DeploymentStatus } from "../api/types";
+import { useAuth } from "../app/auth";
+import { StatusBadge } from "../components/ui";
 
-type AdminTab = "users" | "runs" | "audit";
+type AdminTab = "overview" | "users" | "projects" | "deployments";
+
+const tabs: Array<{ id: AdminTab; label: string; icon: typeof Activity }> = [
+  { id: "overview", label: "Overview", icon: Activity },
+  { id: "users", label: "Users", icon: Users },
+  { id: "projects", label: "Projects", icon: Boxes },
+  { id: "deployments", label: "Deployments", icon: Rocket },
+];
 
 export function AdminPage() {
-  const [tab, setTab] = useState<AdminTab>("users");
+  const [tab, setTab] = useState<AdminTab>("overview");
+  const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search.trim().toLowerCase());
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  const overview = useQuery({ queryKey: ["admin-overview"], queryFn: api.adminOverview });
   const users = useQuery({ queryKey: ["admin-users"], queryFn: api.adminUsers, enabled: tab === "users" });
-  const runs = useQuery({ queryKey: ["admin-runs"], queryFn: api.adminRuns, enabled: tab === "runs" });
-  const audit = useQuery({ queryKey: ["admin-audit"], queryFn: api.audit, enabled: tab === "audit" });
+  const projects = useQuery({ queryKey: ["admin-projects"], queryFn: api.adminProjects, enabled: tab === "projects" });
+  const deployments = useQuery({ queryKey: ["admin-deployments"], queryFn: api.adminDeployments, enabled: tab === "deployments" });
+
+  const updateUser = useMutation({
+    mutationFn: ({ id, disabled }: { id: string; disabled: boolean }) =>
+      api.updateAdminUser(id, { disabled }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      await queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+      toast.success("User status updated");
+    },
+    onError: (cause) =>
+      toast.error("User update failed", {
+        description: cause instanceof ApiError ? cause.message : "Try again.",
+      }),
+  });
+
+  const filteredUsers = useMemo(() => {
+    const rows = users.data ?? [];
+    if (!deferredSearch) return rows;
+    return rows.filter((item) =>
+      [item.username, item.email, item.full_name, item.id]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(deferredSearch)),
+    );
+  }, [deferredSearch, users.data]);
+
+  const filteredProjects = useMemo(() => {
+    const rows = projects.data ?? [];
+    if (!deferredSearch) return rows;
+    return rows.filter((item) =>
+      [item.name, item.owner_username, item.repo_url, item.status]
+        .some((value) => value.toLowerCase().includes(deferredSearch)),
+    );
+  }, [deferredSearch, projects.data]);
+
+  const filteredDeployments = useMemo(() => {
+    const rows = deployments.data ?? [];
+    if (!deferredSearch) return rows;
+    return rows.filter((item) =>
+      [item.project_name, item.owner_username, item.region, item.mode, item.status, item.outputs.public_url]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(deferredSearch)),
+    );
+  }, [deferredSearch, deployments.data]);
+
+  const counts = {
+    overview: undefined,
+    users: users.data?.length,
+    projects: projects.data?.length,
+    deployments: deployments.data?.length,
+  } as const;
 
   return (
-    <div className="page-stack">
-      <PageHeader eyebrow="Administration" title="Admin console" description="Manage accounts and review global pipeline activity. Server-side admin authorization remains authoritative." />
-      <div className="view-tabs" role="tablist" aria-label="Admin views">
-        {(["users", "runs", "audit"] as const).map((view) => (
-          <button key={view} type="button" role="tab" aria-selected={tab === view} className={tab === view ? "view-tab view-tab-active" : "view-tab"} onClick={() => setTab(view)}>
-            {view === "users" ? "Users" : view === "runs" ? "Global runs" : "Audit log"}
+    <div className="admin-page">
+      <header className="admin-page-head">
+        <div>
+          <p className="admin-kicker">Platform operations</p>
+          <h1>Admin console</h1>
+          <p>Cross-tenant visibility for accounts, projects, and deployments. Every action is server-authorized and audited.</p>
+        </div>
+        <span className="admin-scope"><ShieldCheck size={15} /> Operator scope</span>
+      </header>
+
+      <nav className="admin-tabs" aria-label="Operator views">
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={tab === id ? "admin-tab admin-tab-active" : "admin-tab"}
+            aria-current={tab === id ? "page" : undefined}
+            aria-label={label}
+            onClick={() => { setTab(id); setSearch(""); }}
+          >
+            <Icon size={15} aria-hidden="true" />
+            <span>{label}</span>
+            {counts[id] !== undefined ? <em>{counts[id]}</em> : null}
           </button>
         ))}
-      </div>
-      {tab === "users" && (
-        <AdminUsers query={users} />
-      )}
-      {tab === "runs" && (
-        runs.isLoading ? <LoadingState /> : runs.isError ? <ErrorState error={runs.error} /> : (
-          <Card><DataTable label="Global pipeline runs"><table className="data-table"><thead><tr><th>Run</th><th>Project</th><th>Tier</th><th>Status</th><th>Stage</th><th>Mode</th><th>Metric source</th><th>Created</th></tr></thead><tbody>
-            {(runs.data ?? []).map((run) => <tr key={run.id}><td><code>{run.id.slice(0, 8)}</code></td><td><code>{run.project_id.slice(0, 8)}</code></td><td>{run.support_tier ?? "—"}</td><td>{run.status}</td><td>{run.stage}</td><td><StatusBadge tone={run.execution_mode === "calibrated_simulation" ? "simulated" : "live"}>{run.execution_mode}</StatusBadge></td><td><code>{run.metric_source}</code></td><td>{new Date(run.created_at).toLocaleString()}</td></tr>)}
-          </tbody></table></DataTable></Card>
-        )
-      )}
-      {tab === "audit" && (
-        audit.isLoading ? <LoadingState /> : audit.isError ? <ErrorState error={audit.error} /> : (
-          <Card><DataTable label="Audit event log"><table className="data-table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Source</th></tr></thead><tbody>
-            {(audit.data ?? []).map((item) => <tr key={item.id}><td>{new Date(item.created_at).toLocaleString()}</td><td><code>{item.actor_id?.slice(0, 8) ?? "system"}</code></td><td>{item.action}</td><td>{item.target}</td><td>{item.ip ?? "—"}</td></tr>)}
-          </tbody></table></DataTable></Card>
-        )
+      </nav>
+
+      {tab !== "overview" ? (
+        <label className="admin-search">
+          <Search size={16} aria-hidden="true" />
+          <span className="sr-only">Search {tab}</span>
+          <input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={`Search ${tab}…`}
+            autoComplete="off"
+          />
+        </label>
+      ) : null}
+
+      {tab === "overview" ? (
+        <AdminOverview query={overview} />
+      ) : tab === "users" ? (
+        <UsersPanel
+          query={users}
+          rows={filteredUsers}
+          selfId={user?.id}
+          onToggle={(target) => updateUser.mutate({ id: target.id, disabled: !target.disabled })}
+          pending={updateUser.isPending}
+        />
+      ) : tab === "projects" ? (
+        <ProjectsPanel query={projects} rows={filteredProjects} />
+      ) : (
+        <DeploymentsPanel query={deployments} rows={filteredDeployments} />
       )}
     </div>
   );
 }
 
-function AdminUsers({ query }: { query: ReturnType<typeof useQuery<AdminUser[]>> }) {
-  const client = useQueryClient();
-  const mutation = useMutation({
-    mutationFn: ({ id, disabled }: { id: string; disabled: boolean }) =>
-      api.updateAdminUser(id, { disabled }),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["admin-users"] }),
-  });
-  if (query.isLoading) return <LoadingState />;
-  if (query.isError) return <ErrorState error={query.error} />;
+function AdminOverview({ query }: { query: ReturnType<typeof useQuery> }) {
+  if (query.isLoading) return <AdminSkeleton />;
+  if (query.isError || !query.data) return <div className="admin-error">Platform totals are unavailable.</div>;
+  const data = query.data as import("../api/types").AdminOverview;
+  const cards = [
+    { label: "Total users", value: data.total_users, hint: "Member + operator accounts", icon: Users },
+    { label: "Active projects", value: data.active_projects, hint: "Ready for pipeline runs", icon: Boxes },
+    { label: "Total runs", value: data.total_runs, hint: "All pipeline attempts", icon: Activity },
+    { label: "Failed runs", value: data.failed_runs, hint: "Needs operator attention", icon: Activity },
+    { label: "Connected AWS", value: data.connected_aws_accounts, hint: "Verified AssumeRole connections", icon: CloudCog },
+    { label: "Active deployments", value: data.active_deployments, hint: "Status is live on AWS", icon: Rocket },
+  ];
   return (
-    <Card>
-      <div className="card-heading"><div><p className="eyebrow">Access management</p><h2>Workspace users</h2></div><span className="table-count">{query.data?.length ?? 0} accounts</span></div>
-      <DataTable label="Workspace user accounts">
-        <table className="data-table"><thead><tr><th>User</th><th>Role</th><th>State</th><th>Created</th><th>Action</th></tr></thead><tbody>
-          {(query.data ?? []).map((user) => <tr key={user.id}>
-            <td><strong>{user.username}</strong></td>
-            <td><StatusBadge tone={user.role === "admin" ? "warning" : "neutral"}>{user.role}</StatusBadge></td>
-            <td>{user.disabled ? "Disabled" : "Active"}</td>
-            <td>{new Date(user.created_at).toLocaleDateString()}</td>
-            <td><Button variant="ghost" className="button-small" disabled={mutation.isPending} onClick={() => mutation.mutate({ id: user.id, disabled: !user.disabled })}>{user.disabled ? "Enable" : "Disable"}</Button></td>
-          </tr>)}
-        </tbody></table>
-      </DataTable>
-      {mutation.isError && <p className="inline-error" role="alert">{mutation.error instanceof Error ? mutation.error.message : "Update failed"}</p>}
-    </Card>
+    <div className="admin-kpi-grid">
+      {cards.map(({ label, value, hint, icon: Icon }) => (
+        <article className="admin-kpi" key={label}>
+          <span className="admin-kpi-icon"><Icon size={17} aria-hidden="true" /></span>
+          <span>{label}</span>
+          <strong>{value.toLocaleString()}</strong>
+          <small>{hint}</small>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function UsersPanel({
+  query,
+  rows,
+  selfId,
+  onToggle,
+  pending,
+}: {
+  query: ReturnType<typeof useQuery>;
+  rows: AdminUser[];
+  selfId?: string;
+  onToggle: (user: AdminUser) => void;
+  pending: boolean;
+}) {
+  if (query.isLoading) return <AdminSkeleton />;
+  if (query.isError) return <div className="admin-error">User accounts are unavailable.</div>;
+  return (
+    <section className="admin-panel">
+      <div className="admin-panel-head"><div><p className="admin-kicker">Access</p><h2>Users</h2></div><span>{rows.length} shown</span></div>
+      {rows.length === 0 ? <div className="admin-empty">No users match that search.</div> : (
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>User</th><th>Role</th><th>Projects</th><th>Status</th><th>Created</th><th>Action</th></tr></thead>
+            <tbody>
+              {rows.map((item) => {
+                const self = item.id === selfId;
+                return (
+                  <tr key={item.id}>
+                    <td><span className="admin-user-cell"><strong title={item.username}>{item.username}</strong><small title={item.email ?? undefined}>{item.email ?? "No email"}</small></span></td>
+                    <td><StatusBadge tone={item.role === "admin" ? "warning" : "neutral"}>{item.role}</StatusBadge></td>
+                    <td className="admin-number">{item.project_count ?? 0}</td>
+                    <td><StatusBadge tone={item.disabled ? "danger" : "success"}>{item.disabled ? "Suspended" : "Active"}</StatusBadge></td>
+                    <td>{new Date(item.created_at).toLocaleDateString()}</td>
+                    <td>
+                      <button
+                        className="admin-action"
+                        type="button"
+                        disabled={self || pending}
+                        title={self ? "You cannot suspend your own account" : undefined}
+                        onClick={() => onToggle(item)}
+                      >
+                        {item.disabled ? "Reactivate" : "Suspend"}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ProjectsPanel({ query, rows }: { query: ReturnType<typeof useQuery>; rows: AdminProject[] }) {
+  if (query.isLoading) return <AdminSkeleton />;
+  if (query.isError) return <div className="admin-error">Cross-tenant projects are unavailable.</div>;
+  return (
+    <section className="admin-panel">
+      <div className="admin-panel-head"><div><p className="admin-kicker">Cross-tenant</p><h2>Projects</h2></div><span>{rows.length} shown</span></div>
+      {rows.length === 0 ? <div className="admin-empty">No projects match that search.</div> : (
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>Project</th><th>Owner</th><th>Framework</th><th>Status</th><th>Latest run</th><th>Updated</th></tr></thead>
+            <tbody>
+              {rows.map((item) => (
+                <tr key={item.id}>
+                  <td><span className="admin-user-cell"><strong title={item.name}>{item.name}</strong><small title={item.repo_url}>{item.repo_url}</small></span></td>
+                  <td>{item.owner_username}</td>
+                  <td>{item.framework ?? "—"}</td>
+                  <td><StatusBadge tone={item.status === "ready" ? "success" : item.status === "unsupported" ? "warning" : "neutral"}>{item.status.replaceAll("_", " ")}</StatusBadge></td>
+                  <td>{item.latest_run_status ? <StatusBadge tone={item.latest_run_status === "failed" ? "danger" : item.latest_run_status === "completed" ? "success" : "warning"}>{item.latest_run_status}</StatusBadge> : "—"}</td>
+                  <td>{new Date(item.updated_at).toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function DeploymentsPanel({ query, rows }: { query: ReturnType<typeof useQuery>; rows: AdminDeployment[] }) {
+  if (query.isLoading) return <AdminSkeleton />;
+  if (query.isError) return <div className="admin-error">Cross-tenant deployments are unavailable.</div>;
+  return (
+    <section className="admin-panel">
+      <div className="admin-panel-head"><div><p className="admin-kicker">Runtime</p><h2>Deployments</h2></div><span>{rows.length} shown</span></div>
+      {rows.length === 0 ? <div className="admin-empty">No deployments match that search.</div> : (
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>Project</th><th>Owner</th><th>Region</th><th>Mode</th><th>Status</th><th>Public URL</th></tr></thead>
+            <tbody>
+              {rows.map((item) => (
+                <tr key={item.id}>
+                  <td><span className="admin-user-cell"><strong title={item.project_name}>{item.project_name}</strong><small>{item.id.slice(0, 8)}</small></span></td>
+                  <td>{item.owner_username}</td>
+                  <td><code>{item.region}</code></td>
+                  <td><StatusBadge tone={item.mode === "live" ? "live" : "neutral"}>{item.mode}</StatusBadge></td>
+                  <td><StatusBadge tone={statusTone(item.status)}>{item.status.replaceAll("_", " ")}</StatusBadge></td>
+                  <td>{item.outputs.public_url ? <a className="admin-url" href={item.outputs.public_url} target="_blank" rel="noopener noreferrer" title={item.outputs.public_url}>Open <ExternalLink size={12} /></a> : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function statusTone(status: DeploymentStatus): "success" | "danger" | "warning" | "neutral" | "live" {
+  if (status === "live") return "success";
+  if (status === "failed") return "danger";
+  if (["queued", "compiling", "validating", "applying", "destroying"].includes(status)) return "warning";
+  if (status === "planned") return "live";
+  return "neutral";
+}
+
+function AdminSkeleton() {
+  return (
+    <div className="admin-kpi-grid" aria-label="Loading operator data">
+      {Array.from({ length: 6 }, (_, index) => <div className="admin-skeleton" key={index} />)}
+    </div>
   );
 }
