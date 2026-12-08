@@ -361,8 +361,8 @@ class AwsAccountOut(BaseModel):
 class AwsOnboardingOut(BaseModel):
     external_id: str
     region: str
-    account_id: str
-    cloudformation_url: str
+    cloudforge_account_id: str | None = None
+    quick_create_url: str | None = None
     template_url: str
 
 

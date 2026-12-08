@@ -1053,6 +1053,10 @@ label small, .field-hint { color: var(--muted-2); font-size: 10px; line-height: 
 .launch-panel .button-secondary { color: #d7e0d5; background: transparent; border-color: rgb(255 255 255 / 16%); }
 .launch-panel .button-secondary:hover:not(:disabled) { background: rgb(255 255 255 / 7%); border-color: rgb(255 255 255 / 24%); }
 .external-id-block { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: var(--surface-2); border: 1px dashed var(--line-strong); border-radius: 9px; }
+.aws-account-field { display: grid; gap: 8px; }
+.aws-account-field > label > small { color: var(--muted); font-size: 9.5px; line-height: 1.5; }
+.aws-account-field > label > small code { padding: 1px 4px; color: var(--ink-soft); background: var(--surface-3); border-radius: 4px; font-size: 9px; }
+.launch-actions .is-disabled { opacity: 0.52; cursor: not-allowed; }
 .aws-identity-stack { display: grid; gap: 10px; }
 .launch-actions .download-primary { color: var(--accent); border-color: rgb(183 243 74 / 45%); }
 .launch-actions .download-primary:hover:not(:disabled) { color: var(--accent); background: rgb(183 243 74 / 8%); border-color: var(--accent); }

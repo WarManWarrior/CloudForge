@@ -165,6 +165,7 @@ _BYO_AWS_TEMPLATE = (
     Path(__file__).resolve().parents[3] / "deploy" / "aws" / "cloudforge-byo-aws-role.yaml"
 )
 _BYO_AWS_TEMPLATE_ENDPOINT = "/api/aws/cloudformation-template"
+_PLACEHOLDER_AWS_ACCOUNT_ID = "123456789012"
 
 
 def _aws_account_out(row: dict[str, Any]) -> AwsAccountOut:
@@ -398,16 +399,52 @@ def _destroy_deployment(app: FastAPI, deployment_id: str, user: dict[str, Any]) 
         fail("Teardown failed unexpectedly. Use the deployment id when requesting support.")
 
 
+def _is_aws_account_id(value: str) -> bool:
+    return len(value) == 12 and value.isascii() and value.isdigit()
+
+
+def _resolve_cloudforge_account_id(
+    requested: str | None, settings: Settings
+) -> str | None:
+    """Pick the account whose credentials CloudForge uses to assume customer roles.
+
+    Never fabricates an account ID: an unset environment variable and an absent
+    query parameter both resolve to ``None`` so the studio can ask for a real one.
+    """
+
+    if requested is not None:
+        candidate = requested.strip()
+        if not _is_aws_account_id(candidate):
+            raise HTTPException(
+                status_code=400,
+                detail="account_id must be a 12 digit AWS account ID",
+            )
+        if candidate == _PLACEHOLDER_AWS_ACCOUNT_ID:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "account_id must be a real 12 digit AWS account ID, not the "
+                    f"{_PLACEHOLDER_AWS_ACCOUNT_ID} placeholder"
+                ),
+            )
+        return candidate
+    configured = (settings.aws_account_id or "").strip()
+    if _is_aws_account_id(configured) and configured != _PLACEHOLDER_AWS_ACCOUNT_ID:
+        return configured
+    return None
+
+
 def _cloudformation_quick_create_url(
-    settings: Settings, region: str, external_id: str
+    settings: Settings, region: str, external_id: str, cloudforge_account_id: str
 ) -> str:
     encoded_template = quote(settings.cfn_template_url, safe="")
     encoded_external_id = quote(external_id, safe="")
+    encoded_account_id = quote(cloudforge_account_id, safe="")
     return (
         f"https://{region}.console.aws.amazon.com/cloudformation/home?region={region}"
         f"#/stacks/quickcreate?templateURL={encoded_template}"
         f"&stackName=cloudforge-deployer"
-        f"&param_CloudForgeAccountId={settings.aws_account_id}"
+        f"&param_CloudForgeAccountId={encoded_account_id}"
         f"&param_ExternalId={encoded_external_id}"
     )
 
@@ -928,6 +965,7 @@ def create_app(
         region: str = Query(
             default="ap-southeast-2", pattern=r"^[a-z]{2}(?:-[a-z]+)+-\d$"
         ),
+        account_id: str | None = Query(default=None, max_length=32),
     ) -> AwsOnboardingOut:
         pending = database.get_pending_aws_onboarding(user["id"], region)
         if pending is None:
@@ -935,12 +973,20 @@ def create_app(
             pending = database.create_pending_aws_onboarding(
                 user["id"], region, external_id
             )
+        cloudforge_account_id = _resolve_cloudforge_account_id(account_id, settings)
         return AwsOnboardingOut(
             external_id=pending["external_id"],
             region=region,
-            account_id=settings.aws_account_id,
-            cloudformation_url=_cloudformation_quick_create_url(
-                settings, region, pending["external_id"]
+            cloudforge_account_id=cloudforge_account_id,
+            quick_create_url=(
+                _cloudformation_quick_create_url(
+                    settings,
+                    region,
+                    pending["external_id"],
+                    cloudforge_account_id,
+                )
+                if cloudforge_account_id
+                else None
             ),
             template_url=_BYO_AWS_TEMPLATE_ENDPOINT,
         )

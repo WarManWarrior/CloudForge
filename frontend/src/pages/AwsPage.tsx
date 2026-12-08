@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BadgeCheck,
   Check,
@@ -89,15 +89,27 @@ export function AwsPage() {
   const queryClient = useQueryClient();
   const [region, setRegion] = useState("ap-southeast-2");
   const [label, setLabel] = useState("");
+  const [accountId, setAccountId] = useState("");
   const [roleArn, setRoleArn] = useState("");
   const [externalId, setExternalId] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [guideProgress, setGuideProgress] = useState<Set<number>>(new Set());
   const [disconnectTarget, setDisconnectTarget] = useState<AwsAccount | null>(null);
 
+  const accountIdValid = /^\d{12}$/.test(accountId) && accountId !== "123456789012";
+  const accountIdError =
+    accountId.length === 0
+      ? null
+      : accountId === "123456789012"
+        ? "123456789012 is a documentation placeholder. Enter the real account ID CloudForge runs in."
+        : /^\d{12}$/.test(accountId)
+          ? null
+          : "Enter all 12 digits of the AWS account ID.";
+
   const onboarding = useQuery({
-    queryKey: ["aws-onboarding", region],
-    queryFn: () => api.awsOnboarding(region),
+    queryKey: ["aws-onboarding", region, accountIdValid ? accountId : ""],
+    queryFn: () => api.awsOnboarding(region, accountIdValid ? accountId : undefined),
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
   const accounts = useQuery({ queryKey: ["aws-accounts"], queryFn: api.awsAccounts });
@@ -105,6 +117,11 @@ export function AwsPage() {
   useEffect(() => {
     if (onboarding.data?.external_id) setExternalId(onboarding.data.external_id);
   }, [onboarding.data?.external_id]);
+
+  useEffect(() => {
+    const configured = onboarding.data?.cloudforge_account_id;
+    if (!accountId && configured) setAccountId(configured);
+  }, [accountId, onboarding.data?.cloudforge_account_id]);
 
   const connect = useMutation({
     mutationFn: api.createAwsAccount,
@@ -194,9 +211,14 @@ export function AwsPage() {
 
   const onboardingData = onboarding.data;
   const verifiedAccounts = (accounts.data ?? []).filter((account) => account.status === "verified");
-  const manualUpload =
-    Boolean(onboardingData) && !isS3TemplateUrl(quickCreateTemplateUrl(onboardingData?.cloudformation_url));
-  const placeholderAccount = onboardingData?.account_id === "123456789012";
+  // Only trust a quick-create link the backend built for the ID currently in the field,
+  // so a previous response can never leave a link pointing at a different account.
+  const confirmedAccountId = onboardingData?.cloudforge_account_id ?? null;
+  const quickCreateUrl =
+    confirmedAccountId !== null && confirmedAccountId === accountId
+      ? (onboardingData?.quick_create_url ?? null)
+      : null;
+  const manualUpload = Boolean(quickCreateUrl) && !isS3TemplateUrl(quickCreateTemplateUrl(quickCreateUrl ?? undefined));
 
   return (
     <div className="page-stack aws-page">
@@ -249,26 +271,44 @@ export function AwsPage() {
             </div>
           ) : null}
 
-          {placeholderAccount ? (
-            <div className="notice notice-danger" role="status">
-              <TriangleAlert size={15} aria-hidden="true" />
-              <span>
-                CloudForge&apos;s account ID is still the placeholder <code>123456789012</code>. Set{" "}
-                <code>CLOUDFORGE_AWS_ACCOUNT_ID</code> to the account that runs CloudForge and restart the API — IAM rejects a
-                trust policy that names a nonexistent account.
-              </span>
-            </div>
-          ) : null}
+          <div className="aws-account-field">
+            <label>
+              <span>AWS Account ID (12 digits)</span>
+              <input
+                value={accountId}
+                onChange={(event) => setAccountId(event.target.value.replace(/[\s-]/g, "").slice(0, 12))}
+                placeholder="12-digit account ID"
+                inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={Boolean(accountIdError)}
+                aria-describedby="aws-account-id-help"
+              />
+              <small id="aws-account-id-help">
+                The account CloudForge calls AWS from. It becomes the CloudFormation <code>CloudForgeAccountId</code>{" "}
+                parameter, and the role trusts only this account. Hyphens and spaces are removed automatically.
+              </small>
+            </label>
+            {accountIdError ? <p className="inline-error" role="alert">{accountIdError}</p> : null}
+          </div>
 
           <div className="launch-panel">
             <div className="launch-copy">
               <span className="launch-icon"><CloudCog size={19} aria-hidden="true" /></span>
               <div>
-                <strong>{manualUpload ? "Manual template upload" : "CloudFormation quick-create"}</strong>
+                <strong>
+                  {!quickCreateUrl
+                    ? "AWS Account ID required"
+                    : manualUpload
+                      ? "Manual template upload"
+                      : "CloudFormation quick-create"}
+                </strong>
                 <p>
-                  {manualUpload
-                    ? "CloudFormation only opens template URLs hosted on S3, so quick-create cannot read this template. Download the YAML and upload it in the console instead."
-                    : "Opens AWS with the template URL, stack name, CloudForge account, and your ExternalId pre-filled."}
+                  {!quickCreateUrl
+                    ? "Enter the 12-digit account ID CloudForge runs in to generate a pre-filled stack link, or download the YAML and upload it in the console."
+                    : manualUpload
+                      ? "CloudFormation only opens template URLs hosted on S3, so quick-create cannot read this template. Download the YAML and upload it in the console instead."
+                      : "Opens AWS with the template URL, stack name, CloudForge account, and your ExternalId pre-filled."}
                 </p>
               </div>
             </div>
@@ -284,13 +324,13 @@ export function AwsPage() {
                 </a>
               ) : (
                 <a
-                  className="button button-primary"
-                  href={onboardingData?.cloudformation_url ?? undefined}
+                  className={quickCreateUrl ? "button button-primary" : "button button-primary is-disabled"}
+                  href={quickCreateUrl ?? undefined}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-disabled={!onboardingData}
+                  aria-disabled={!quickCreateUrl}
                   onClick={(event) => {
-                    if (!onboardingData) event.preventDefault();
+                    if (!quickCreateUrl) event.preventDefault();
                   }}
                 >
                   Launch AWS CloudFormation Stack <ExternalLink size={15} aria-hidden="true" />
@@ -327,9 +367,9 @@ export function AwsPage() {
             <div className="external-id-block">
               <span>
                 <small>CloudForge account ID</small>
-                <code title={onboardingData?.account_id}>{onboardingData?.account_id ?? "Preparing…"}</code>
+                <code title={accountId || undefined}>{accountIdValid ? accountId : "Not set"}</code>
               </span>
-              <CopyButton value={onboardingData?.account_id ?? ""} label="Copy CloudForge account ID" />
+              <CopyButton value={accountIdValid ? accountId : ""} label="Copy CloudForge account ID" />
             </div>
           </div>
 

@@ -7,15 +7,29 @@ import type { AwsAccount, AwsOnboarding } from "../api/types";
 import { AwsPage } from "./AwsPage";
 import { jsonResponse } from "../test/helpers";
 
+const EXTERNAL_ID = "cf-ext-0123456789abcdef0123456789abcdef";
+const ACCOUNT_ID = "210987654321";
+const S3_TEMPLATE_URL =
+  "https://cloudforge-templates.s3.ap-southeast-2.amazonaws.com/cloudforge-byo-aws-role.yaml";
+const RAW_TEMPLATE_URL =
+  "https://raw.githubusercontent.com/example/cloudforge/main/deploy/aws/cloudforge-byo-aws-role.yaml";
+
+function quickCreateUrl(region: string, accountId: string, templateUrl: string): string {
+  return (
+    `https://${region}.console.aws.amazon.com/cloudformation/home?region=${region}` +
+    "#/stacks/quickcreate" +
+    `?templateURL=${encodeURIComponent(templateUrl)}` +
+    "&stackName=cloudforge-deployer" +
+    `&param_CloudForgeAccountId=${accountId}` +
+    `&param_ExternalId=${EXTERNAL_ID}`
+  );
+}
+
 const onboarding: AwsOnboarding = {
-  external_id: "cf-ext-0123456789abcdef0123456789abcdef",
+  external_id: EXTERNAL_ID,
   region: "ap-southeast-2",
-  account_id: "210987654321",
-  cloudformation_url:
-    "https://ap-southeast-2.console.aws.amazon.com/cloudformation/home?region=ap-southeast-2#/stacks/quickcreate" +
-    "?templateURL=https%3A%2F%2Fcloudforge-templates.s3.ap-southeast-2.amazonaws.com%2Fcloudforge-byo-aws-role.yaml" +
-    "&stackName=cloudforge-deployer&param_CloudForgeAccountId=123456789012" +
-    "&param_ExternalId=cf-ext-0123456789abcdef0123456789abcdef",
+  cloudforge_account_id: ACCOUNT_ID,
+  quick_create_url: quickCreateUrl("ap-southeast-2", ACCOUNT_ID, S3_TEMPLATE_URL),
   template_url: "/api/aws/cloudformation-template",
 };
 
@@ -31,6 +45,30 @@ const connected: AwsAccount = {
   created_at: "2026-12-01T09:00:00+00:00",
   updated_at: "2026-12-01T10:00:00+00:00",
 };
+
+/**
+ * Mirrors `GET /api/aws/onboarding`: the backend never invents an account ID.
+ * `configured` stands in for `CLOUDFORGE_AWS_ACCOUNT_ID`; a typed `account_id`
+ * always wins, and with neither present both account fields are null.
+ */
+function onboardingResponse(
+  path: string,
+  configured: string | null,
+  templateUrl: string = S3_TEMPLATE_URL,
+): AwsOnboarding {
+  const url = new URL(path, "http://localhost");
+  const region = url.searchParams.get("region") ?? onboarding.region;
+  const accountId = url.searchParams.get("account_id") ?? configured;
+  if (!accountId) {
+    return { ...onboarding, region, cloudforge_account_id: null, quick_create_url: null };
+  }
+  return {
+    ...onboarding,
+    region,
+    cloudforge_account_id: accountId,
+    quick_create_url: quickCreateUrl(region, accountId, templateUrl),
+  };
+}
 
 function renderAws(fetchHandler: (input: RequestInfo | URL, init?: RequestInit) => Response | Promise<Response>) {
   vi.stubGlobal("fetch", vi.fn(fetchHandler));
@@ -51,34 +89,30 @@ afterEach(() => {
 });
 
 describe("AWS connection studio", () => {
-  it("loads onboarding per region, links CloudFormation/YAML, copies ExternalId, and tracks all guide steps", async () => {
+  it("loads onboarding per region, links CloudFormation/YAML, copies IDs, and tracks all guide steps", async () => {
     const calls: string[] = [];
     renderAws(async (input) => {
       const path = String(input);
       calls.push(path);
-      if (path.startsWith("/api/aws/onboarding")) {
-        const region = new URL(path, "http://localhost").searchParams.get("region") ?? onboarding.region;
-        return jsonResponse({ ...onboarding, region });
-      }
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, ACCOUNT_ID));
       if (path === "/api/aws/accounts") return jsonResponse([]);
       return jsonResponse({});
     });
 
-    expect(await screen.findByText(onboarding.external_id)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Launch AWS CloudFormation Stack/i })).toHaveAttribute(
-      "href",
-      onboarding.cloudformation_url,
-    );
-    expect(screen.getByRole("link", { name: /Launch AWS CloudFormation Stack/i })).toHaveAttribute("rel", "noopener noreferrer");
+    expect(await screen.findByText(EXTERNAL_ID)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText(/AWS Account ID/i)).toHaveValue(ACCOUNT_ID));
+
+    const launch = screen.getByRole("link", { name: /Launch AWS CloudFormation Stack/i });
+    expect(launch).toHaveAttribute("href", quickCreateUrl("ap-southeast-2", ACCOUNT_ID, S3_TEMPLATE_URL));
+    expect(launch).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByRole("link", { name: /Download YAML/i })).toHaveAttribute("href", "/api/aws/cloudformation-template");
 
     const clipboard = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: clipboard } });
     await userEvent.click(screen.getByRole("button", { name: /Copy ExternalId/i }));
-    expect(clipboard).toHaveBeenCalledWith(onboarding.external_id);
-    expect(screen.getByText(onboarding.account_id)).toBeInTheDocument();
+    expect(clipboard).toHaveBeenCalledWith(EXTERNAL_ID);
     await userEvent.click(screen.getByRole("button", { name: /Copy CloudForge account ID/i }));
-    expect(clipboard).toHaveBeenCalledWith(onboarding.account_id);
+    expect(clipboard).toHaveBeenCalledWith(ACCOUNT_ID);
 
     await userEvent.click(screen.getByRole("button", { name: /Mumbai/i }));
     await waitFor(() => expect(calls.some((path) => path.includes("region=ap-south-1"))).toBe(true));
@@ -95,11 +129,63 @@ describe("AWS connection studio", () => {
     expect(screen.getByText("1/4 done")).toBeInTheDocument();
   });
 
+  it("asks for a real account ID, strips hyphens, and refetches before enabling quick-create", async () => {
+    const calls: string[] = [];
+    renderAws(async (input) => {
+      const path = String(input);
+      calls.push(path);
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, null));
+      if (path === "/api/aws/accounts") return jsonResponse([]);
+      return jsonResponse({});
+    });
+
+    const field = await screen.findByLabelText(/AWS Account ID/i);
+    expect(field).toHaveValue("");
+    expect(screen.getByText("AWS Account ID required")).toBeInTheDocument();
+    const disabledLaunch = screen.getByText(/Launch AWS CloudFormation Stack/i).closest("a");
+    expect(disabledLaunch).toHaveAttribute("aria-disabled", "true");
+    expect(disabledLaunch).not.toHaveAttribute("href");
+    expect(screen.getByRole("button", { name: /Copy CloudForge account ID/i })).toBeDisabled();
+
+    await userEvent.type(field, "2109-8765-4321");
+    expect(field).toHaveValue(ACCOUNT_ID);
+    await waitFor(() => expect(calls.some((path) => path.includes(`account_id=${ACCOUNT_ID}`))).toBe(true));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Copy CloudForge account ID/i })).toBeEnabled(),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /Launch AWS CloudFormation Stack/i })).toHaveAttribute(
+        "href",
+        quickCreateUrl("ap-southeast-2", ACCOUNT_ID, S3_TEMPLATE_URL),
+      ),
+    );
+  });
+
+  it("rejects short and placeholder account IDs without enabling the launch link", async () => {
+    renderAws(async (input) => {
+      const path = String(input);
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, null));
+      if (path === "/api/aws/accounts") return jsonResponse([]);
+      return jsonResponse({});
+    });
+
+    const field = await screen.findByLabelText(/AWS Account ID/i);
+    await userEvent.type(field, "1234");
+    expect(await screen.findByText(/Enter all 12 digits/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Copy CloudForge account ID/i })).toBeDisabled();
+
+    await userEvent.clear(field);
+    await userEvent.type(field, "123456789012");
+    expect(await screen.findByText(/documentation placeholder/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Copy CloudForge account ID/i })).toBeDisabled();
+    expect(screen.getByText(/Launch AWS CloudFormation Stack/i).closest("a")).not.toHaveAttribute("href");
+  });
+
   it("validates the connection form and saves a verified role with CSRF", async () => {
     let saved = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboarding);
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, ACCOUNT_ID));
       if (path === "/api/aws/accounts" && init?.method !== "POST") return jsonResponse(saved ? [connected] : []);
       if (path === "/api/aws/accounts" && init?.method === "POST") {
         expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("csrf-test");
@@ -107,7 +193,7 @@ describe("AWS connection studio", () => {
           label: "Production",
           role_arn: connected.role_arn,
           region: "ap-southeast-2",
-          external_id: onboarding.external_id,
+          external_id: EXTERNAL_ID,
         });
         saved = true;
         return jsonResponse(connected, 201);
@@ -116,7 +202,7 @@ describe("AWS connection studio", () => {
     });
     renderAws(fetchMock);
 
-    await screen.findByText(onboarding.external_id);
+    await screen.findByText(EXTERNAL_ID);
     const submit = screen.getByRole("button", { name: /Save & verify connection/i });
     await userEvent.type(screen.getByLabelText("Connection label"), "Production");
     await userEvent.type(screen.getByLabelText(/CloudForgeRoleArn/i), "not-an-arn");
@@ -136,7 +222,7 @@ describe("AWS connection studio", () => {
     let disconnected = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboarding);
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, ACCOUNT_ID));
       if (path === "/api/aws/accounts" && init?.method !== "POST") {
         return jsonResponse(disconnected ? [] : [connected]);
       }
@@ -174,7 +260,7 @@ describe("AWS connection studio", () => {
   it("renders account loading errors and empty state", async () => {
     renderAws(async (input) => {
       const path = String(input);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboarding);
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, ACCOUNT_ID));
       if (path === "/api/aws/accounts") return jsonResponse([]);
       return jsonResponse({});
     });
@@ -185,12 +271,7 @@ describe("AWS connection studio", () => {
     renderAws(async (input) => {
       const path = String(input);
       if (path.startsWith("/api/aws/onboarding")) {
-        return jsonResponse({
-          ...onboarding,
-          cloudformation_url:
-            "https://ap-southeast-2.console.aws.amazon.com/cloudformation/home?region=ap-southeast-2" +
-            "#/stacks/quickcreate?templateURL=https%3A%2F%2Fraw.githubusercontent.com%2Fexample%2Frole.yaml",
-        });
+        return jsonResponse(onboardingResponse(path, ACCOUNT_ID, RAW_TEMPLATE_URL));
       }
       if (path === "/api/aws/accounts") return jsonResponse([]);
       return jsonResponse({});
@@ -208,24 +289,7 @@ describe("AWS connection studio", () => {
       "href",
       "/api/aws/cloudformation-template",
     );
-    expect(screen.getByText(onboarding.account_id)).toBeInTheDocument();
-    expect(screen.getByText(onboarding.external_id)).toBeInTheDocument();
-  });
-
-  it("warns when the CloudForge account ID is still the IAM-invalid placeholder", async () => {
-    renderAws(async (input) => {
-      const path = String(input);
-      if (path.startsWith("/api/aws/onboarding")) {
-        return jsonResponse({ ...onboarding, account_id: "123456789012" });
-      }
-      if (path === "/api/aws/accounts") return jsonResponse([]);
-      return jsonResponse({});
-    });
-
-    expect(
-      await screen.findByText(/account ID is still the placeholder/i),
-    ).toBeInTheDocument();
-    expect(screen.getByText("CLOUDFORGE_AWS_ACCOUNT_ID")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Save & verify connection/i })).toBeEnabled();
+    expect(screen.getByLabelText(/AWS Account ID/i)).toHaveValue(ACCOUNT_ID);
+    expect(screen.getByText(EXTERNAL_ID)).toBeInTheDocument();
   });
 });

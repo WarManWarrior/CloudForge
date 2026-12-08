@@ -48,11 +48,47 @@ class AwsConnectionVerifier:
             return True, None
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "AccessDenied")
+            if code in {"AccessDenied", "AccessDeniedException"}:
+                detail = self._account_mismatch_detail(role_arn, region)
+                if detail is not None:
+                    return False, f"AWS AssumeRole failed: {code}. {detail}"
             return False, f"AWS AssumeRole failed: {code}"
         except BotoCoreError as exc:
             return False, f"AWS AssumeRole failed: {type(exc).__name__}"
         except Exception:
             return False, "AWS AssumeRole failed: unexpected error"
+
+    def _account_mismatch_detail(self, role_arn: str, region: str) -> str | None:
+        """Name the caller account when it differs from the role's account.
+
+        STS denies the call before the trust policy can be inspected, so the
+        common misconfiguration -- CloudForge running under a different account
+        than the stack's ``CloudForgeAccountId`` -- otherwise looks identical to
+        a wrong ExternalId. Only an account ID is reported; credentials are never
+        included.
+        """
+
+        caller = self._caller_account(region)
+        parts = role_arn.split(":")
+        role_account = parts[4] if len(parts) > 4 else ""
+        if caller is None or not role_account or caller == role_account:
+            return None
+        return (
+            f"CloudForge credentials belong to account {caller}, but the role "
+            f"trust policy names account {role_account}. Recreate or update the "
+            "CloudFormation stack so CloudForgeAccountId is the account CloudForge "
+            "runs in, and confirm the ExternalId matches."
+        )
+
+    def _caller_account(self, region: str) -> str | None:
+        try:
+            identity = boto3.client("sts", region_name=region).get_caller_identity()
+        except (BotoCoreError, ClientError):
+            return None
+        account = str(identity.get("Account", "") or "")
+        if len(account) == 12 and account.isascii() and account.isdigit():
+            return account
+        return None
 
 
 __all__ = ["AwsConnectionVerifier"]

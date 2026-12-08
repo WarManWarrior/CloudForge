@@ -1343,23 +1343,23 @@ def test_byo_aws_onboarding_builds_quick_create_url_and_serves_template(
     client, _app, _db, settings = build_client(
         tmp_path,
         aws_verify_mode="mock",
-        aws_account_id="123456789012",
+        aws_account_id="227214487304",
         cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
     )
     login(client, "alice")
     body = _aws_onboarding(client)
     assert re.fullmatch(r"cf-ext-[0-9a-f]{32}", body["external_id"])
-    assert body["account_id"] == "123456789012"
+    assert body["cloudforge_account_id"] == "227214487304"
     assert body["template_url"] == "/api/aws/cloudformation-template"
 
-    url = urlsplit(body["cloudformation_url"])
+    url = urlsplit(body["quick_create_url"])
     assert url.scheme == "https"
     assert url.netloc == "ap-southeast-2.console.aws.amazon.com"
     assert url.fragment.startswith("/stacks/quickcreate?")
     params = parse_qs(url.fragment.split("?", 1)[1])
     assert params["templateURL"] == [settings.cfn_template_url]
     assert params["stackName"] == ["cloudforge-deployer"]
-    assert params["param_CloudForgeAccountId"] == ["123456789012"]
+    assert params["param_CloudForgeAccountId"] == ["227214487304"]
     assert params["param_ExternalId"] == [body["external_id"]]
 
     assert _aws_onboarding(client)["external_id"] == body["external_id"]
@@ -1372,6 +1372,54 @@ def test_byo_aws_onboarding_builds_quick_create_url_and_serves_template(
         == 'attachment; filename="cloudforge-byo-aws-role.yaml"'
     )
     assert "CloudForgeDeployerRole" in template.text
+
+
+def test_byo_aws_onboarding_requires_a_real_account_id(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(
+        tmp_path,
+        aws_verify_mode="mock",
+        cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
+    )
+    login(client, "alice")
+
+    unset = _aws_onboarding(client)
+    assert unset["cloudforge_account_id"] is None
+    assert unset["quick_create_url"] is None
+    assert re.fullmatch(r"cf-ext-[0-9a-f]{32}", unset["external_id"])
+
+    typed = client.get(
+        "/api/aws/onboarding?region=ap-southeast-2&account_id=227214487304"
+    )
+    assert typed.status_code == 200, typed.text
+    payload = typed.json()
+    assert payload["cloudforge_account_id"] == "227214487304"
+    assert "param_CloudForgeAccountId=227214487304" in payload["quick_create_url"]
+    assert payload["external_id"] == unset["external_id"]
+
+    placeholder = client.get(
+        "/api/aws/onboarding?region=ap-southeast-2&account_id=123456789012"
+    )
+    assert placeholder.status_code == 400
+    assert "placeholder" in placeholder.json()["detail"]
+
+    for malformed in ("12345", "12345678901a", "1234-5678-9012"):
+        rejected = client.get(
+            f"/api/aws/onboarding?region=ap-southeast-2&account_id={malformed}"
+        )
+        assert rejected.status_code == 400, malformed
+
+
+def test_byo_aws_onboarding_ignores_placeholder_env(tmp_path: Path) -> None:
+    client, _app, _db, _settings = build_client(
+        tmp_path,
+        aws_verify_mode="mock",
+        aws_account_id="123456789012",
+        cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
+    )
+    login(client, "alice")
+    body = _aws_onboarding(client)
+    assert body["cloudforge_account_id"] is None
+    assert body["quick_create_url"] is None
 
 
 def test_byo_aws_account_rejects_malformed_arn_and_region(tmp_path: Path) -> None:
@@ -1472,6 +1520,41 @@ def test_byo_aws_access_denied_is_redacted_and_can_retry(
     assert verified.status_code == 200, verified.text
     assert verified.json()["status"] == "verified"
     assert verified.json()["last_error"] is None
+
+
+def test_byo_aws_access_denied_names_a_caller_account_mismatch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, _app, _db, _settings = build_client(tmp_path, aws_verify_mode="live")
+    headers = login(client, "alice")
+    onboarding = _aws_onboarding(client)
+    error = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "not authorized"}},
+        "AssumeRole",
+    )
+    monkeypatch.setattr(
+        "cloudforge.control_plane.aws_verifier.boto3.client",
+        lambda *args, **kwargs: _FakeSts(account="210987654321", error=error),
+    )
+    response = client.post(
+        "/api/aws/accounts",
+        json={
+            "label": "Wrong account",
+            "role_arn": "arn:aws:iam::123456789012:role/cloudforge-deployer",
+            "region": "ap-southeast-2",
+            "external_id": onboarding["external_id"],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 201, response.text
+    message = response.json()["last_error"]
+    assert "AWS AssumeRole failed: AccessDenied" in message
+    assert "210987654321" in message
+    assert "123456789012" in message
+    assert "ExternalId" in message
+    assert "ASIAFAKE" not in message
+    assert "fake-secret" not in message
+    assert "Traceback" not in message
 
 
 def test_byo_aws_accounts_are_owner_scoped(tmp_path: Path) -> None:

@@ -100,7 +100,7 @@ class Settings(BaseModel):
     bedrock_region: str | None = None
     bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20240620-v1:0"
     admission_token: SecretStr | None = None
-    aws_account_id: str = Field(default="123456789012", pattern=r"^\d{12}$")
+    aws_account_id: str = Field(default="", pattern=r"^(?:\d{12})?$")
     cfn_template_url: str = (
         "https://raw.githubusercontent.com/WarManWarrior/CloudForge/main/"
         "deploy/aws/cloudforge-byo-aws-role.yaml"
@@ -240,9 +240,7 @@ class Settings(BaseModel):
                 "BEDROCK_MODEL_ID", "anthropic.claude-3-5-sonnet-20240620-v1:0"
             ),
             admission_token=_env_secret("CF_ADMISSION_TOKEN"),
-            aws_account_id=os.getenv(
-                "CLOUDFORGE_AWS_ACCOUNT_ID", "123456789012"
-            ).strip(),
+            aws_account_id=os.getenv("CLOUDFORGE_AWS_ACCOUNT_ID", "").strip(),
             cfn_template_url=os.getenv(
                 "CLOUDFORGE_CFN_TEMPLATE_URL",
                 "https://raw.githubusercontent.com/WarManWarrior/CloudForge/main/"

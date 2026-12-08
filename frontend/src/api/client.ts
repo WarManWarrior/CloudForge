@@ -157,8 +157,10 @@ export const api = {
     apiFetch<GateEvidence>(
       `/api/projects/${encodeURIComponent(projectId)}/gates/${gate}`,
     ),
-  awsOnboarding: (region: string) =>
-    apiFetch<AwsOnboarding>(`/api/aws/onboarding${queryString({ region })}`),
+  awsOnboarding: (region: string, accountId?: string) =>
+    apiFetch<AwsOnboarding>(
+      `/api/aws/onboarding${queryString({ region, account_id: accountId })}`,
+    ),
   awsAccounts: () => apiFetch<AwsAccount[]>("/api/aws/accounts"),
   createAwsAccount: (body: AwsAccountCreate) =>
     apiFetch<AwsAccount>("/api/aws/accounts", {
