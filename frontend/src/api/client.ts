@@ -40,6 +40,33 @@ export class ApiError extends Error {
 
 const objectSchema = z.record(z.string(), z.unknown());
 
+/** Dispatched when a refresh attempt fails, so the auth provider can sign out. */
+export const SESSION_EXPIRED_EVENT = "cloudforge:session-expired";
+
+const AUTH_PATHS = ["/api/auth/", "/api/admin/login"];
+
+function isSessionBearingPath(path: string): boolean {
+  return !AUTH_PATHS.some((prefix) => path === prefix || path.startsWith(prefix));
+}
+
+let refreshPromise: Promise<boolean> | null = null;
+
+async function refreshSession(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = fetch("/api/auth/refresh", {
+      method: "POST",
+      credentials: "include",
+      redirect: "error",
+    })
+      .then((response) => response.ok)
+      .catch(() => false)
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
 function csrfToken(): string | undefined {
   const entry = document.cookie
     .split("; ")
@@ -55,22 +82,35 @@ export async function apiFetch<T>(
   if (!path.startsWith("/") || path.startsWith("//")) {
     throw new Error("API paths must be same-origin relative paths");
   }
-  const method = (options.method ?? "GET").toUpperCase();
-  const headers = new Headers(options.headers);
-  if (options.body && !(options.body instanceof FormData)) {
-    headers.set("Content-Type", "application/json");
+  // Rebuilt per attempt so a rotated CSRF cookie is picked up after a refresh.
+  const perform = (): Promise<Response> => {
+    const method = (options.method ?? "GET").toUpperCase();
+    const headers = new Headers(options.headers);
+    if (options.body && !(options.body instanceof FormData)) {
+      headers.set("Content-Type", "application/json");
+    }
+    if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+      const csrf = csrfToken();
+      if (csrf) headers.set("X-CSRF-Token", csrf);
+    }
+    return fetch(path, {
+      ...options,
+      method,
+      headers,
+      credentials: "include",
+      redirect: "error",
+    });
+  };
+
+  let response = await perform();
+  if (response.status === 401 && isSessionBearingPath(path)) {
+    const refreshed = await refreshSession();
+    if (refreshed) {
+      response = await perform();
+    } else {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
   }
-  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
-    const csrf = csrfToken();
-    if (csrf) headers.set("X-CSRF-Token", csrf);
-  }
-  const response = await fetch(path, {
-    ...options,
-    method,
-    headers,
-    credentials: "include",
-    redirect: "error",
-  });
   const contentType = response.headers.get("content-type") ?? "";
   const payload: unknown = contentType.includes("application/json")
     ? await response.json()
