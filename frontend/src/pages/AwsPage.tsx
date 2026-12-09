@@ -288,6 +288,11 @@ export function AwsPage() {
                 The account CloudForge calls AWS from. It becomes the CloudFormation <code>CloudForgeAccountId</code>{" "}
                 parameter, and the role trusts only this account. Hyphens and spaces are removed automatically.
               </small>
+              {onboardingData?.account_id_auto_detected ? (
+                <small className="account-auto-note">
+                  Detected from this server&apos;s AWS credentials. Edit only to onboard a different account.
+                </small>
+              ) : null}
             </label>
             {accountIdError ? <p className="inline-error" role="alert">{accountIdError}</p> : null}
           </div>

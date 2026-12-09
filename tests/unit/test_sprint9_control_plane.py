@@ -802,9 +802,27 @@ def test_aws_deploy_files_harden_services() -> None:
     api = services["api"]
     assert api["read_only"] is True
     assert "ALL" in api["cap_drop"]
-    assert "cloudforge-data:/var/lib/cloudforge" in api["volumes"]
+    assert "cloudforge-data:/var/lib/cloudforge/data" in api["volumes"]
+    assert "cloudforge-deployments:/var/lib/cloudforge/deployments" in api["volumes"]
+    assert "cloudforge-workspaces:/var/lib/cloudforge/workspaces" in api["volumes"]
+    environment = api["environment"]
+    assert environment["CLOUDFORGE_DB_PATH"] == (
+        "/var/lib/cloudforge/data/cloudforge.db"
+    )
+    assert environment["CLOUDFORGE_DEPLOY_WORKSPACE_ROOT"] == (
+        "/var/lib/cloudforge/deployments"
+    )
+    assert environment["CLOUDFORGE_WORKSPACE_ROOT"] == (
+        "/var/lib/cloudforge/workspaces"
+    )
+    assert environment["CLOUDFORGE_DEPLOY_MODE"] == "live"
+    assert environment["CLOUDFORGE_AWS_VERIFY_MODE"] == "live"
+    assert environment["CLOUDFORGE_ECS_AUTOSCALER_ENABLED"] == "true"
+    assert environment["CLOUDFORGE_COOKIE_SECURE"] == "true"
+    assert "/health" in api["healthcheck"]["test"][-1]
     runner = services["runner"]
-    assert "cloudforge-data:/var/lib/cloudforge" not in runner["volumes"]
+    assert "cloudforge-data:/var/lib/cloudforge/data" not in runner["volumes"]
+    assert "cloudforge-workspaces:/var/lib/cloudforge/workspaces" in runner["volumes"]
     assert any("/var/run/docker.sock" in volume for volume in runner["volumes"])
     nginx = (
         (REPO_ROOT / "deploy" / "aws" / "nginx.conf").read_text(encoding="utf-8")
@@ -830,6 +848,31 @@ def test_aws_deploy_files_harden_services() -> None:
     assert "replace-with" in env_example
     assert "AKIA" not in env_example
     assert "sk-" not in env_example
+    assert "instance profile" in env_example.lower()
+    assert "CLOUDFORGE_CFN_TEMPLATE_URL=https://" in env_example
+    assert "CLOUDFORGE_DEPLOY_MODE=live" in env_example
+    assert "CLOUDFORGE_ECS_AUTOSCALER_ENABLED=true" in env_example
+
+    dockerfile_api = (
+        REPO_ROOT / "deploy" / "aws" / "Dockerfile.api"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "sha256sum -c",
+        "terraform_${TERRAFORM_VERSION}_linux_amd64.zip",
+        "awscli-exe-linux-x86_64",
+        "docker-${DOCKER_CLI_VERSION}.tgz",
+        "USER 10001",
+        "HEALTHCHECK",
+        '"--workers", "1"',
+    ):
+        assert token in dockerfile_api
+    dockerfile_web = (
+        REPO_ROOT / "deploy" / "aws" / "Dockerfile.web"
+    ).read_text(encoding="utf-8")
+    assert "nginx-unprivileged" in dockerfile_web
+    assert "HEALTHCHECK" in dockerfile_web
+    assert services["api"]["logging"]["options"]["max-size"] == "10m"
+    assert services["nginx"]["logging"]["options"]["max-file"] == "3"
 
 
 class _DuplicateKeyLoader(yaml.SafeLoader):
@@ -839,6 +882,7 @@ class _DuplicateKeyLoader(yaml.SafeLoader):
 def _construct_unique_mapping(
     loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False
 ) -> dict[str, Any]:
+    loader.flatten_mapping(node)
     mapping: dict[str, Any] = {}
     for key_node, value_node in node.value:
         key = loader.construct_object(key_node, deep=deep)
@@ -1327,6 +1371,7 @@ def test_byo_aws_cloudformation_template_is_valid_and_scoped() -> None:
     assert template["AWSTemplateFormatVersion"] == "2010-09-09"
     assert template["Parameters"]["CloudForgeAccountId"]["AllowedPattern"] == r"^\d{12}$"
     assert template["Parameters"]["ExternalId"]["MinLength"] == 16
+    assert "NoEcho" not in template["Parameters"]["ExternalId"]
     role = template["Resources"]["CloudForgeDeployerRole"]
     assert role["Type"] == "AWS::IAM::Role"
     assert role["Properties"]["RoleName"] == "CloudForgeDeployerRole"
@@ -1399,6 +1444,7 @@ def test_byo_aws_onboarding_requires_a_real_account_id(tmp_path: Path) -> None:
 
     unset = _aws_onboarding(client)
     assert unset["cloudforge_account_id"] is None
+    assert unset["account_id_auto_detected"] is False
     assert unset["quick_create_url"] is None
     assert re.fullmatch(r"cf-ext-[0-9a-f]{32}", unset["external_id"])
 
@@ -1444,7 +1490,51 @@ def test_byo_aws_onboarding_ignores_environment_account_id(tmp_path: Path) -> No
 
     typed = _aws_onboarding(client, account_id="300111222333")
     assert typed["cloudforge_account_id"] == "300111222333"
+    assert typed["account_id_auto_detected"] is False
     assert "param_CloudForgeAccountId=300111222333" in typed["quick_create_url"]
+
+
+def test_byo_aws_onboarding_auto_detects_host_account(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from cloudforge.control_plane.aws_identity import (
+        reset_host_aws_account_id_cache,
+    )
+
+    client, _app, _db, _settings = build_client(
+        tmp_path,
+        aws_verify_mode="live",
+        cfn_template_url="https://cloudforge-templates.s3.ap-south-1.amazonaws.com/role.yaml",
+    )
+    login(client, "alice")
+
+    class _HostSts:
+        def get_caller_identity(self) -> dict[str, str]:
+            return {"Account": "210987654321"}
+
+    reset_host_aws_account_id_cache()
+    monkeypatch.setattr(
+        "cloudforge.control_plane.aws_identity.boto3.client",
+        lambda *args, **kwargs: _HostSts(),
+    )
+    try:
+        detected = _aws_onboarding(client)
+        assert detected["cloudforge_account_id"] == "210987654321"
+        assert detected["account_id_auto_detected"] is True
+        assert (
+            "param_CloudForgeAccountId=210987654321"
+            in detected["quick_create_url"]
+        )
+
+        override = _aws_onboarding(client, account_id="227214487304")
+        assert override["cloudforge_account_id"] == "227214487304"
+        assert override["account_id_auto_detected"] is False
+        assert (
+            "param_CloudForgeAccountId=227214487304"
+            in override["quick_create_url"]
+        )
+    finally:
+        reset_host_aws_account_id_cache()
 
 
 def test_byo_aws_account_rejects_malformed_arn_and_region(tmp_path: Path) -> None:

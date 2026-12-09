@@ -282,6 +282,7 @@ export interface AwsOnboarding {
   external_id: string;
   region: string;
   cloudforge_account_id: string | null;
+  account_id_auto_detected: boolean;
   quick_create_url: string | null;
   template_url: string;
 }

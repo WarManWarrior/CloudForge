@@ -362,6 +362,7 @@ class AwsOnboardingOut(BaseModel):
     external_id: str
     region: str
     cloudforge_account_id: str | None = None
+    account_id_auto_detected: bool = False
     quick_create_url: str | None = None
     template_url: str
 
