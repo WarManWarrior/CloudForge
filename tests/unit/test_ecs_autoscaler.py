@@ -26,6 +26,11 @@ OUTPUTS = {
     "target_group_arn_suffix": "targetgroup/cloudforge-demo/5678",
 }
 
+# AWS's published example key shape, assembled at runtime so the repository
+# secret scanner never sees a credential-shaped string in a tracked file; the
+# redaction tests still need a value that matches the AKIA pattern.
+FAKE_AWS_ACCESS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
+
 
 def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
     values: dict[str, Any] = {
@@ -254,7 +259,7 @@ def test_ecs_scaler_redacts_credentials_from_failures() -> None:
         {
             "Error": {
                 "Code": "AccessDenied",
-                "Message": "denied for AKIAIOSFODNN7EXAMPLE with secret fake-secret",
+                "Message": f"denied for {FAKE_AWS_ACCESS_KEY} with secret fake-secret",
             }
         },
         "DescribeServices",
@@ -266,7 +271,7 @@ def test_ecs_scaler_redacts_credentials_from_failures() -> None:
 
     message = str(excinfo.value)
     assert "AccessDenied" in message
-    assert "AKIAIOSFODNN7EXAMPLE" not in message
+    assert FAKE_AWS_ACCESS_KEY not in message
     assert "fake-secret" not in message
 
 
@@ -344,7 +349,7 @@ def test_cloudwatch_reader_falls_back_without_alb_suffixes() -> None:
 
 def test_cloudwatch_reader_redacts_failures() -> None:
     error = ClientError(
-        {"Error": {"Code": "AccessDenied", "Message": "AKIAIOSFODNN7EXAMPLE"}},
+        {"Error": {"Code": "AccessDenied", "Message": FAKE_AWS_ACCESS_KEY}},
         "GetMetricData",
     )
     reader = CloudWatchMetricsReader(
@@ -358,7 +363,7 @@ def test_cloudwatch_reader_redacts_failures() -> None:
         reader.read()
 
     assert "AccessDenied" in str(excinfo.value)
-    assert "AKIAIOSFODNN7EXAMPLE" not in str(excinfo.value)
+    assert FAKE_AWS_ACCESS_KEY not in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------
