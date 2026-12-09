@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+
+logger = logging.getLogger(__name__)
 
 _WEAK_SECRETS = {
     "secret",
@@ -42,6 +47,59 @@ def _env_float(name: str, default: float) -> float:
 def _env_secret(name: str) -> SecretStr | None:
     raw = os.getenv(name)
     return SecretStr(raw) if raw else None
+
+
+_S3_REGION_HOST_RE = re.compile(r"^s3\.[a-z0-9-]+\.amazonaws\.com$")
+_S3_GLOBAL_HOST_RE = re.compile(r"^s3\.amazonaws\.com$")
+_S3_VIRTUAL_HOST_RE = re.compile(
+    r"^(?P<bucket>.+)\.s3(?:\.(?P<region>[a-z0-9-]+))?\.amazonaws\.com$"
+)
+_S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+
+
+def _is_valid_bucket_name(value: str) -> bool:
+    return bool(_S3_BUCKET_RE.match(value)) and not any(
+        token in value for token in ("..", ".-", "-.")
+    )
+
+
+def is_s3_cfn_template_url(value: str) -> bool:
+    """Return True only for HTTPS S3 object URLs CloudFormation can fetch.
+
+    CloudFormation QuickCreate rejects non-S3 template locations, so accepting
+    an arbitrary HTTPS URL would produce a link that fails at stack creation (or
+    embeds an attacker-chosen endpoint in the console URL). Both virtual-hosted
+    and path-style S3 URLs are accepted; anything with credentials, a port, a
+    query, or a fragment is rejected.
+    """
+
+    raw = (value or "").strip()
+    if not raw or len(raw) > 2048 or any(ch.isspace() for ch in raw):
+        return False
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme != "https" or parts.query or parts.fragment:
+        return False
+    if parts.username or parts.password or port is not None:
+        return False
+    host = (parts.hostname or "").lower()
+    path = parts.path
+    if not path or path == "/" or ".." in path.split("/"):
+        return False
+    segments = [segment for segment in path.split("/") if segment]
+    if not segments:
+        return False
+    if _S3_GLOBAL_HOST_RE.match(host) or _S3_REGION_HOST_RE.match(host):
+        # Path style: /<bucket>/<key>
+        return len(segments) >= 2 and _is_valid_bucket_name(segments[0])
+    match = _S3_VIRTUAL_HOST_RE.match(host)
+    if match:
+        # Virtual-hosted style: <bucket>.s3[.<region>].amazonaws.com/<key>
+        return _is_valid_bucket_name(match.group("bucket"))
+    return False
 
 
 class Settings(BaseModel):
@@ -102,10 +160,7 @@ class Settings(BaseModel):
     admission_token: SecretStr | None = None
     # Deprecated: the onboarding studio takes the account ID from the user.
     aws_account_id: str = Field(default="", pattern=r"^(?:\d{12})?$")
-    cfn_template_url: str = (
-        "https://raw.githubusercontent.com/WarManWarrior/CloudForge/main/"
-        "deploy/aws/cloudforge-byo-aws-role.yaml"
-    )
+    cfn_template_url: str = ""
     aws_verify_mode: Literal["live", "mock"] = "live"
     deploy_mode: Literal["dry_run", "live"] = "dry_run"
     deploy_workspace_root: Path = Path("var/deployments")
@@ -307,6 +362,16 @@ class Settings(BaseModel):
         return settings
 
     def validate(self) -> None:
+        if self.cfn_template_url and not is_s3_cfn_template_url(self.cfn_template_url):
+            message = (
+                "CLOUDFORGE_CFN_TEMPLATE_URL must be an https Amazon S3 object URL "
+                "(for example https://<bucket>.s3.<region>.amazonaws.com/"
+                "cloudforge-byo-aws-role.yaml); other URLs cannot be used by "
+                "CloudFormation QuickCreate."
+            )
+            if self.env == "production":
+                raise ValueError(message)
+            logger.warning("%s Quick-create links are disabled.", message)
         if self.env == "production":
             if self.sandbox_builder == "legacy_docker":
                 raise ValueError(

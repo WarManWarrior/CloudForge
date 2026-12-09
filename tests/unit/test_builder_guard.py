@@ -12,6 +12,7 @@ from cloudforge.sandbox.builder import (
     BuildPolicyError,
     RootlessBuildkitBuilder,
 )
+from cloudforge.sandbox.docker_cli import docker_env, validate_local_docker_context
 
 _DOCKERIGNORE = ".env\n.env.*\n.envrc\n.git\n"
 _VALID = 'FROM alpine:3.20\nCMD ["true"]\n'
@@ -74,6 +75,31 @@ def test_incomplete_dockerignore_is_rejected_before_build(tmp_path: Path) -> Non
 
 def test_valid_context_passes_preflight(tmp_path: Path) -> None:
     _preflight(tmp_path, _VALID)
+
+
+def test_docker_env_rejects_unapproved_host_override(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DOCKER_HOST", "tcp://evil.example:2375")
+    monkeypatch.delenv("CLOUDFORGE_APPROVED_DOCKER_HOST", raising=False)
+    monkeypatch.setenv("CLOUDFORGE_DOCKER_CONFIG", str(tmp_path))
+    with pytest.raises(RuntimeError, match="DOCKER_HOST"):
+        docker_env()
+
+
+def test_docker_env_allows_only_the_allowlisted_proxy(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DOCKER_HOST", "tcp://docker-socket-proxy:2375")
+    monkeypatch.setenv(
+        "CLOUDFORGE_APPROVED_DOCKER_HOST", "tcp://docker-socket-proxy:2375"
+    )
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.setenv("CLOUDFORGE_DOCKER_CONFIG", str(tmp_path))
+
+    env = docker_env()
+    assert env["DOCKER_HOST"] == "tcp://docker-socket-proxy:2375"
+    assert validate_local_docker_context(env) == "tcp://docker-socket-proxy:2375"
 
 
 def test_builder_command_grants_rootless_tmpfs_and_does_not_auto_remove() -> None:

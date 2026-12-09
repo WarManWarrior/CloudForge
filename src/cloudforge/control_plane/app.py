@@ -101,7 +101,7 @@ from cloudforge.control_plane.services import (
     compatibility_json,
     detect_repository,
 )
-from cloudforge.control_plane.settings import Settings
+from cloudforge.control_plane.settings import Settings, is_s3_cfn_template_url
 from cloudforge.deploy.deployer import DeploymentRequest, DeploymentRunner
 from cloudforge.deploy.terraform_compiler import (
     build_preflight_summary,
@@ -265,6 +265,10 @@ def _deployment_request(
     *,
     generated_dockerfile: str | None = None,
 ) -> DeploymentRequest:
+    try:
+        diagnostics = json.loads(project.get("support_diagnostics_json") or "{}")
+    except json.JSONDecodeError:
+        diagnostics = {}
     return DeploymentRequest(
         deployment_id=deployment["id"],
         project_id=project["id"],
@@ -288,6 +292,7 @@ def _deployment_request(
         ),
         starter_credit_usd=settings.deploy_starter_credits_usd,
         generated_dockerfile=generated_dockerfile,
+        build_strategy=str(diagnostics.get("build_strategy", "native_template")),
     )
 
 
@@ -416,6 +421,8 @@ def _destroy_deployment(app: FastAPI, deployment_id: str, user: dict[str, Any]) 
             result,
             success_event="Deployment resources were destroyed.",
         )
+        if result.status == "destroyed":
+            database.delete_deployment_autoscaler_state(deployment_id)
     except Exception:  # noqa: BLE001 - background task must persist a failure
         logger.exception("deployment teardown failed", extra={"deployment_id": deployment_id})
         fail("Teardown failed unexpectedly. Use the deployment id when requesting support.")
@@ -492,10 +499,10 @@ def _latest_generated_dockerfile(
 def _cloudformation_quick_create_url(
     settings: Settings, region: str, external_id: str, cloudforge_account_id: str
 ) -> str | None:
-    """Build the pre-filled console URL only for an https template location."""
+    """Build the pre-filled console URL only for an S3-hosted template."""
 
     template = (settings.cfn_template_url or "").strip()
-    if not template.startswith("https://"):
+    if not is_s3_cfn_template_url(template):
         return None
     encoded_template = quote(template, safe="")
     encoded_external_id = quote(external_id, safe="")

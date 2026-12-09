@@ -87,9 +87,12 @@ SQLite WAL writes and the in-process `EcsAutoscalerManager` are never duplicated
 Live deploys run `docker build`/`docker push` from the API container through a
 restricted `docker-socket-proxy` sidecar (`CONTAINERS`, `IMAGES`, `BUILD`,
 `POST`, `INFO` only, socket mounted read-only) on the internal network; the API
-never gets the host Docker socket or root. Nginx re-resolves the `api` service
-through Docker DNS every 10 s, so recreating the API container does not require
-restarting the web tier.
+never gets the host Docker socket or root. The runner uses the same proxy
+endpoint (`DOCKER_HOST=tcp://docker-socket-proxy:2375`) and the sandbox guard
+accepts it only because `CLOUDFORGE_APPROVED_DOCKER_HOST` names that exact
+value; no service mounts `/var/run/docker.sock`. Nginx re-resolves the `api`
+service through Docker DNS every 10 s, so recreating the API container does not
+require restarting the web tier.
 
 ## 4. Seed the first operator admin
 

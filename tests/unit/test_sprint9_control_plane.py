@@ -829,7 +829,15 @@ def test_aws_deploy_files_harden_services() -> None:
     runner = services["runner"]
     assert "cloudforge-data:/var/lib/cloudforge/data" not in runner["volumes"]
     assert "cloudforge-workspaces:/var/lib/cloudforge/workspaces" in runner["volumes"]
-    assert any("/var/run/docker.sock" in volume for volume in runner["volumes"])
+    # The runner must never receive the host Docker socket; it talks to the
+    # daemon only through the restricted proxy.
+    assert not any("/var/run/docker.sock" in volume for volume in runner["volumes"])
+    assert "group_add" not in runner
+    assert runner["environment"]["DOCKER_HOST"] == "tcp://docker-socket-proxy:2375"
+    assert runner["environment"]["CLOUDFORGE_APPROVED_DOCKER_HOST"] == (
+        "tcp://docker-socket-proxy:2375"
+    )
+    assert runner["depends_on"]["docker-socket-proxy"]["condition"] == "service_healthy"
     proxy = services["docker-socket-proxy"]
     assert "ALL" in proxy["cap_drop"]
     assert "no-new-privileges:true" in proxy["security_opt"]
@@ -1417,13 +1425,62 @@ def test_byo_aws_cloudformation_template_is_valid_and_scoped() -> None:
     assert metrics["Resource"] == "*"
 
 
+def test_quick_create_url_is_only_generated_for_s3_object_urls(
+    tmp_path: Path,
+) -> None:
+    from cloudforge.control_plane.app import _cloudformation_quick_create_url
+
+    external_id = "cf-ext-" + "a" * 32
+    rejected = (
+        "https://raw.githubusercontent.com/acme/repo/main/role.yaml",
+        "https://example.com/role.yaml",
+        "",
+        "http://bucket.s3.ap-southeast-2.amazonaws.com/role.yaml",
+        "https://bucket.s3.ap-southeast-2.amazonaws.com/role.yaml?versionId=1",
+        "https://bucket.s3.ap-southeast-2.amazonaws.com/role.yaml#fragment",
+        "https://user:pass@bucket.s3.ap-southeast-2.amazonaws.com/role.yaml",
+        "https://bucket.s3.ap-southeast-2.amazonaws.com:8443/role.yaml",
+    )
+    for template in rejected:
+        settings = make_settings(tmp_path, cfn_template_url=template)
+        assert (
+            _cloudformation_quick_create_url(
+                settings, "ap-southeast-2", external_id, "123456789012"
+            )
+            is None
+        ), template
+
+    accepted = (
+        "https://bucket.s3.ap-southeast-2.amazonaws.com/role.yaml",
+        "https://bucket.s3.amazonaws.com/role.yaml",
+        "https://s3.ap-southeast-2.amazonaws.com/bucket/role.yaml",
+        "https://s3.amazonaws.com/bucket/role.yaml",
+    )
+    for template in accepted:
+        settings = make_settings(tmp_path, cfn_template_url=template)
+        url = _cloudformation_quick_create_url(
+            settings, "ap-southeast-2", external_id, "123456789012"
+        )
+        assert url is not None, template
+        params = parse_qs(urlsplit(url).fragment.split("?", 1)[1])
+        assert params["templateURL"] == [template]
+
+
+def test_production_rejects_non_s3_cfn_template_url() -> None:
+    with pytest.raises(ValueError, match="S3"):
+        Settings(
+            env="production",
+            cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
+        ).validate()
+
+
 def test_byo_aws_onboarding_builds_quick_create_url_and_serves_template(
     tmp_path: Path,
 ) -> None:
     client, _app, _db, settings = build_client(
         tmp_path,
         aws_verify_mode="mock",
-        cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
+        cfn_template_url="https://cloudforge-templates.s3.ap-southeast-2.amazonaws.com/cloudforge-byo-aws-role.yaml",
     )
     login(client, "alice")
     body = _aws_onboarding(client, account_id="227214487304")
@@ -1457,7 +1514,7 @@ def test_byo_aws_onboarding_requires_a_real_account_id(tmp_path: Path) -> None:
     client, _app, _db, _settings = build_client(
         tmp_path,
         aws_verify_mode="mock",
-        cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
+        cfn_template_url="https://cloudforge-templates.s3.ap-southeast-2.amazonaws.com/cloudforge-byo-aws-role.yaml",
     )
     login(client, "alice")
 
@@ -1500,7 +1557,7 @@ def test_byo_aws_onboarding_ignores_environment_account_id(tmp_path: Path) -> No
         tmp_path,
         aws_verify_mode="mock",
         aws_account_id="227214487304",
-        cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
+        cfn_template_url="https://cloudforge-templates.s3.ap-southeast-2.amazonaws.com/cloudforge-byo-aws-role.yaml",
     )
     login(client, "alice")
     unset = _aws_onboarding(client)

@@ -467,6 +467,63 @@ def test_tick_skips_destroyed_and_paused_deployments(tmp_path: Path) -> None:
     assert db.list_scaling_events(paused["id"]) == []
 
 
+def test_state_survives_a_manager_restart(tmp_path: Path) -> None:
+    clock = FakeClock()
+    scaler = FakeScaler(desired=1, running=1)
+    reader = FakeReader(ServiceMetrics(cpu_pct=90.0, mem_pct=40.0, rps=25.0))
+    manager, db, settings = make_manager(
+        tmp_path, scaler=scaler, reader=reader, clock=clock
+    )
+    deployment = make_deployment(db)
+
+    manager.run_tick(deployment["id"])  # warmup 1
+    clock.advance(60)
+    manager.run_tick(deployment["id"])  # warmup 2
+
+    saved = db.get_deployment_autoscaler_state(deployment["id"])
+    assert saved is not None
+    assert saved["tick"] == 2
+    assert saved["l_cpu"] > 0.0
+    assert saved["last_scale_timestamp"] == 0.0
+
+    # A fresh manager instance simulates an API container restart: only the
+    # SQLite row survives, so the next tick must continue from tick 3 instead of
+    # restarting the two-tick warmup.
+    restarted = EcsAutoscalerManager(
+        db,
+        settings,
+        scaler_factory=lambda *args: scaler,
+        reader_factory=lambda *args: reader,
+        clock=clock,
+        interval_seconds=60,
+    )
+    clock.advance(60)
+    event = restarted.run_tick(deployment["id"])
+
+    assert restarted._states[deployment["id"]].tick == 3
+    assert event is not None
+    assert event["action"] == "scale_out"
+    assert db.get_deployment_autoscaler_state(deployment["id"])["tick"] == 3
+
+
+def test_destroyed_deployment_drops_persisted_state(tmp_path: Path) -> None:
+    clock = FakeClock()
+    manager, db, _settings = make_manager(
+        tmp_path,
+        scaler=FakeScaler(),
+        reader=FakeReader(ServiceMetrics(cpu_pct=50.0, mem_pct=50.0)),
+        clock=clock,
+    )
+    deployment = make_deployment(db)
+
+    manager.run_tick(deployment["id"])
+    assert db.get_deployment_autoscaler_state(deployment["id"]) is not None
+
+    db.update_deployment(deployment["id"], status="destroyed")
+    assert manager.run_tick(deployment["id"]) is None
+    assert db.get_deployment_autoscaler_state(deployment["id"]) is None
+
+
 def test_tick_records_errors_without_raising(tmp_path: Path) -> None:
     class BoomReader(FakeReader):
         def read(self) -> ServiceMetrics:
