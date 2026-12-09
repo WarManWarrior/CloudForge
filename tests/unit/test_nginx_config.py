@@ -26,13 +26,15 @@ def test_domain_is_substituted_and_nginx_variables_are_preserved() -> None:
         "$host",
         "$remote_addr",
         "$proxy_add_x_forwarded_for",
-        "$scheme",
+        "$cloudforge_forwarded_proto",
         "$request_uri",
     ):
         assert variable in rendered
     main = NGINX_CONF.read_text(encoding="utf-8")
     assert "$http_upgrade" in main
     assert "$binary_remote_addr" in main
+    assert "$http_x_forwarded_proto" in main
+    assert "$scheme" in main
 
 
 def test_zones_and_status_are_only_in_main_config() -> None:
@@ -76,6 +78,8 @@ def test_compose_nginx_healthcheck_and_template_mount() -> None:
         "default.conf.template:/etc/nginx/templates/default.conf.template" in volume
         for volume in nginx["volumes"]
     )
-    assert "/etc/nginx/conf.d" in nginx["tmpfs"]
+    assert any(
+        entry.split(":", 1)[0] == "/etc/nginx/conf.d" for entry in nginx["tmpfs"]
+    )
     assert nginx["environment"]["NGINX_ENVSUBST_FILTER"] == "^CLOUDFORGE_DOMAIN$"
     assert "CLOUDFORGE_DOMAIN" in nginx["environment"]

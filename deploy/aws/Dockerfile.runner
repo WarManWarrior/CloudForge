@@ -15,7 +15,7 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends docker.io ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-RUN groupadd -f -g 999 docker \
+RUN if getent group 999 >/dev/null; then :; else groupadd --gid 999 cloudforge-docker; fi \
     && useradd --create-home --uid 10001 --gid 999 runner
 
 RUN curl -fsSL -o /tmp/buildkit.tar.gz \

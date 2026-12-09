@@ -53,7 +53,7 @@ services:
       - /var/cache/nginx
       - /var/run
       - /tmp
-      - /etc/nginx/conf.d
+      - /etc/nginx/conf.d:uid=101,gid=101,mode=755
     read_only: true
     cap_drop:
       - ALL
@@ -73,6 +73,7 @@ services:
         condition: service_healthy
     networks:
       - cloudforge
+      - cloudforge-edge
 
   api:
     <<: *default-hardening
@@ -85,12 +86,12 @@ services:
       # Required production runtime contract. Values from `.env` supply secrets;
       # these are pinned so a stale local .env can never downgrade the stack.
       CLOUDFORGE_ENV: production
-      CLOUDFORGE_AWS_VERIFY_MODE: live
-      CLOUDFORGE_DEPLOY_MODE: live
+      CLOUDFORGE_AWS_VERIFY_MODE: "${CLOUDFORGE_AWS_VERIFY_MODE:-live}"
+      CLOUDFORGE_DEPLOY_MODE: "${CLOUDFORGE_DEPLOY_MODE:-live}"
       CLOUDFORGE_ECS_AUTOSCALER_ENABLED: "true"
       CLOUDFORGE_ECS_AUTOSCALER_INTERVAL_SEC: "60"
       CLOUDFORGE_ENABLE_RESEARCH_UI: "true"
-      CLOUDFORGE_COOKIE_SECURE: "true"
+      CLOUDFORGE_COOKIE_SECURE: "${CLOUDFORGE_COOKIE_SECURE:-true}"
       CLOUDFORGE_JWT_SECRET: "${CLOUDFORGE_JWT_SECRET:?set CLOUDFORGE_JWT_SECRET in .env}"
       CLOUDFORGE_CFN_TEMPLATE_URL: "${CLOUDFORGE_CFN_TEMPLATE_URL:?set CLOUDFORGE_CFN_TEMPLATE_URL to the public S3 template URL}"
       CLOUDFORGE_DB_PATH: /var/lib/cloudforge/data/cloudforge.db
@@ -104,6 +105,8 @@ services:
       CLOUDFORGE_RUNNER_URL: http://runner:8001
       CLOUDFORGE_API_INTERNAL_URL: http://api:8000
       CLOUDFORGE_RUNNER_TOKEN: "${CLOUDFORGE_RUNNER_TOKEN:?set CLOUDFORGE_RUNNER_TOKEN in .env}"
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      DOCKER_CONFIG: /tmp/cloudforge-docker-config
     expose:
       - "8000"
     volumes:
@@ -126,9 +129,57 @@ services:
         condition: service_completed_successfully
       runner:
         condition: service_healthy
+      docker-socket-proxy:
+        condition: service_healthy
     networks:
       - cloudforge
       - cloudforge-egress
+
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    restart: unless-stopped
+    environment:
+      # Only the endpoints needed by live deploys: build, tag, push, inspect.
+      CONTAINERS: "1"
+      IMAGES: "1"
+      BUILD: "1"
+      POST: "1"
+      INFO: "1"
+      VERSION: "1"
+      PING: "1"
+      NETWORKS: "0"
+      VOLUMES: "0"
+      EXEC: "0"
+      SYSTEM: "0"
+      SERVICES: "0"
+      TASKS: "0"
+      SECRETS: "0"
+      CONFIGS: "0"
+      SWARM: "0"
+      PLUGINS: "0"
+      COMMIT: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    # The proxy renders its HAProxy config at startup, so its root filesystem
+    # cannot be read-only; it still drops every capability, keeps the socket
+    # read-only, and is reachable only on the internal service network.
+    tmpfs:
+      - /run
+    cap_drop:
+      - ALL
+    group_add:
+      - "${DOCKER_GID:-999}"
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2375/_ping >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - cloudforge
 
   runner:
     <<: *default-hardening
@@ -208,6 +259,10 @@ networks:
     internal: true
   # Egress for STS/ECR/CloudWatch and image pushes; the API is not published here.
   cloudforge-egress:
+    driver: bridge
+  # Edge network only for Nginx so published 80/443 work (internal networks do
+  # not support host port publishing); api never joins this network.
+  cloudforge-edge:
     driver: bridge
   cloudforge-build:
     name: cloudforge-build

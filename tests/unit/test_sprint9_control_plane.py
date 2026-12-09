@@ -815,15 +815,30 @@ def test_aws_deploy_files_harden_services() -> None:
     assert environment["CLOUDFORGE_WORKSPACE_ROOT"] == (
         "/var/lib/cloudforge/workspaces"
     )
-    assert environment["CLOUDFORGE_DEPLOY_MODE"] == "live"
-    assert environment["CLOUDFORGE_AWS_VERIFY_MODE"] == "live"
+    assert environment["CLOUDFORGE_DEPLOY_MODE"] == (
+        "${CLOUDFORGE_DEPLOY_MODE:-live}"
+    )
+    assert environment["CLOUDFORGE_AWS_VERIFY_MODE"] == (
+        "${CLOUDFORGE_AWS_VERIFY_MODE:-live}"
+    )
     assert environment["CLOUDFORGE_ECS_AUTOSCALER_ENABLED"] == "true"
-    assert environment["CLOUDFORGE_COOKIE_SECURE"] == "true"
+    assert environment["CLOUDFORGE_COOKIE_SECURE"] == (
+        "${CLOUDFORGE_COOKIE_SECURE:-true}"
+    )
     assert "/health" in api["healthcheck"]["test"][-1]
     runner = services["runner"]
     assert "cloudforge-data:/var/lib/cloudforge/data" not in runner["volumes"]
     assert "cloudforge-workspaces:/var/lib/cloudforge/workspaces" in runner["volumes"]
     assert any("/var/run/docker.sock" in volume for volume in runner["volumes"])
+    proxy = services["docker-socket-proxy"]
+    assert "ALL" in proxy["cap_drop"]
+    assert "no-new-privileges:true" in proxy["security_opt"]
+    assert proxy["environment"]["BUILD"] == "1"
+    assert proxy["environment"]["EXEC"] == "0"
+    assert "wget" in proxy["healthcheck"]["test"][-1]
+    assert any("/var/run/docker.sock" in volume for volume in proxy["volumes"])
+    assert api["environment"]["DOCKER_HOST"] == "tcp://docker-socket-proxy:2375"
+    assert api["environment"]["DOCKER_CONFIG"] == "/tmp/cloudforge-docker-config"
     nginx = (
         (REPO_ROOT / "deploy" / "aws" / "nginx.conf").read_text(encoding="utf-8")
         + (REPO_ROOT / "deploy" / "aws" / "default.conf.template").read_text(
@@ -839,6 +854,10 @@ def test_aws_deploy_files_harden_services() -> None:
         "/.git",
         ".db",
         ".sqlite",
+        "cloudforge_forwarded_proto",
+        "$http_x_forwarded_proto",
+        "resolver 127.0.0.11",
+        "$api_upstream$request_uri",
     ):
         assert token in nginx
     env_example = (REPO_ROOT / "deploy" / "aws" / ".env.example").read_text(
