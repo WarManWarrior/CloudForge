@@ -3,7 +3,8 @@
 This runbook deploys the Sprint 9 API, isolated runner, and Sprint 10 static
 React dashboard on one Ubuntu 24.04 EC2 instance. Nginx serves the Vite bundle
 and is the only public container. The API and runner have no published host
-ports; only the runner receives the Docker socket. SQLite is mounted writable
+ports; no application container mounts the host Docker socket, and both reach
+Docker through the read-only `docker-socket-proxy`. SQLite is mounted writable
 only by the API.
 
 > **Scope and evidence:** this deployment does not turn Gate C's
@@ -14,8 +15,9 @@ only by the API.
 ## 1. Launch the EC2 instance in the AWS Console
 
 1. In **EC2 â†’ Instances â†’ Launch instances**, choose Ubuntu Server 24.04 LTS.
-2. Select an instance with at least 2 vCPU and 8 GiB RAM for the API, frontend,
-   and runner. Real sandbox calibration benefits from additional memory and CPU.
+2. Start with a **`t3.medium` (2 vCPU / 4 GiB)** for the API, Nginx, and
+   simulation runner; real sandbox calibration benefits from additional memory
+   and CPU.
 3. In **Key pair**, do not create a publicly usable SSH workflow. Use Systems
    Manager Session Manager for administration.
 4. In **Network settings â†’ Security group**, allow inbound:
@@ -52,9 +54,10 @@ Find the Docker socket group ID:
 stat -c '%g' /var/run/docker.sock
 ```
 
-The runner is intentionally the only application container with Docker socket
-access. Record the returned numeric GID; use it for `DOCKER_GID` in the
-environment file. Do not expose the Docker TCP API.
+The `docker-socket-proxy` sidecar is the only container with the Docker socket,
+and it mounts the socket read-only. Record the returned numeric GID for
+`DOCKER_GID`; the runner reaches the daemon through
+`DOCKER_HOST=tcp://docker-socket-proxy:2375`. Do not expose the Docker TCP API.
 
 ## 3. Check out CloudForge and prepare environment secrets
 
@@ -79,11 +82,21 @@ Edit `deploy/aws/.env` with a secure editor. Set:
 - `CLOUDFORGE_CORS_ORIGINS` to the exact `https://<your-domain>` origin.
 - `CLOUDFORGE_DOMAIN` to the bare DNS hostname (no scheme).
 - `CLOUDFORGE_CERT_DIR=/etc/cloudforge/certs`.
+- `CLOUDFORGE_CFN_TEMPLATE_URL` to the public **S3** template object URL
+  (`https://<bucket>.s3.<region>.amazonaws.com/...`); non-S3 URLs fail
+  production startup.
+- `CLOUDFORGE_AWS_VERIFY_MODE=live` and `CLOUDFORGE_DEPLOY_MODE=live`.
+- `CLOUDFORGE_ECS_AUTOSCALER_ENABLED=true`,
+  `CLOUDFORGE_ECS_AUTOSCALER_INTERVAL_SEC=60`.
+- `CLOUDFORGE_RUNNER_MODE=simulation` while the socket proxy enforces
+  `EXEC: "0"`; real profiling needs the profiler refactor.
+- `CLOUDFORGE_ENABLE_RESEARCH_UI=true`.
 - `CLOUDFORGE_BENCHMARK_ROOT=/opt/cloudforge/benchmarks`.
 - `CLOUDFORGE_API_INTERNAL_URL=http://api:8000`.
 - `CLOUDFORGE_CHAT_PROVIDER=gemini` and `GEMINI_API_KEY` **or**
   `CLOUDFORGE_CHAT_PROVIDER=bedrock` with the EC2 IAM role and `AWS_REGION`.
-- `DOCKER_GID` to the socket GID found above and `NGINX_CERT_GID=101`.
+- `DOCKER_GID` to the socket GID found above (used by the socket proxy only) and
+  `NGINX_CERT_GID=101`.
 
 Generate secrets on the instance; never paste or commit them:
 
@@ -167,8 +180,9 @@ docker compose \
 
 The `init-permissions` one-shot service prepares named volumes. The API mounts
 the SQLite volume and owns database writes. The runner mounts only the shared
-workspace, read-only Gate evidence, and Docker socket; it never mounts the DB.
-Inspect service health and recent logs without dumping environment variables:
+workspace, the k6 volume, and read-only Gate evidence; it never mounts the DB or
+the host Docker socket. Inspect service health and recent logs without dumping
+environment variables:
 
 ```bash
 docker compose --env-file deploy/aws/.env \
@@ -184,23 +198,28 @@ BuildKit container. Two independent controls keep build containers away from the
 EC2 instance role and the host:
 
 ```bash
-# IMDSv2 only, hop limit 1 (Console: EC2 -> Actions -> Modify instance metadata options)
+# IMDSv2 only, hop limit 2 (Console: EC2 -> Actions -> Modify instance metadata options)
 aws ec2 modify-instance-metadata-options \
   --instance-id <instance-id> \
   --http-tokens required \
-  --http-put-response-hop-limit 1 \
+  --http-put-response-hop-limit 2 \
   --http-endpoint enabled
 
 aws ec2 describe-instance-metadata-options \
   --instance-id <instance-id> \
   --query 'InstanceMetadataOptions.{HttpTokens,HttpPutResponseHopLimit,HttpEndpoint}'
-# expected: required, 1, enabled
+# expected: required, 2, enabled
 
 # Deny metadata/link-local destinations for every Docker-forwarded packet.
 sudo sh ./scripts/aws/docker-user-guard.sh apply
 sudo sh ./scripts/aws/docker-user-guard.sh check
 sudo netfilter-persistent save
 ```
+
+Hop limit 2 is required so the API container can reach instance metadata for
+host-account auto-detection and `sts:AssumeRole`. The `DOCKER-USER` guard drops
+IMDS and link-local traffic for every Docker-forwarded packet, so untrusted build
+containers still cannot reach it.
 
 The runner writes rollout/build output under the shared workspace volume and
 uses the `cloudforge-k6` named volume for sibling k6 scripts and summaries; it
@@ -221,10 +240,11 @@ workflow are additive to the flat manifests and are statically validated only.
 See `docs/MODULAR_IAC_AND_HELM.md` for the bundle layout, data-service toggles,
 state-backend placeholders, and the narrow Checkov exception list.
 
-**Research UI toggle.** Production sets
-`CLOUDFORGE_ENABLE_RESEARCH_UI=false`. The Gate evidence and Holt simulation
-endpoints then return `404`, the dashboard hides the Evidence route, and the
-Guide does not emit `/evidence` links. Development/test default to `true`.
+**Research UI toggle.** Production Compose sets
+`CLOUDFORGE_ENABLE_RESEARCH_UI=true`, so the Route Intelligence/Evidence views
+and research endpoints are available. Setting it to `false` returns `404` for
+those endpoints, hides the Evidence route, and stops the Guide emitting
+`/evidence` links. Development/test default to `true`.
 
 ## 6. Bootstrap the first administrator
 
