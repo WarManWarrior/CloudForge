@@ -196,6 +196,12 @@ services:
       CLOUDFORGE_WORKSPACE_ROOT: /var/lib/cloudforge/workspaces
       CLOUDFORGE_EVIDENCE_ROOT: /app/artifacts
       CLOUDFORGE_DOCKER_CONFIG: /tmp/cloudforge-docker-config
+      # The runner never receives the host Docker socket. It reaches the daemon
+      # only through the restricted socket proxy, and the sandbox guard in
+      # cloudforge.sandbox.docker_cli accepts this endpoint solely because it is
+      # explicitly allowlisted in the same environment.
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      CLOUDFORGE_APPROVED_DOCKER_HOST: tcp://docker-socket-proxy:2375
       CLOUDFORGE_SANDBOX_BUILDER: rootless_buildkit
       CLOUDFORGE_BUILD_MODE: compose
       CLOUDFORGE_BUILDKIT_IMAGE: "${CLOUDFORGE_BUILDKIT_IMAGE:-moby/buildkit:v0.24.0-rootless}"
@@ -221,15 +227,12 @@ services:
     expose:
       - "8001"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - cloudforge-workspaces:/var/lib/cloudforge/workspaces
       - cloudforge-k6:/var/lib/cloudforge/k6
       - ../../artifacts:/app/artifacts:ro
     tmpfs:
       - /tmp
     read_only: true
-    group_add:
-      - "${DOCKER_GID:-999}"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
       interval: 30s
@@ -239,6 +242,8 @@ services:
     depends_on:
       init-permissions:
         condition: service_completed_successfully
+      docker-socket-proxy:
+        condition: service_healthy
     networks:
       - cloudforge
       - cloudforge-egress

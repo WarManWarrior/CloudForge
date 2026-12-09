@@ -116,6 +116,11 @@ class EcsAutoscalerManager:
     def run_tick(self, deployment_id: str) -> dict[str, Any] | None:
         deployment = self._db.get_deployment(deployment_id, "", is_admin=True)
         if not self._is_monitored(deployment):
+            if deployment is None or deployment.get("status") in {
+                "destroyed",
+                "destroying",
+            }:
+                self._db.delete_deployment_autoscaler_state(deployment_id)
             self._forget(deployment_id)
             return None
 
@@ -184,6 +189,7 @@ class EcsAutoscalerManager:
                 action = "error"
                 target = current
                 self._states[deployment_id] = state
+                self._persist_state(deployment_id, state)
                 return self._record_event(
                     deployment,
                     current=current,
@@ -197,6 +203,7 @@ class EcsAutoscalerManager:
                 self._scale_out_started[deployment_id] = now
 
         self._states[deployment_id] = state
+        self._persist_state(deployment_id, state)
         return self._record_event(
             deployment,
             current=current,
@@ -240,6 +247,11 @@ class EcsAutoscalerManager:
     ) -> RuntimeAutoscalerState:
         state = self._states.get(deployment["id"])
         if state is None:
+            restored = self._load_state(deployment["id"])
+            if restored is not None:
+                return restored.model_copy(
+                    update={"current_replicas": max(1, current)}
+                )
             calibration = self._calibration(deployment)
             return RuntimeAutoscalerState(
                 tick=0,
@@ -262,6 +274,44 @@ class EcsAutoscalerManager:
                 last_scale_timestamp=now,
             )
         return state.model_copy(update={"current_replicas": max(1, current)})
+
+    def _load_state(self, deployment_id: str) -> RuntimeAutoscalerState | None:
+        row = self._db.get_deployment_autoscaler_state(deployment_id)
+        if row is None:
+            return None
+        try:
+            return RuntimeAutoscalerState(
+                tick=int(row["tick"]),
+                l_cpu=float(row["l_cpu"]),
+                b_cpu=float(row["b_cpu"]),
+                l_mem=float(row["l_mem"]),
+                b_mem=float(row["b_mem"]),
+                delta_t_boot_seconds=float(row["delta_t_boot_seconds"]),
+                c_max_cpu_cores=float(row["c_max_cpu_cores"]),
+                c_max_mem_bytes=int(row["c_max_mem_bytes"]),
+                current_replicas=max(1, int(row["current_replicas"])),
+                last_scale_timestamp=float(row["last_scale_timestamp"]),
+            )
+        except (KeyError, TypeError, ValueError):
+            # A corrupt row must not stop autoscaling; rebuild from calibration.
+            return None
+
+    def _persist_state(
+        self, deployment_id: str, state: RuntimeAutoscalerState
+    ) -> None:
+        self._db.upsert_deployment_autoscaler_state(
+            deployment_id,
+            tick=state.tick,
+            l_cpu=state.l_cpu,
+            b_cpu=state.b_cpu,
+            l_mem=state.l_mem,
+            b_mem=state.b_mem,
+            delta_t_boot_seconds=state.delta_t_boot_seconds,
+            c_max_cpu_cores=state.c_max_cpu_cores,
+            c_max_mem_bytes=state.c_max_mem_bytes,
+            current_replicas=state.current_replicas,
+            last_scale_timestamp=state.last_scale_timestamp,
+        )
 
     def _calibration(self, deployment: dict[str, Any]) -> dict[str, float]:
         """Stage 3b capacities when the project has a completed run report."""

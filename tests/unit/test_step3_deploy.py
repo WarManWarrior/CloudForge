@@ -448,6 +448,7 @@ def test_runner_live_sequence_uses_temporary_credentials(
         source_dir=source,
         workspace_dir=tmp_path / "tf",
         validate_external=True,
+        generated_dockerfile="FROM scratch\n",
     )
     monkeypatch.setattr(
         deployer_module,
@@ -483,11 +484,12 @@ def test_runner_live_sequence_uses_temporary_credentials(
     assert result.outputs["ecs_cluster_name"] == "cloudforge-demo"
 
 
-def test_live_build_falls_back_to_the_generated_dockerfile(
+def test_generated_dockerfile_is_written_to_the_deployment_workspace(
     tmp_path: Path, monkeypatch
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
+    workspace = tmp_path / "deployment"
     runner = DeploymentRunner()
     request = DeploymentRequest(
         deployment_id="d",
@@ -498,12 +500,13 @@ def test_live_build_falls_back_to_the_generated_dockerfile(
         role_arn="arn:aws:iam::123456789012:role/cloudforge-deployer",
         external_id="cf-ext-" + "a" * 32,
         source_dir=source,
-        workspace_dir=tmp_path / "tf",
+        workspace_dir=workspace,
         generated_dockerfile="FROM scratch\n",
     )
-    dockerfile = runner._resolve_dockerfile(request)
-    assert dockerfile == source / "Dockerfile.cloudforge"
+    dockerfile = runner._resolve_dockerfile(request, workspace)
+    assert dockerfile == workspace / "Dockerfile.cloudforge"
     assert dockerfile.read_text(encoding="utf-8") == "FROM scratch\n"
+    assert not (source / "Dockerfile.cloudforge").exists()
 
     commands: list[list[str]] = []
 
@@ -522,9 +525,10 @@ def test_live_build_falls_back_to_the_generated_dockerfile(
     )
     build = next(command for command in commands if "build" in command)
     assert build[build.index("-f") + 1] == str(dockerfile)
+    assert build[-1] == str(source)
 
 
-def test_repository_dockerfile_wins_over_the_generated_one(tmp_path: Path) -> None:
+def test_non_byod_build_ignores_a_repository_dockerfile(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
     (source / "Dockerfile").write_text("FROM repository\n", encoding="utf-8")
@@ -535,9 +539,60 @@ def test_repository_dockerfile_wins_over_the_generated_one(tmp_path: Path) -> No
         aws_region="ap-southeast-2",
         mode="live",
         source_dir=source,
+        workspace_dir=tmp_path / "deployment",
         generated_dockerfile="FROM generated\n",
+        build_strategy="native_template",
     )
-    assert DeploymentRunner()._resolve_dockerfile(request) == source / "Dockerfile"
+    dockerfile = DeploymentRunner()._resolve_dockerfile(request, tmp_path / "deployment")
+    assert dockerfile == tmp_path / "deployment" / "Dockerfile.cloudforge"
+    assert dockerfile.read_text(encoding="utf-8") == "FROM generated\n"
+
+
+def test_explicit_byod_build_uses_the_repository_dockerfile(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Dockerfile").write_text("FROM repository\n", encoding="utf-8")
+    (source / ".dockerignore").write_text(
+        ".env\n.env.*\n.envrc\n.git\n", encoding="utf-8"
+    )
+    request = DeploymentRequest(
+        deployment_id="d",
+        project_id="p",
+        project_name="demo",
+        aws_region="ap-southeast-2",
+        mode="live",
+        source_dir=source,
+        workspace_dir=tmp_path / "deployment",
+        generated_dockerfile="FROM generated\n",
+        build_strategy="byod",
+    )
+    assert (
+        DeploymentRunner()._resolve_dockerfile(request, tmp_path / "deployment")
+        == (source / "Dockerfile").resolve()
+    )
+
+
+def test_byod_dockerfile_still_passes_the_hard_block_policy(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Dockerfile").write_text(
+        "FROM alpine:3.20\nADD https://example.test/x /x\n", encoding="utf-8"
+    )
+    (source / ".dockerignore").write_text(
+        ".env\n.env.*\n.envrc\n.git\n", encoding="utf-8"
+    )
+    request = DeploymentRequest(
+        deployment_id="d",
+        project_id="p",
+        project_name="demo",
+        aws_region="ap-southeast-2",
+        mode="live",
+        source_dir=source,
+        workspace_dir=tmp_path / "deployment",
+        build_strategy="byod",
+    )
+    with pytest.raises(DeploymentError, match="build policy"):
+        DeploymentRunner()._resolve_dockerfile(request, tmp_path / "deployment")
 
 
 def test_live_requires_a_dockerfile_somewhere(tmp_path: Path) -> None:
@@ -550,9 +605,73 @@ def test_live_requires_a_dockerfile_somewhere(tmp_path: Path) -> None:
         aws_region="ap-southeast-2",
         mode="live",
         source_dir=source,
+        workspace_dir=tmp_path / "deployment",
     )
     with pytest.raises(DeploymentError, match="No Dockerfile"):
-        DeploymentRunner()._resolve_dockerfile(request)
+        DeploymentRunner()._resolve_dockerfile(request, tmp_path / "deployment")
+
+
+def test_ecr_login_retries_and_succeeds_on_second_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sleeps: list[float] = []
+    runner = DeploymentRunner(sleep=sleeps.append)
+    request = DeploymentRequest(
+        deployment_id="d",
+        project_id="p",
+        project_name="demo",
+        aws_region="ap-southeast-2",
+        mode="live",
+        source_dir=tmp_path,
+    )
+    attempts = {"count": 0}
+
+    def fake_run(command, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return SimpleNamespace(
+                returncode=1, stdout="", stderr="throttled", output="throttled"
+            )
+        return SimpleNamespace(
+            returncode=0, stdout="token\n", stderr="", output="token\n"
+        )
+
+    monkeypatch.setattr(runner, "_run_command", fake_run)
+    result = runner._ecr_login_password("/usr/bin/aws", request, {})
+
+    assert result.stdout == "token\n"
+    assert attempts["count"] == 2
+    assert sleeps == [1.0]
+
+
+def test_ecr_login_fails_cleanly_after_three_attempts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    sleeps: list[float] = []
+    runner = DeploymentRunner(sleep=sleeps.append)
+    request = DeploymentRequest(
+        deployment_id="d",
+        project_id="p",
+        project_name="demo",
+        aws_region="ap-southeast-2",
+        mode="live",
+        source_dir=tmp_path,
+    )
+    attempts = {"count": 0}
+
+    def fake_run(command, **kwargs):
+        attempts["count"] += 1
+        return SimpleNamespace(
+            returncode=1, stdout="", stderr="AccessDenied", output="AccessDenied"
+        )
+
+    monkeypatch.setattr(runner, "_run_command", fake_run)
+    with pytest.raises(DeploymentError, match="after 3 attempts") as excinfo:
+        runner._ecr_login_password("/usr/bin/aws", request, {})
+
+    assert attempts["count"] == 3
+    assert sleeps == [1.0, 2.0]
+    assert "AccessDenied" in str(excinfo.value)
 
 
 def test_compiled_terraform_carries_a_custom_container_port() -> None:
@@ -600,6 +719,7 @@ def test_runner_live_failure_is_redacted(tmp_path: Path, monkeypatch) -> None:
         external_id="cf-ext-" + "a" * 32,
         source_dir=source,
         workspace_dir=tmp_path / "tf",
+        generated_dockerfile="FROM scratch\n",
     )
     monkeypatch.setattr(
         deployer_module,

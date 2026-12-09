@@ -112,6 +112,22 @@ CREATE TABLE IF NOT EXISTS deployment_scaling_events (
 CREATE INDEX IF NOT EXISTS idx_scaling_events_deployment
     ON deployment_scaling_events(deployment_id, timestamp);
 
+CREATE TABLE IF NOT EXISTS deployment_autoscaler_state (
+    deployment_id TEXT PRIMARY KEY,
+    tick INTEGER NOT NULL DEFAULT 0,
+    l_cpu REAL NOT NULL DEFAULT 0,
+    b_cpu REAL NOT NULL DEFAULT 0,
+    l_mem REAL NOT NULL DEFAULT 0,
+    b_mem REAL NOT NULL DEFAULT 0,
+    delta_t_boot_seconds REAL NOT NULL DEFAULT 0,
+    c_max_cpu_cores REAL NOT NULL,
+    c_max_mem_bytes INTEGER NOT NULL,
+    current_replicas INTEGER NOT NULL,
+    last_scale_timestamp REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -911,6 +927,71 @@ class Database:
                 (deployment_id, limit),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def get_deployment_autoscaler_state(
+        self, deployment_id: str
+    ) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM deployment_autoscaler_state WHERE deployment_id = ?",
+                (deployment_id,),
+            ).fetchone()
+        return self._dict(row)
+
+    def upsert_deployment_autoscaler_state(
+        self,
+        deployment_id: str,
+        *,
+        tick: int,
+        l_cpu: float,
+        b_cpu: float,
+        l_mem: float,
+        b_mem: float,
+        delta_t_boot_seconds: float,
+        c_max_cpu_cores: float,
+        c_max_mem_bytes: int,
+        current_replicas: int,
+        last_scale_timestamp: float,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO deployment_autoscaler_state "
+                "(deployment_id, tick, l_cpu, b_cpu, l_mem, b_mem, "
+                "delta_t_boot_seconds, c_max_cpu_cores, c_max_mem_bytes, "
+                "current_replicas, last_scale_timestamp, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(deployment_id) DO UPDATE SET "
+                "tick = excluded.tick, l_cpu = excluded.l_cpu, "
+                "b_cpu = excluded.b_cpu, l_mem = excluded.l_mem, "
+                "b_mem = excluded.b_mem, "
+                "delta_t_boot_seconds = excluded.delta_t_boot_seconds, "
+                "c_max_cpu_cores = excluded.c_max_cpu_cores, "
+                "c_max_mem_bytes = excluded.c_max_mem_bytes, "
+                "current_replicas = excluded.current_replicas, "
+                "last_scale_timestamp = excluded.last_scale_timestamp, "
+                "updated_at = excluded.updated_at",
+                (
+                    deployment_id,
+                    int(tick),
+                    float(l_cpu),
+                    float(b_cpu),
+                    float(l_mem),
+                    float(b_mem),
+                    float(delta_t_boot_seconds),
+                    float(c_max_cpu_cores),
+                    int(c_max_mem_bytes),
+                    int(current_replicas),
+                    float(last_scale_timestamp),
+                    utcnow_iso(),
+                ),
+            )
+
+    def delete_deployment_autoscaler_state(self, deployment_id: str) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "DELETE FROM deployment_autoscaler_state WHERE deployment_id = ?",
+                (deployment_id,),
+            )
 
     def update_deployment(
         self,

@@ -14,6 +14,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -67,6 +69,7 @@ class DeploymentRequest:
     validate_external: bool = False
     starter_credit_usd: float = 100.0
     generated_dockerfile: str | None = None
+    build_strategy: str = "native_template"
 
 
 @dataclass(frozen=True)
@@ -105,12 +108,14 @@ class DeploymentRunner:
         aws_bin: str | None = None,
         timeout_seconds: int = _DEFAULT_TIMEOUT_SECONDS,
         command_timeout_seconds: int = _DEFAULT_COMMAND_TIMEOUT_SECONDS,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.terraform_bin = terraform_bin
         self.docker_bin = docker_bin
         self.aws_bin = aws_bin
         self.timeout_seconds = timeout_seconds
         self.command_timeout_seconds = command_timeout_seconds
+        self._sleep = sleep or time.sleep
 
     # ------------------------------------------------------------------
     # Public entry points
@@ -316,7 +321,7 @@ class DeploymentRunner:
             raise DeploymentError("The deployment has no AWS role to assume.")
         if request.source_dir is None or not Path(request.source_dir).is_dir():
             raise DeploymentError("The project workspace is not available for image build.")
-        dockerfile = self._resolve_dockerfile(request)
+        dockerfile = self._resolve_dockerfile(request, workspace)
         credentials = self._assume_role(request)
         env = self._aws_env(request, credentials)
         log.append("Assuming customer role for deployment.")
@@ -447,20 +452,81 @@ class DeploymentRunner:
             for key, value in raw.items()
         }
 
-    def _resolve_dockerfile(self, request: DeploymentRequest) -> Path:
-        """Prefer the repository's Dockerfile, then the generated artifact."""
+    def _resolve_dockerfile(
+        self, request: DeploymentRequest, workspace_dir: Path | None = None
+    ) -> Path:
+        """Choose the hardened generated Dockerfile unless BYOD is explicit.
 
-        workspace = Path(request.source_dir or ".")
-        repository_dockerfile = workspace / "Dockerfile"
-        if repository_dockerfile.is_file():
-            return repository_dockerfile
+        A repository-controlled Dockerfile bypasses CloudForge's non-root user,
+        read-only root filesystem, capability drop, and build-context secret
+        policy. It is therefore only used when the project explicitly opted into
+        BYOD, and it still passes the hard-block policy first. Generated
+        artifacts are written to the deployment workspace, never the cloned
+        repository, so the checkout stays clean.
+        """
+
+        source_dir = Path(request.source_dir or ".")
+        if request.build_strategy == "byod":
+            repository_dockerfile = source_dir / "Dockerfile"
+            if not repository_dockerfile.is_file():
+                raise DeploymentError(
+                    "BYOD build requested but the repository has no Dockerfile."
+                )
+            self._check_repo_dockerfile(repository_dockerfile, source_dir)
+            return repository_dockerfile.resolve()
         if request.generated_dockerfile:
-            generated = workspace / "Dockerfile.cloudforge"
+            target_root = workspace_dir or request.workspace_dir
+            if target_root is None:
+                raise DeploymentError("The deployment workspace is not available.")
+            target_root = Path(target_root)
+            target_root.mkdir(parents=True, exist_ok=True)
+            generated = target_root / "Dockerfile.cloudforge"
             generated.write_text(request.generated_dockerfile, encoding="utf-8")
             return generated
         raise DeploymentError(
-            "No Dockerfile to build: the repository has no Dockerfile and no "
-            "generated Dockerfile artifact is available. Run the pipeline first."
+            "No Dockerfile to build: no hardened generated Dockerfile artifact is "
+            "available. Run the pipeline first, or opt into BYOD to build the "
+            "repository's own Dockerfile."
+        )
+
+    @staticmethod
+    def _check_repo_dockerfile(dockerfile: Path, context_dir: Path) -> None:
+        """Apply the BYOD hard-block policy before a repository Dockerfile builds."""
+
+        from cloudforge.compiler.hadolint_policy import hard_block_reasons
+
+        reasons = hard_block_reasons(
+            dockerfile.read_text(encoding="utf-8", errors="ignore"), context_dir
+        )
+        if reasons:
+            raise DeploymentError(
+                "BYOD Dockerfile rejected by the build policy: " + "; ".join(reasons)
+            )
+
+    def _ecr_login_password(
+        self,
+        aws: str,
+        request: DeploymentRequest,
+        env: dict[str, str],
+    ) -> _CommandResult:
+        """Fetch an ECR auth token, retrying transient failures twice."""
+
+        command = [aws, "ecr", "get-login-password", "--region", request.aws_region]
+        last_error = ""
+        for attempt in range(3):
+            result = self._run_command(
+                command,
+                cwd=Path(request.source_dir or "."),
+                env=env,
+                timeout=self.command_timeout_seconds,
+            )
+            if result.returncode == 0:
+                return result
+            last_error = self._redact(result.output, request)[-1200:]
+            if attempt < 2:
+                self._sleep(float(2**attempt))
+        raise DeploymentError(
+            "ECR login token request failed after 3 attempts: " + last_error
         )
 
     def _push_image(
@@ -480,17 +546,7 @@ class DeploymentRunner:
         if not aws:
             raise DeploymentError("aws CLI not found on PATH.")
         registry = repository_url.split("/", 1)[0]
-        login = self._run_command(
-            [aws, "ecr", "get-login-password", "--region", request.aws_region],
-            cwd=Path(request.source_dir),
-            env=env,
-            timeout=self.command_timeout_seconds,
-        )
-        if login.returncode != 0:
-            raise DeploymentError(
-                "ECR login token request failed: "
-                + self._redact(login.output, request)[-1200:]
-            )
+        login = self._ecr_login_password(aws, request, env)
         auth = self._run_command(
             [docker, "login", "--username", "AWS", "--password-stdin", registry],
             cwd=Path(request.source_dir),
