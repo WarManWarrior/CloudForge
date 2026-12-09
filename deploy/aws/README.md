@@ -63,9 +63,11 @@ Required values (the compose file fails closed if they are missing or empty):
 
 TLS: the bundled Nginx serves `:443` with `/etc/nginx/certs/fullchain.pem` and
 `privkey.pem` (Let's Encrypt via certbot into `CLOUDFORGE_CERT_DIR`), and
-redirects HTTP to HTTPS. If you prefer an ALB, terminate TLS on the ALB and keep
-the origin private (adjust the HTTP→HTTPS redirect in
-`deploy/aws/default.conf.template` accordingly).
+redirects HTTP to HTTPS. The API sees `X-Forwarded-Proto` from `$scheme`, or
+`https` when a trusted front proxy (ALB/Cloudflare Tunnel) supplies it, so
+`CLOUDFORGE_COOKIE_SECURE=true` behaves correctly in both layouts. If you
+terminate TLS on an ALB, forward `X-Forwarded-Proto: https` to this container
+and keep the origin reachable only from the load balancer.
 
 Persistence and hardening are already wired:
 
@@ -81,6 +83,13 @@ filesystems (tmpfs for caches), JSON log rotation (10 MB × 3), and only Nginx
 publishes ports. The API sits on an internal service network and a separate
 egress network; it is never bound to a host port. Uvicorn stays at one worker so
 SQLite WAL writes and the in-process `EcsAutoscalerManager` are never duplicated.
+
+Live deploys run `docker build`/`docker push` from the API container through a
+restricted `docker-socket-proxy` sidecar (`CONTAINERS`, `IMAGES`, `BUILD`,
+`POST`, `INFO` only, socket mounted read-only) on the internal network; the API
+never gets the host Docker socket or root. Nginx re-resolves the `api` service
+through Docker DNS every 10 s, so recreating the API container does not require
+restarting the web tier.
 
 ## 4. Seed the first operator admin
 

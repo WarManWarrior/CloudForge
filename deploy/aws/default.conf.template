@@ -53,6 +53,9 @@ server {
 
     autoindex off;
 
+    # Resolved through Docker DNS at request time (see resolver in nginx.conf).
+    set $api_upstream http://api:8000;
+
     location @rate_limited {
         default_type "";
         add_header Retry-After 60 always;
@@ -85,12 +88,12 @@ server {
     }
 
     location = /healthz {
-        proxy_pass http://api:8000/healthz;
+        proxy_pass $api_upstream/healthz;
         proxy_set_header Host $host;
     }
 
     location = /health {
-        proxy_pass http://api:8000/health;
+        proxy_pass $api_upstream/health;
         proxy_set_header Host $host;
     }
 
@@ -101,7 +104,7 @@ server {
     }
 
     location ~ ^/api/runs/[^/]+/events$ {
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 1800s;
@@ -109,7 +112,7 @@ server {
         proxy_set_header Connection "";
         proxy_set_header Last-Event-ID $http_last_event_id;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
@@ -117,10 +120,10 @@ server {
     location ~ ^/api/runs/[^/]+/pr$ {
         limit_req zone=pr_limit burst=5 nodelay;
         error_page 429 = @rate_limited;
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
@@ -128,16 +131,16 @@ server {
     location ~ ^/api/runs/[^/]+$ {
         limit_req zone=run_poll_limit burst=60 nodelay;
         error_page 429 = @rate_limited;
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
     location /api/runs/ {
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 1800s;
@@ -145,7 +148,7 @@ server {
         proxy_set_header Connection "";
         proxy_set_header Last-Event-ID $http_last_event_id;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
@@ -153,9 +156,9 @@ server {
     location ~ ^/api/auth/ {
         limit_req zone=auth_limit burst=10 nodelay;
         error_page 429 = @rate_limited;
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
@@ -163,9 +166,9 @@ server {
     location ~ ^/api/chat/ {
         limit_req zone=chat_limit burst=20 nodelay;
         error_page 429 = @rate_limited;
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
@@ -173,9 +176,9 @@ server {
     location ~ ^/api/simulations/holt$ {
         limit_req zone=simulation_limit burst=5 nodelay;
         error_page 429 = @rate_limited;
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
@@ -183,9 +186,9 @@ server {
     location ~ ^/api/admin/ {
         limit_req zone=admin_limit burst=20 nodelay;
         error_page 429 = @rate_limited;
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
@@ -193,22 +196,22 @@ server {
     location ~ ^/api/projects(/[^/]+)?/runs?$ {
         limit_req zone=project_limit burst=5 nodelay;
         error_page 429 = @rate_limited;
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
     location /api/ {
-        proxy_pass http://api:8000;
+        proxy_pass $api_upstream$request_uri;
         proxy_http_version 1.1;
         # Live terraform apply / docker build calls can outlast the default 60s.
         proxy_connect_timeout 60s;
         proxy_read_timeout 1800s;
         proxy_send_timeout 1800s;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Proto $cloudforge_forwarded_proto;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }

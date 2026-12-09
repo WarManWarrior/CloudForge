@@ -5,6 +5,8 @@ WORKDIR /workspace/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
+# security-check.mjs cross-checks the production CSP against the deploy configs.
+COPY deploy/aws/nginx.conf deploy/aws/default.conf.template /workspace/deploy/aws/
 RUN npm run build
 
 # Unprivileged Nginx serves the static SPA and proxies the same-origin API.
