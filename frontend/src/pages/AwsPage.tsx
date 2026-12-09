@@ -15,7 +15,7 @@ import {
   WalletCards,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { toast } from "sonner";
+import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
 import type { AwsAccount } from "../api/types";
 import { CopyButton } from "../components/CopyButton";

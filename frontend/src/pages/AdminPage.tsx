@@ -10,7 +10,7 @@ import {
   Users,
 } from "lucide-react";
 import { useDeferredValue, useMemo, useState } from "react";
-import { toast } from "sonner";
+import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
 import type { AdminDeployment, AdminProject, AdminUser, DeploymentStatus } from "../api/types";
 import { useAuth } from "../app/auth";

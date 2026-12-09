@@ -14,6 +14,7 @@ interface AuthValue {
   user: User | null;
   loading: boolean;
   researchUi: boolean;
+  capabilitiesLoading: boolean;
   login: (identifier: string, password: string) => Promise<User>;
   adminLogin: (identifier: string, password: string) => Promise<User>;
   register: (input: RegisterInput) => Promise<User>;
@@ -27,6 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [researchUi, setResearchUi] = useState(false);
+  const [capabilitiesUserId, setCapabilitiesUserId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -63,6 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!user) {
       setResearchUi(false);
+      setCapabilitiesUserId(null);
       return;
     }
     let cancelled = false;
@@ -73,6 +76,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {
         if (!cancelled) setResearchUi(false);
+      })
+      .finally(() => {
+        if (!cancelled) setCapabilitiesUserId(user.id);
       });
     return () => {
       cancelled = true;
@@ -107,9 +113,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const capabilitiesLoading = Boolean(user) && capabilitiesUserId !== user?.id;
   const value = useMemo(
-    () => ({ user, loading, researchUi, login, adminLogin, register, logout, reload }),
-    [user, loading, researchUi, login, adminLogin, register, logout, reload],
+    () => ({ user, loading, researchUi, capabilitiesLoading, login, adminLogin, register, logout, reload }),
+    [user, loading, researchUi, capabilitiesLoading, login, adminLogin, register, logout, reload],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

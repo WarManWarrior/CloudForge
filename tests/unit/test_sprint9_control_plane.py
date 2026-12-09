@@ -1645,3 +1645,51 @@ def test_admin_overview_counts_verified_aws_accounts(
     overview = client.get("/api/admin/overview")
     assert overview.status_code == 200
     assert overview.json()["connected_aws_accounts"] == 1
+
+
+def test_logout_invalidates_existing_access_and_refresh_tokens(
+    tmp_path: Path,
+) -> None:
+    client, app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    access = client.cookies.get("cf_access")
+    refresh = client.cookies.get("cf_refresh")
+    assert access and refresh
+
+    response = client.post("/api/auth/logout", headers=headers)
+    assert response.status_code == 200, response.text
+
+    replay = TestClient(app)
+    replay.cookies.set("cf_access", access, domain="testserver", path="/")
+    assert replay.get("/api/projects").status_code == 401
+
+    stale_refresh = TestClient(app)
+    stale_refresh.cookies.set("cf_refresh", refresh, domain="testserver", path="/")
+    assert stale_refresh.post("/api/auth/refresh").status_code == 401
+
+
+def test_admin_suspension_invalidates_existing_access_tokens(tmp_path: Path) -> None:
+    client, app, db, _settings = build_client(tmp_path)
+    login(client, "alice")
+    access = client.cookies.get("cf_access")
+    assert access
+
+    db.create_user("operator", hash_password(PASSWORD), "admin")
+    admin_login = client.post(
+        "/api/admin/login", json={"username": "operator", "password": PASSWORD}
+    )
+    assert admin_login.status_code == 200, admin_login.text
+    admin_headers = {"X-CSRF-Token": client.cookies.get("cf_csrf")}
+    alice = db.get_user_by_username("alice")
+    assert alice is not None
+
+    suspended = client.patch(
+        f"/api/admin/users/{alice['id']}",
+        json={"is_active": False},
+        headers=admin_headers,
+    )
+    assert suspended.status_code == 200, suspended.text
+
+    replay = TestClient(app)
+    replay.cookies.set("cf_access", access, domain="testserver", path="/")
+    assert replay.get("/api/projects").status_code == 401

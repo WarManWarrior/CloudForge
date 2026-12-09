@@ -66,6 +66,7 @@ from cloudforge.control_plane.runner import (
     sha256_text,
 )
 from cloudforge.control_plane.security import (
+    AuthError,
     BodySizeLimitMiddleware,
     RateLimiter,
     RateLimitError,
@@ -73,6 +74,7 @@ from cloudforge.control_plane.security import (
     SecurityHeadersMiddleware,
     clear_auth_cookies,
     create_session_tokens,
+    decode_access_token,
     dummy_verify,
     hash_password,
     hash_token,
@@ -1003,9 +1005,24 @@ def create_app(
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response) -> dict[str, str]:
+        user_id: str | None = None
+        access = request.cookies.get(settings.access_token_cookie)
+        if access:
+            try:
+                user_id = str(decode_access_token(access, settings)["sub"])
+            except (AuthError, KeyError):
+                user_id = None
         token = request.cookies.get(settings.refresh_token_cookie)
         if token:
-            database.revoke_refresh_token(hash_token(token))
+            row = database.get_refresh_token(hash_token(token))
+            if row is not None:
+                user_id = user_id or str(row["user_id"])
+                database.revoke_refresh_token(hash_token(token))
+        if user_id:
+            # Invalidate every access JWT already issued to this user and all
+            # outstanding refresh tokens, so a pre-logout cookie jar is dead.
+            database.bump_token_version(user_id)
+            database.revoke_all_refresh_tokens(user_id)
         clear_auth_cookies(response, settings)
         return {"status": "logged_out"}
 
@@ -2084,6 +2101,10 @@ def create_app(
                 if database.count_active_admins() <= 1:
                     raise HTTPException(status_code=409, detail="Cannot disable the last admin")
             database.set_user_active(user_id, active_change)
+            if not active_change:
+                # Suspending a user must also kill access JWTs already in flight.
+                database.bump_token_version(user_id)
+                database.revoke_all_refresh_tokens(user_id)
         database.log_audit(
             admin["id"],
             "admin.user_update",

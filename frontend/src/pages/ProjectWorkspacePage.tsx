@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
 import { ProjectTabs } from "../components/ProjectTabs";
 import { RunProgress } from "../components/RunProgress";

@@ -1,7 +1,7 @@
+import "./zod-jitless";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "@fontsource-variable/inter";
-import "sonner/dist/styles.css";
 import App from "./app/App";
 import "./styles.css";
 

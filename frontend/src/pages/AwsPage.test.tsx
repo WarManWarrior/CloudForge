@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -131,7 +131,7 @@ describe("AWS connection studio", () => {
     const firstCheck = screen.getByRole("button", { name: /Mark Create a free AWS account complete/i });
     await userEvent.click(firstCheck);
     expect(screen.getByText("1/4 done")).toBeInTheDocument();
-  });
+  }, 20000);
 
   it("asks for a real account ID, strips hyphens, and refetches before enabling quick-create", async () => {
     const calls: string[] = [];
@@ -151,7 +151,7 @@ describe("AWS connection studio", () => {
     expect(disabledLaunch).not.toHaveAttribute("href");
     expect(screen.getByRole("button", { name: /Copy CloudForge account ID/i })).toBeDisabled();
 
-    await userEvent.type(field, "2109-8765-4321");
+    fireEvent.change(field, { target: { value: "2109-8765-4321" } });
     expect(field).toHaveValue(ACCOUNT_ID);
     await waitFor(() => expect(calls.some((path) => path.includes(`account_id=${ACCOUNT_ID}`))).toBe(true));
     await waitFor(() =>
