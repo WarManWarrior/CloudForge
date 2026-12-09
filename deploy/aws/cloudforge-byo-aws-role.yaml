@@ -134,6 +134,12 @@ Resources:
                 Resource:
                   - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/cloudforge/*"
                   - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/cloudforge-*"
+              - Sid: CloudWatchMetricsReadOnly
+                Effect: Allow
+                Action:
+                  - cloudwatch:GetMetricData
+                  - cloudwatch:ListMetrics
+                Resource: "*"
               - Sid: ManageCloudForgeTaskRoles
                 Effect: Allow
                 Action:

@@ -358,6 +358,9 @@ export interface Deployment {
   container_port: number;
   health_check_path: string;
   env_vars: Record<string, string>;
+  autoscaling_enabled: boolean;
+  min_tasks: number;
+  max_tasks: number;
   plan_summary: DeploymentPlanSummary;
   outputs: Record<string, string>;
   logs: string[];
@@ -383,6 +386,35 @@ export interface DeploymentCreateInput {
   container_port?: number;
   health_check_path?: string;
   env_vars?: Record<string, string>;
+  autoscaling_enabled?: boolean;
+  min_tasks?: number;
+  max_tasks?: number;
+}
+
+export type ScalingAction = "scale_out" | "scale_in" | "hold" | "error";
+
+export interface DeploymentScalingEvent {
+  id: string;
+  deployment_id: string;
+  timestamp: string;
+  observed_cpu_pct: number | null;
+  observed_mem_pct: number | null;
+  observed_rps: number | null;
+  forecast_load: number | null;
+  previous_tasks: number;
+  desired_tasks: number;
+  action: ScalingAction;
+  reason: string;
+}
+
+export interface DeploymentAutoscaling {
+  deployment_id: string;
+  enabled: boolean;
+  min_tasks: number;
+  max_tasks: number;
+  interval_sec: number;
+  latest: DeploymentScalingEvent | null;
+  events: DeploymentScalingEvent[];
 }
 
 export interface DeploymentFiles {

@@ -13,6 +13,7 @@ import type {
   ChatReply,
   ChatSession,
   Deployment,
+  DeploymentAutoscaling,
   DeploymentCreateInput,
   DeploymentFiles,
   GateEvidence,
@@ -237,6 +238,18 @@ export const api = {
   projectDeployments: (projectId: string) =>
     apiFetch<Deployment[]>(
       `/api/projects/${encodeURIComponent(projectId)}/deployments`,
+    ),
+  deploymentAutoscaling: (id: string) =>
+    apiFetch<DeploymentAutoscaling>(
+      `/api/deployments/${encodeURIComponent(id)}/autoscaling`,
+    ),
+  updateDeploymentAutoscaling: (
+    id: string,
+    body: { enabled?: boolean; min_tasks?: number; max_tasks?: number },
+  ) =>
+    apiFetch<DeploymentAutoscaling>(
+      `/api/deployments/${encodeURIComponent(id)}/autoscaling`,
+      { method: "PATCH", body: JSON.stringify(body) },
     ),
   deployment: (id: string) =>
     apiFetch<Deployment>(`/api/deployments/${encodeURIComponent(id)}`),

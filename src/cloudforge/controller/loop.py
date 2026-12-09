@@ -16,6 +16,7 @@ from cloudforge.auth import ADMISSION_TOKEN_HEADER
 from cloudforge.autoscaler.ewma import update_boot_latency_ewma, update_capacity_ewma
 from cloudforge.autoscaler.holt import step_holt_controller
 from cloudforge.autoscaler.k8s_scaler import KubernetesReplicaScaler
+from cloudforge.autoscaler.scaler import KubernetesBoundScaler
 from cloudforge.config import load_defaults
 from cloudforge.contracts.models import (
     AutoscalerConfig,
@@ -78,7 +79,11 @@ class Controller:
             apps_api = apps_api or client.AppsV1Api()
         self.core = core_api
         self.apps = apps_api
-        self.scaler = KubernetesReplicaScaler(apps_v1_api=self.apps)
+        self.scaler = KubernetesBoundScaler(
+            KubernetesReplicaScaler(apps_v1_api=self.apps),
+            namespace=self.config.namespace,
+            deployment_name=self.config.deployment,
+        )
         deployment = self.apps.read_namespaced_deployment(
             config.deployment, config.namespace
         )
@@ -145,7 +150,7 @@ class Controller:
             self._post_admission(pod.ip, boot_window_active=boot_window_active)
 
     def _scale(self, desired: int) -> None:
-        self.scaler.scale(self.config.namespace, self.config.deployment, desired)
+        self.scaler.scale(desired)
         self.state = self.state.model_copy(
             update={
                 "current_replicas": desired,

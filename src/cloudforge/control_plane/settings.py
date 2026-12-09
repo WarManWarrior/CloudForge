@@ -100,6 +100,7 @@ class Settings(BaseModel):
     bedrock_region: str | None = None
     bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20240620-v1:0"
     admission_token: SecretStr | None = None
+    # Deprecated: the onboarding studio takes the account ID from the user.
     aws_account_id: str = Field(default="", pattern=r"^(?:\d{12})?$")
     cfn_template_url: str = (
         "https://raw.githubusercontent.com/WarManWarrior/CloudForge/main/"
@@ -112,6 +113,8 @@ class Settings(BaseModel):
     deploy_timeout_seconds: int = Field(default=1800, ge=60, le=7200)
     deploy_external_validation: bool = False
     deploy_starter_credits_usd: float = Field(default=100.0, ge=0.0)
+    ecs_autoscaler_enabled: bool = False
+    ecs_autoscaler_interval_sec: int = Field(default=60, ge=10, le=3600)
     deploy_default_cpu: int = Field(default=256, ge=256, le=16384)
     deploy_default_memory: int = Field(default=512, ge=512, le=122880)
     deploy_default_desired_count: int = Field(default=1, ge=1, le=10)
@@ -163,6 +166,11 @@ class Settings(BaseModel):
         provider = os.getenv("CLOUDFORGE_CHAT_PROVIDER", "fallback").strip().lower()
         if provider not in {"fallback", "gemini", "bedrock"}:
             provider = "fallback"
+        deploy_mode = (
+            os.getenv("CLOUDFORGE_DEPLOY_MODE", "dry_run").strip().lower()
+        )
+        if deploy_mode not in {"dry_run", "live"}:
+            deploy_mode = "dry_run"
         settings = cls(
             env=env,
             service_role=os.getenv("CLOUDFORGE_SERVICE_ROLE", "api").strip().lower(),
@@ -187,7 +195,7 @@ class Settings(BaseModel):
             ).rstrip("/"),
             runner_token=_env_secret("CLOUDFORGE_RUNNER_TOKEN"),
             runner_mode=os.getenv("CLOUDFORGE_RUNNER_MODE", "simulation").strip().lower(),
-            research_ui=_env_bool("CLOUDFORGE_ENABLE_RESEARCH_UI", env != "production"),
+            research_ui=_env_bool("CLOUDFORGE_ENABLE_RESEARCH_UI", True),
             sandbox_builder=os.getenv(
                 "CLOUDFORGE_SANDBOX_BUILDER", "rootless_buildkit"
             ).strip().lower(),
@@ -249,9 +257,7 @@ class Settings(BaseModel):
             aws_verify_mode=os.getenv(
                 "CLOUDFORGE_AWS_VERIFY_MODE", "live"
             ).strip().lower(),
-            deploy_mode=os.getenv(
-                "CLOUDFORGE_DEPLOY_MODE", "dry_run"
-            ).strip().lower(),
+            deploy_mode=deploy_mode,
             deploy_workspace_root=Path(
                 os.getenv("CLOUDFORGE_DEPLOY_WORKSPACE_ROOT", "var/deployments")
             ),
@@ -261,6 +267,13 @@ class Settings(BaseModel):
             or None,
             deploy_timeout_seconds=_env_int(
                 "CLOUDFORGE_DEPLOY_TIMEOUT_SECONDS", 1800
+            ),
+            ecs_autoscaler_enabled=_env_bool(
+                "CLOUDFORGE_ECS_AUTOSCALER_ENABLED",
+                deploy_mode == "live" and env != "test",
+            ),
+            ecs_autoscaler_interval_sec=_env_int(
+                "CLOUDFORGE_ECS_AUTOSCALER_INTERVAL_SEC", 60
             ),
             deploy_external_validation=_env_bool(
                 "CLOUDFORGE_DEPLOY_EXTERNAL_VALIDATION", False

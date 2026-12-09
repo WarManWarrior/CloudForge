@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 import shutil
 import uuid
@@ -26,6 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from cloudforge.control_plane.autoscaler_manager import EcsAutoscalerManager
 from cloudforge.control_plane.aws_verifier import AwsConnectionVerifier
 from cloudforge.control_plane.chat import ChatProvider, build_provider
 from cloudforge.control_plane.db import Database, utcnow_iso
@@ -40,8 +42,11 @@ from cloudforge.control_plane.models import (
     ChatReplyOut,
     ChatSessionCreate,
     ChatSessionOut,
+    DeploymentAutoscalingOut,
+    DeploymentAutoscalingUpdate,
     DeploymentCreate,
     DeploymentOut,
+    DeploymentScalingEventOut,
     LoginRequest,
     PRCreateOut,
     PRCreateRequest,
@@ -215,6 +220,9 @@ def _deployment_out(row: dict[str, Any]) -> DeploymentOut:
         container_port=row["container_port"],
         health_check_path=row["health_check_path"],
         env_vars=env_vars if isinstance(env_vars, dict) else {},
+        autoscaling_enabled=bool(row.get("autoscaling_enabled", 1)),
+        min_tasks=int(row.get("min_tasks", 1)),
+        max_tasks=int(row.get("max_tasks", 4)),
         plan_summary=plan_summary,
         outputs=outputs,
         logs=[str(line) for line in logs],
@@ -251,6 +259,8 @@ def _deployment_request(
     deployment: dict[str, Any],
     project: dict[str, Any],
     account: dict[str, Any],
+    *,
+    generated_dockerfile: str | None = None,
 ) -> DeploymentRequest:
     return DeploymentRequest(
         deployment_id=deployment["id"],
@@ -274,6 +284,7 @@ def _deployment_request(
             settings.deploy_external_validation and deployment["mode"] == "dry_run"
         ),
         starter_credit_usd=settings.deploy_starter_credits_usd,
+        generated_dockerfile=generated_dockerfile,
     )
 
 
@@ -335,7 +346,15 @@ def _execute_deployment(app: FastAPI, deployment_id: str, user: dict[str, Any]) 
         clear_error=True,
     )
     try:
-        request = _deployment_request(settings, deployment, project, account)
+        request = _deployment_request(
+            settings,
+            deployment,
+            project,
+            account,
+            generated_dockerfile=_latest_generated_dockerfile(
+                database, project, deployment["owner_id"]
+            ),
+        )
         runner: DeploymentRunner = app.state.deployment_runner
         result = runner.execute(request)
         _complete_deployment(
@@ -403,34 +422,61 @@ def _is_aws_account_id(value: str) -> bool:
     return len(value) == 12 and value.isascii() and value.isdigit()
 
 
-def _resolve_cloudforge_account_id(
-    requested: str | None, settings: Settings
-) -> str | None:
-    """Pick the account whose credentials CloudForge uses to assume customer roles.
+def _resolve_cloudforge_account_id(requested: str | None) -> str | None:
+    """Normalise the account ID the user typed; never fall back to the environment.
 
-    Never fabricates an account ID: an unset environment variable and an absent
-    query parameter both resolve to ``None`` so the studio can ask for a real one.
+    Accepts AWS-console formatting (``2272-1448-7304``) and returns ``None`` when
+    the parameter is absent or blank, so the caller can return null fields.
     """
 
-    if requested is not None:
-        candidate = requested.strip()
-        if not _is_aws_account_id(candidate):
-            raise HTTPException(
-                status_code=400,
-                detail="account_id must be a 12 digit AWS account ID",
-            )
-        if candidate == _PLACEHOLDER_AWS_ACCOUNT_ID:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "account_id must be a real 12 digit AWS account ID, not the "
-                    f"{_PLACEHOLDER_AWS_ACCOUNT_ID} placeholder"
-                ),
-            )
-        return candidate
-    configured = (settings.aws_account_id or "").strip()
-    if _is_aws_account_id(configured) and configured != _PLACEHOLDER_AWS_ACCOUNT_ID:
-        return configured
+    if requested is None:
+        return None
+    candidate = re.sub(r"[\s-]+", "", requested)
+    if not candidate:
+        return None
+    if not _is_aws_account_id(candidate):
+        raise HTTPException(
+            status_code=400,
+            detail="account_id must be a 12 digit AWS account ID",
+        )
+    if candidate == _PLACEHOLDER_AWS_ACCOUNT_ID:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "account_id must be a real 12 digit AWS account ID, not the "
+                f"{_PLACEHOLDER_AWS_ACCOUNT_ID} placeholder"
+            ),
+        )
+    return candidate
+
+
+def _project_container_port(project: dict[str, Any]) -> int:
+    """Detected Stage 1 port, honouring a project override, else 8000."""
+
+    try:
+        diagnostics = json.loads(project.get("support_diagnostics_json") or "{}")
+    except json.JSONDecodeError:
+        diagnostics = {}
+    for value in (project.get("port_override"), diagnostics.get("port")):
+        try:
+            port = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 65535:
+            return port
+    return 8000
+
+
+def _latest_generated_dockerfile(
+    database: Database, project: dict[str, Any], owner_id: str
+) -> str | None:
+    """Dockerfile produced by the project's newest pipeline run, if any."""
+
+    runs = database.list_project_runs(project["id"], owner_id, is_admin=True, limit=5)
+    for run in runs:
+        for artifact in database.list_artifacts(run["id"], owner_id, is_admin=True):
+            if artifact.get("name") == "Dockerfile" and artifact.get("content"):
+                return str(artifact["content"])
     return None
 
 
@@ -765,6 +811,18 @@ def create_app(
     app.state.clone_repository = clone_repository
     app.state.pr_service = GitHubPRService()
 
+    autoscaler_manager = EcsAutoscalerManager(database, settings)
+    app.state.autoscaler_manager = autoscaler_manager
+    if settings.ecs_autoscaler_enabled:
+
+        @app.on_event("startup")
+        def _start_ecs_autoscaler() -> None:
+            autoscaler_manager.start()
+
+        @app.on_event("shutdown")
+        def _stop_ecs_autoscaler() -> None:
+            autoscaler_manager.stop()
+
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
@@ -973,7 +1031,7 @@ def create_app(
             pending = database.create_pending_aws_onboarding(
                 user["id"], region, external_id
             )
-        cloudforge_account_id = _resolve_cloudforge_account_id(account_id, settings)
+        cloudforge_account_id = _resolve_cloudforge_account_id(account_id)
         return AwsOnboardingOut(
             external_id=pending["external_id"],
             region=region,
@@ -1111,10 +1169,11 @@ def create_app(
         cpu: int | None = Query(default=None, ge=256, le=16384),
         memory: int | None = Query(default=None, ge=512, le=122880),
         desired_count: int = Query(default=1, ge=1, le=10),
-        container_port: int = Query(default=8000, ge=1, le=65535),
+        container_port: int | None = Query(default=None, ge=1, le=65535),
         health_check_path: str = Query(default="/health", min_length=1, max_length=200),
     ) -> dict[str, Any]:
         project = _project_or_404(database, project_id, user)
+        resolved_port = container_port or _project_container_port(project)
         try:
             validate_probe_path(health_check_path)
         except ValueError as exc:
@@ -1138,7 +1197,7 @@ def create_app(
             cpu=resolved_cpu,
             memory=resolved_memory,
             desired_count=desired_count,
-            container_port=container_port,
+            container_port=resolved_port,
             health_check_path=health_check_path,
             environment=iac_config.get("environment", "prod"),
         )
@@ -1188,6 +1247,19 @@ def create_app(
                 if payload.memory is not None
                 else settings.deploy_default_memory,
             )
+        resolved_port = payload.container_port or _project_container_port(project)
+        autoscaling_enabled = (
+            payload.autoscaling_enabled
+            if payload.autoscaling_enabled is not None
+            else True
+        )
+        min_tasks = payload.min_tasks if payload.min_tasks is not None else 1
+        max_tasks = payload.max_tasks if payload.max_tasks is not None else 4
+        if min_tasks > max_tasks:
+            raise HTTPException(
+                status_code=422,
+                detail="min_tasks must be less than or equal to max_tasks",
+            )
         deployment = database.create_deployment(
             project["id"],
             user["id"],
@@ -1197,9 +1269,12 @@ def create_app(
             cpu=cpu,
             memory=memory,
             desired_count=payload.desired_count,
-            container_port=payload.container_port,
+            container_port=resolved_port,
             health_check_path=payload.health_check_path,
             env_vars_json=json.dumps(payload.env_vars, sort_keys=True),
+            autoscaling_enabled=autoscaling_enabled,
+            min_tasks=min_tasks,
+            max_tasks=max_tasks,
         )
         database.log_audit(
             user["id"],
@@ -1215,7 +1290,7 @@ def create_app(
             cpu=cpu,
             memory=memory,
             desired_count=payload.desired_count,
-            container_port=payload.container_port,
+            container_port=resolved_port,
             health_check_path=payload.health_check_path,
             environment=_project_environment(project),
             env_vars=payload.env_vars,
@@ -1260,6 +1335,78 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail="Deployment not found")
         return _deployment_out(row)
+
+    def _autoscaling_out(row: dict[str, Any]) -> DeploymentAutoscalingOut:
+        events = [
+            DeploymentScalingEventOut(**event)
+            for event in database.list_scaling_events(row["id"], limit=50)
+        ]
+        return DeploymentAutoscalingOut(
+            deployment_id=row["id"],
+            enabled=bool(row.get("autoscaling_enabled", 1)),
+            min_tasks=int(row.get("min_tasks", 1)),
+            max_tasks=int(row.get("max_tasks", 4)),
+            interval_sec=settings.ecs_autoscaler_interval_sec,
+            latest=events[0] if events else None,
+            events=events,
+        )
+
+    @app.get(
+        "/api/deployments/{deployment_id}/autoscaling",
+        response_model=DeploymentAutoscalingOut,
+    )
+    def get_deployment_autoscaling(
+        deployment_id: str, user: UserDep
+    ) -> DeploymentAutoscalingOut:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        return _autoscaling_out(row)
+
+    @app.patch(
+        "/api/deployments/{deployment_id}/autoscaling",
+        response_model=DeploymentAutoscalingOut,
+    )
+    def update_deployment_autoscaling(
+        deployment_id: str,
+        payload: DeploymentAutoscalingUpdate,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> DeploymentAutoscalingOut:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        min_tasks = (
+            payload.min_tasks
+            if payload.min_tasks is not None
+            else int(row.get("min_tasks", 1))
+        )
+        max_tasks = (
+            payload.max_tasks
+            if payload.max_tasks is not None
+            else int(row.get("max_tasks", 4))
+        )
+        if min_tasks > max_tasks:
+            raise HTTPException(
+                status_code=422,
+                detail="min_tasks must be less than or equal to max_tasks",
+            )
+        database.update_deployment_autoscaling(
+            deployment_id,
+            enabled=payload.enabled,
+            min_tasks=payload.min_tasks,
+            max_tasks=payload.max_tasks,
+        )
+        updated = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        return _autoscaling_out(updated)
 
     @app.get("/api/deployments/{deployment_id}/files")
     def get_deployment_files(

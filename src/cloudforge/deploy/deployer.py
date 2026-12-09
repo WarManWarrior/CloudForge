@@ -33,6 +33,14 @@ _OUTPUT_KEYS = (
     "ecr_repository_url",
     "ecs_cluster_name",
     "ecs_service_name",
+    "alb_arn_suffix",
+    "target_group_arn_suffix",
+)
+_REQUIRED_OUTPUT_KEYS = (
+    "public_url",
+    "ecr_repository_url",
+    "ecs_cluster_name",
+    "ecs_service_name",
 )
 
 
@@ -58,6 +66,7 @@ class DeploymentRequest:
     workspace_dir: Path | None = None
     validate_external: bool = False
     starter_credit_usd: float = 100.0
+    generated_dockerfile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -172,7 +181,7 @@ class DeploymentRunner:
             log.append("Assuming customer role for teardown.")
             if not (workspace / ".terraform").is_dir():
                 self._terraform(
-                    ["init", "-backend=false", "-input=false", "-no-color"],
+                    ["init", "-input=false", "-no-color"],
                     workspace,
                     env,
                     log,
@@ -307,13 +316,12 @@ class DeploymentRunner:
             raise DeploymentError("The deployment has no AWS role to assume.")
         if request.source_dir is None or not Path(request.source_dir).is_dir():
             raise DeploymentError("The project workspace is not available for image build.")
-        if not (Path(request.source_dir) / "Dockerfile").is_file():
-            raise DeploymentError("The project has no Dockerfile to build.")
+        dockerfile = self._resolve_dockerfile(request)
         credentials = self._assume_role(request)
         env = self._aws_env(request, credentials)
         log.append("Assuming customer role for deployment.")
         self._terraform(
-            ["init", "-backend=false", "-input=false", "-no-color"],
+            ["init", "-input=false", "-no-color"],
             workspace,
             env,
             log,
@@ -334,16 +342,16 @@ class DeploymentRunner:
             "terraform apply",
         )
         outputs = self._terraform_outputs(workspace, env, log)
-        missing = [key for key in _OUTPUT_KEYS if not outputs.get(key)]
+        missing = [key for key in _REQUIRED_OUTPUT_KEYS if not outputs.get(key)]
         if missing:
             raise DeploymentError(
                 "Terraform did not return required outputs: " + ", ".join(missing)
             )
-        self._push_image(request, outputs["ecr_repository_url"], env, log)
+        self._push_image(request, outputs["ecr_repository_url"], env, log, dockerfile)
         self._force_new_deployment(request, outputs, env, log)
         return DeploymentResult(
             status="live",
-            outputs={key: outputs[key] for key in _OUTPUT_KEYS},
+            outputs={key: outputs[key] for key in _OUTPUT_KEYS if key in outputs},
             plan_summary=plan_summary,
             validation=plan_summary.get("validation", {}),
             log=log,
@@ -439,12 +447,29 @@ class DeploymentRunner:
             for key, value in raw.items()
         }
 
+    def _resolve_dockerfile(self, request: DeploymentRequest) -> Path:
+        """Prefer the repository's Dockerfile, then the generated artifact."""
+
+        workspace = Path(request.source_dir or ".")
+        repository_dockerfile = workspace / "Dockerfile"
+        if repository_dockerfile.is_file():
+            return repository_dockerfile
+        if request.generated_dockerfile:
+            generated = workspace / "Dockerfile.cloudforge"
+            generated.write_text(request.generated_dockerfile, encoding="utf-8")
+            return generated
+        raise DeploymentError(
+            "No Dockerfile to build: the repository has no Dockerfile and no "
+            "generated Dockerfile artifact is available. Run the pipeline first."
+        )
+
     def _push_image(
         self,
         request: DeploymentRequest,
         repository_url: str,
         env: dict[str, str],
         log: list[str],
+        dockerfile: Path,
     ) -> None:
         if request.source_dir is None:
             raise DeploymentError("The project workspace is not available.")
@@ -485,6 +510,8 @@ class DeploymentRunner:
                 "build",
                 "--platform",
                 "linux/amd64",
+                "-f",
+                str(dockerfile),
                 "-t",
                 image,
                 str(request.source_dir),

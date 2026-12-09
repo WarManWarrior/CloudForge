@@ -21,4 +21,13 @@ describe("dark-only theme contract", () => {
     expect(tailwindConfig).toMatch(/surface:\s*["']#121820["']/i);
     expect(tailwindConfig).not.toMatch(/(?:white|gray-50|slate-50|zinc-50|stone-50)\s*:/i);
   });
+
+  it("keeps the predictive autoscaler panel on dark tokens", () => {
+    const start = stylesheet.indexOf("Predictive autoscaler panel");
+    expect(start).toBeGreaterThan(-1);
+    const block = stylesheet.slice(start);
+    expect(block).toMatch(/\.autoscaler-card\s*\{/);
+    expect(block).toMatch(/var\(--surface-2\)/);
+    expect(block).not.toMatch(/(?:background|background-color)\s*:\s*(?:white|#fff(?:fff)?)\b/i);
+  });
 });
