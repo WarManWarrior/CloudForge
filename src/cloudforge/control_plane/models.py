@@ -372,7 +372,7 @@ class DeploymentCreate(BaseModel):
     cpu: int | None = Field(default=None, ge=256, le=16384)
     memory: int | None = Field(default=None, ge=512, le=122880)
     desired_count: int = Field(default=1, ge=1, le=10)
-    container_port: int = Field(default=8000, ge=1, le=65535)
+    container_port: int | None = Field(default=None, ge=1, le=65535)
     health_check_path: str = Field(default="/health", min_length=1, max_length=200)
     env_vars: dict[str, str] = Field(default_factory=dict)
 

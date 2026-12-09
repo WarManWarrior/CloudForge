@@ -54,6 +54,7 @@ export function DeployPage() {
   const [accountId, setAccountId] = useState("");
   const [mode, setMode] = useState<DeploymentMode>("dry_run");
   const [desiredCount, setDesiredCount] = useState(1);
+  const [containerPort, setContainerPort] = useState(8000);
   const [healthPath, setHealthPath] = useState("/health");
   const [envRows, setEnvRows] = useState<EnvRow[]>([emptyRow()]);
   const [formError, setFormError] = useState<string | null>(null);
@@ -96,11 +97,25 @@ export function DeployPage() {
   }, [selectedId]);
 
   const deferredHealth = useDeferredValue(healthPath);
+  const detectedPort = useMemo(() => {
+    const candidate = Number(
+      projectQuery.data?.port_override ?? projectQuery.data?.support_diagnostics?.port,
+    );
+    return Number.isInteger(candidate) && candidate >= 1 && candidate <= 65535
+      ? candidate
+      : 8000;
+  }, [projectQuery.data]);
+
+  useEffect(() => {
+    setContainerPort(detectedPort);
+  }, [detectedPort]);
+
   const preflight = useQuery({
-    queryKey: ["deployment-preflight", projectId, desiredCount, deferredHealth],
+    queryKey: ["deployment-preflight", projectId, desiredCount, containerPort, deferredHealth],
     queryFn: () =>
       api.deploymentPreflight(projectId, {
         desired_count: desiredCount,
+        container_port: containerPort,
         health_check_path: deferredHealth || "/health",
       }),
     enabled: Boolean(projectId),
@@ -121,6 +136,7 @@ export function DeployPage() {
         aws_account_id: accountId,
         mode,
         desired_count: desiredCount,
+        container_port: containerPort,
         health_check_path: healthPath,
         env_vars: envObject(envRows).value ?? {},
       }),
@@ -267,6 +283,17 @@ export function DeployPage() {
                     onChange={(event) => setDesiredCount(Math.max(1, Math.min(10, Number(event.target.value) || 1)))}
                   />
                   <small>1–10 Fargate tasks behind one ALB.</small>
+                </label>
+                <label>
+                  <span>Container port</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={containerPort}
+                    onChange={(event) => setContainerPort(Math.max(1, Math.min(65535, Number(event.target.value) || 1)))}
+                  />
+                  <small>Pre-filled from the project analysis; the ALB health check targets this port.</small>
                 </label>
                 <label className="field-wide">
                   <span>Health check path</span>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -453,9 +454,11 @@ def test_runner_live_sequence_uses_temporary_credentials(
     )
     monkeypatch.setattr(runner, "_assume_role", lambda req: {"AWS_ACCESS_KEY_ID": "x"})
     calls: list[str] = []
+    terraform_calls: list[list[str]] = []
 
     def fake_terraform(args, workspace, env, log, label):
         calls.append(label)
+        terraform_calls.append(list(args))
         return type("Result", (), {"returncode": 0})()
     monkeypatch.setattr(runner, "_terraform", fake_terraform)
     monkeypatch.setattr(
@@ -473,7 +476,111 @@ def test_runner_live_sequence_uses_temporary_credentials(
     result = runner.execute(request)
     assert result.status == "live"
     assert calls == ["terraform init", "terraform plan", "terraform apply"]
+    assert terraform_calls[0] == ["init", "-input=false", "-no-color"]
+    assert all("-backend=false" not in args for args in terraform_calls)
     assert result.outputs["ecs_cluster_name"] == "cloudforge-demo"
+
+
+def test_live_build_falls_back_to_the_generated_dockerfile(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    runner = DeploymentRunner()
+    request = DeploymentRequest(
+        deployment_id="d",
+        project_id="p",
+        project_name="demo",
+        aws_region="ap-southeast-2",
+        mode="live",
+        role_arn="arn:aws:iam::123456789012:role/cloudforge-deployer",
+        external_id="cf-ext-" + "a" * 32,
+        source_dir=source,
+        workspace_dir=tmp_path / "tf",
+        generated_dockerfile="FROM scratch\n",
+    )
+    dockerfile = runner._resolve_dockerfile(request)
+    assert dockerfile == source / "Dockerfile.cloudforge"
+    assert dockerfile.read_text(encoding="utf-8") == "FROM scratch\n"
+
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(list(command))
+        return SimpleNamespace(returncode=0, stdout="token", stderr="", output="token")
+
+    monkeypatch.setattr(runner, "_run_command", fake_run)
+    monkeypatch.setattr(deployer_module, "_which", lambda name: f"/usr/bin/{name}")
+    runner._push_image(
+        request,
+        "123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/demo",
+        {},
+        [],
+        dockerfile,
+    )
+    build = next(command for command in commands if "build" in command)
+    assert build[build.index("-f") + 1] == str(dockerfile)
+
+
+def test_repository_dockerfile_wins_over_the_generated_one(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Dockerfile").write_text("FROM repository\n", encoding="utf-8")
+    request = DeploymentRequest(
+        deployment_id="d",
+        project_id="p",
+        project_name="demo",
+        aws_region="ap-southeast-2",
+        mode="live",
+        source_dir=source,
+        generated_dockerfile="FROM generated\n",
+    )
+    assert DeploymentRunner()._resolve_dockerfile(request) == source / "Dockerfile"
+
+
+def test_live_requires_a_dockerfile_somewhere(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    request = DeploymentRequest(
+        deployment_id="d",
+        project_id="p",
+        project_name="demo",
+        aws_region="ap-southeast-2",
+        mode="live",
+        source_dir=source,
+    )
+    with pytest.raises(DeploymentError, match="No Dockerfile"):
+        DeploymentRunner()._resolve_dockerfile(request)
+
+
+def test_compiled_terraform_carries_a_custom_container_port() -> None:
+    bundle = compile_terraform_bundle(
+        project_name="Demo",
+        project_id="project-1",
+        deployment_id="deployment-1",
+        aws_region="us-east-1",
+        cpu=256,
+        memory=512,
+        desired_count=1,
+        container_port=3000,
+        health_check_path="/health",
+    )
+    assert "= 3000" in bundle.files["variables.tf"]
+    assert "var.container_port" in bundle.files["main.tf"]
+
+
+def test_project_container_port_uses_detection_and_override() -> None:
+    from cloudforge.control_plane.app import _project_container_port
+
+    assert _project_container_port({"support_diagnostics_json": '{"port": 3000}'}) == 3000
+    assert (
+        _project_container_port(
+            {"port_override": 8080, "support_diagnostics_json": '{"port": 3000}'}
+        )
+        == 8080
+    )
+    assert _project_container_port({}) == 8000
+    assert _project_container_port({"support_diagnostics_json": "not-json"}) == 8000
 
 
 def test_runner_live_failure_is_redacted(tmp_path: Path, monkeypatch) -> None:

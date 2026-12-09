@@ -1291,8 +1291,13 @@ def _cfn_multi_constructor(loader, tag_suffix, node):
 _CfnLoader.add_multi_constructor("!", _cfn_multi_constructor)
 
 
-def _aws_onboarding(client: TestClient, region: str = "ap-southeast-2") -> dict:
-    response = client.get(f"/api/aws/onboarding?region={region}")
+def _aws_onboarding(
+    client: TestClient, region: str = "ap-southeast-2", account_id: str | None = None
+) -> dict:
+    query = f"region={region}"
+    if account_id is not None:
+        query += f"&account_id={account_id}"
+    response = client.get(f"/api/aws/onboarding?{query}")
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -1335,6 +1340,17 @@ def test_byo_aws_cloudformation_template_is_valid_and_scoped() -> None:
     }
     assert template["Outputs"]["AwsAccountId"]["Value"] == {"!Ref": "AWS::AccountId"}
     assert "cloudforge-*" in json.dumps(role["Properties"]["Policies"])
+    statements = {
+        item["Sid"]: item
+        for item in role["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    }
+    metrics = statements["CloudWatchMetricsReadOnly"]
+    assert metrics["Effect"] == "Allow"
+    assert set(metrics["Action"]) == {
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics",
+    }
+    assert metrics["Resource"] == "*"
 
 
 def test_byo_aws_onboarding_builds_quick_create_url_and_serves_template(
@@ -1343,11 +1359,10 @@ def test_byo_aws_onboarding_builds_quick_create_url_and_serves_template(
     client, _app, _db, settings = build_client(
         tmp_path,
         aws_verify_mode="mock",
-        aws_account_id="227214487304",
         cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
     )
     login(client, "alice")
-    body = _aws_onboarding(client)
+    body = _aws_onboarding(client, account_id="227214487304")
     assert re.fullmatch(r"cf-ext-[0-9a-f]{32}", body["external_id"])
     assert body["cloudforge_account_id"] == "227214487304"
     assert body["template_url"] == "/api/aws/cloudformation-template"
@@ -1396,30 +1411,40 @@ def test_byo_aws_onboarding_requires_a_real_account_id(tmp_path: Path) -> None:
     assert "param_CloudForgeAccountId=227214487304" in payload["quick_create_url"]
     assert payload["external_id"] == unset["external_id"]
 
+    pasted = client.get(
+        "/api/aws/onboarding?region=ap-southeast-2&account_id=2272-1448-7304"
+    )
+    assert pasted.status_code == 200, pasted.text
+    assert pasted.json()["cloudforge_account_id"] == "227214487304"
+
     placeholder = client.get(
         "/api/aws/onboarding?region=ap-southeast-2&account_id=123456789012"
     )
     assert placeholder.status_code == 400
     assert "placeholder" in placeholder.json()["detail"]
 
-    for malformed in ("12345", "12345678901a", "1234-5678-9012"):
+    for malformed in ("12345", "12345678901a"):
         rejected = client.get(
             f"/api/aws/onboarding?region=ap-southeast-2&account_id={malformed}"
         )
         assert rejected.status_code == 400, malformed
 
 
-def test_byo_aws_onboarding_ignores_placeholder_env(tmp_path: Path) -> None:
+def test_byo_aws_onboarding_ignores_environment_account_id(tmp_path: Path) -> None:
     client, _app, _db, _settings = build_client(
         tmp_path,
         aws_verify_mode="mock",
-        aws_account_id="123456789012",
+        aws_account_id="227214487304",
         cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
     )
     login(client, "alice")
-    body = _aws_onboarding(client)
-    assert body["cloudforge_account_id"] is None
-    assert body["quick_create_url"] is None
+    unset = _aws_onboarding(client)
+    assert unset["cloudforge_account_id"] is None
+    assert unset["quick_create_url"] is None
+
+    typed = _aws_onboarding(client, account_id="300111222333")
+    assert typed["cloudforge_account_id"] == "300111222333"
+    assert "param_CloudForgeAccountId=300111222333" in typed["quick_create_url"]
 
 
 def test_byo_aws_account_rejects_malformed_arn_and_region(tmp_path: Path) -> None:

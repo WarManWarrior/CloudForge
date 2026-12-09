@@ -47,18 +47,16 @@ const connected: AwsAccount = {
 };
 
 /**
- * Mirrors `GET /api/aws/onboarding`: the backend never invents an account ID.
- * `configured` stands in for `CLOUDFORGE_AWS_ACCOUNT_ID`; a typed `account_id`
- * always wins, and with neither present both account fields are null.
+ * Mirrors `GET /api/aws/onboarding`: the backend only echoes a user-supplied
+ * `account_id`; an omitted parameter always yields nulls (no env fallback).
  */
 function onboardingResponse(
   path: string,
-  configured: string | null,
   templateUrl: string = S3_TEMPLATE_URL,
 ): AwsOnboarding {
   const url = new URL(path, "http://localhost");
   const region = url.searchParams.get("region") ?? onboarding.region;
-  const accountId = url.searchParams.get("account_id") ?? configured;
+  const accountId = url.searchParams.get("account_id");
   if (!accountId) {
     return { ...onboarding, region, cloudforge_account_id: null, quick_create_url: null };
   }
@@ -94,16 +92,22 @@ describe("AWS connection studio", () => {
     renderAws(async (input) => {
       const path = String(input);
       calls.push(path);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, ACCOUNT_ID));
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path));
       if (path === "/api/aws/accounts") return jsonResponse([]);
       return jsonResponse({});
     });
 
     expect(await screen.findByText(EXTERNAL_ID)).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByLabelText(/AWS Account ID/i)).toHaveValue(ACCOUNT_ID));
-
+    const field = screen.getByLabelText(/AWS Account ID/i);
+    expect(field).toHaveValue("");
+    await userEvent.type(field, ACCOUNT_ID);
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /Launch AWS CloudFormation Stack/i })).toHaveAttribute(
+        "href",
+        quickCreateUrl("ap-southeast-2", ACCOUNT_ID, S3_TEMPLATE_URL),
+      ),
+    );
     const launch = screen.getByRole("link", { name: /Launch AWS CloudFormation Stack/i });
-    expect(launch).toHaveAttribute("href", quickCreateUrl("ap-southeast-2", ACCOUNT_ID, S3_TEMPLATE_URL));
     expect(launch).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByRole("link", { name: /Download YAML/i })).toHaveAttribute("href", "/api/aws/cloudformation-template");
 
@@ -134,7 +138,7 @@ describe("AWS connection studio", () => {
     renderAws(async (input) => {
       const path = String(input);
       calls.push(path);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, null));
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path));
       if (path === "/api/aws/accounts") return jsonResponse([]);
       return jsonResponse({});
     });
@@ -164,7 +168,7 @@ describe("AWS connection studio", () => {
   it("rejects short and placeholder account IDs without enabling the launch link", async () => {
     renderAws(async (input) => {
       const path = String(input);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, null));
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path));
       if (path === "/api/aws/accounts") return jsonResponse([]);
       return jsonResponse({});
     });
@@ -185,7 +189,7 @@ describe("AWS connection studio", () => {
     let saved = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, ACCOUNT_ID));
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path));
       if (path === "/api/aws/accounts" && init?.method !== "POST") return jsonResponse(saved ? [connected] : []);
       if (path === "/api/aws/accounts" && init?.method === "POST") {
         expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("csrf-test");
@@ -222,7 +226,7 @@ describe("AWS connection studio", () => {
     let disconnected = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, ACCOUNT_ID));
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path));
       if (path === "/api/aws/accounts" && init?.method !== "POST") {
         return jsonResponse(disconnected ? [] : [connected]);
       }
@@ -260,7 +264,7 @@ describe("AWS connection studio", () => {
   it("renders account loading errors and empty state", async () => {
     renderAws(async (input) => {
       const path = String(input);
-      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path, ACCOUNT_ID));
+      if (path.startsWith("/api/aws/onboarding")) return jsonResponse(onboardingResponse(path));
       if (path === "/api/aws/accounts") return jsonResponse([]);
       return jsonResponse({});
     });
@@ -271,12 +275,14 @@ describe("AWS connection studio", () => {
     renderAws(async (input) => {
       const path = String(input);
       if (path.startsWith("/api/aws/onboarding")) {
-        return jsonResponse(onboardingResponse(path, ACCOUNT_ID, RAW_TEMPLATE_URL));
+        return jsonResponse(onboardingResponse(path, RAW_TEMPLATE_URL));
       }
       if (path === "/api/aws/accounts") return jsonResponse([]);
       return jsonResponse({});
     });
 
+    const field = await screen.findByLabelText(/AWS Account ID/i);
+    await userEvent.type(field, ACCOUNT_ID);
     expect(await screen.findByText(/only opens template URLs hosted on S3/i)).toBeInTheDocument();
     expect(
       screen.queryByRole("link", { name: /Launch AWS CloudFormation Stack/i }),

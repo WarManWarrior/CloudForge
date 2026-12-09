@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -119,11 +119,14 @@ function setupDeploy({
   accounts = [awsAccount],
   initialDeployments = [] as Deployment[],
   failPreflight = false,
+  projectOverride,
 }: {
   accounts?: AwsAccount[];
   initialDeployments?: Deployment[];
   failPreflight?: boolean;
+  projectOverride?: Project;
 } = {}) {
+  const activeProject = projectOverride ?? project;
   let deployments = [...initialDeployments];
   const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -132,7 +135,7 @@ function setupDeploy({
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
     calls.push({ path, method, body });
 
-    if (path === `/api/projects/${project.id}`) return jsonResponse(project);
+    if (path === `/api/projects/${project.id}`) return jsonResponse(activeProject);
     if (path === "/api/aws/accounts") return jsonResponse(accounts);
     if (path.startsWith(`/api/projects/${project.id}/deployments/preflight`)) {
       if (failPreflight) return jsonResponse({ detail: "preflight unavailable" }, 503);
@@ -248,17 +251,53 @@ describe("Deploy Studio", () => {
       aws_account_id: "aws-1",
       mode: "dry_run",
       desired_count: 1,
+      container_port: 8000,
       health_check_path: "/health",
       env_vars: { LOG_LEVEL: "info" },
     });
+  });
+
+  it("pre-fills the detected container port, refetches preflight, and submits an edit", async () => {
+    const detectedProject: Project = {
+      ...project,
+      support_diagnostics: {
+        ...project.compatibility,
+        supported: true,
+        framework: "express",
+        candidates: [],
+        needs_selection: false,
+        reason: null,
+        port: 3000,
+      },
+    };
+    const { calls } = setupDeploy({ projectOverride: detectedProject });
+
+    const portInput = await screen.findByLabelText(/Container port/i);
+    await waitFor(() => expect(portInput).toHaveValue(3000));
+    await waitFor(() =>
+      expect(
+        calls.some((call) => call.path.includes("container_port=3000")),
+      ).toBe(true),
+    );
+
+    fireEvent.change(portInput, { target: { value: "8080" } });
+    expect(portInput).toHaveValue(8080);
+    await waitFor(() =>
+      expect(
+        calls.some((call) => call.path.includes("container_port=8080")),
+      ).toBe(true),
+    );    await userEvent.click(screen.getByRole("button", { name: /Run preflight/i }));
+    const createCall = calls.find((call) => call.method === "POST" && call.path.endsWith("/deployments"));
+    expect(createCall?.body).toMatchObject({ container_port: 8080 });
   });
 
   it("updates mode/count/health path and rejects malformed env keys before submit", async () => {
     const { calls } = setupDeploy();
     await screen.findByRole("heading", { name: "Pre-flight summary" });
     await userEvent.selectOptions(screen.getAllByRole("combobox")[1], "live");
-    await userEvent.clear(screen.getByRole("spinbutton"));
-    await userEvent.type(screen.getByRole("spinbutton"), "3");
+    const desiredInput = screen.getByLabelText(/Desired task count/i);
+    await userEvent.clear(desiredInput);
+    await userEvent.type(desiredInput, "3");
     await userEvent.clear(document.querySelector<HTMLInputElement>('input[maxlength="200"]')!);
     await userEvent.type(document.querySelector<HTMLInputElement>('input[maxlength="200"]')!, "healthz");
     await userEvent.click(screen.getByRole("button", { name: /Add key/i }));

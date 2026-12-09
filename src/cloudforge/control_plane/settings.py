@@ -100,6 +100,7 @@ class Settings(BaseModel):
     bedrock_region: str | None = None
     bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20240620-v1:0"
     admission_token: SecretStr | None = None
+    # Deprecated: the onboarding studio takes the account ID from the user.
     aws_account_id: str = Field(default="", pattern=r"^(?:\d{12})?$")
     cfn_template_url: str = (
         "https://raw.githubusercontent.com/WarManWarrior/CloudForge/main/"
@@ -187,7 +188,7 @@ class Settings(BaseModel):
             ).rstrip("/"),
             runner_token=_env_secret("CLOUDFORGE_RUNNER_TOKEN"),
             runner_mode=os.getenv("CLOUDFORGE_RUNNER_MODE", "simulation").strip().lower(),
-            research_ui=_env_bool("CLOUDFORGE_ENABLE_RESEARCH_UI", env != "production"),
+            research_ui=_env_bool("CLOUDFORGE_ENABLE_RESEARCH_UI", True),
             sandbox_builder=os.getenv(
                 "CLOUDFORGE_SANDBOX_BUILDER", "rootless_buildkit"
             ).strip().lower(),
