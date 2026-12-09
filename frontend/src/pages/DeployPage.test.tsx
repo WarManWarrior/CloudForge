@@ -1,9 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AwsAccount, Deployment, PreflightSummary, Project } from "../api/types";
+import type {
+  AwsAccount,
+  Deployment,
+  DeploymentAutoscaling,
+  DeploymentScalingEvent,
+  PreflightSummary,
+  Project,
+} from "../api/types";
 import { DeployPage } from "./DeployPage";
 import { jsonResponse } from "../test/helpers";
 
@@ -72,6 +79,9 @@ function makeDeployment(overrides: Partial<Deployment> = {}): Deployment {
     container_port: 8000,
     health_check_path: "/health",
     env_vars: {},
+    autoscaling_enabled: true,
+    min_tasks: 1,
+    max_tasks: 4,
     plan_summary: {
       mode: "dry_run",
       env_var_keys: [],
@@ -120,14 +130,26 @@ function setupDeploy({
   initialDeployments = [] as Deployment[],
   failPreflight = false,
   projectOverride,
+  autoscalingOverride,
 }: {
   accounts?: AwsAccount[];
   initialDeployments?: Deployment[];
   failPreflight?: boolean;
   projectOverride?: Project;
+  autoscalingOverride?: Partial<DeploymentAutoscaling>;
 } = {}) {
   const activeProject = projectOverride ?? project;
   let deployments = [...initialDeployments];
+  let autoscaling: DeploymentAutoscaling = {
+    deployment_id: "deployment-1234",
+    enabled: true,
+    min_tasks: 1,
+    max_tasks: 4,
+    interval_sec: 60,
+    latest: null,
+    events: [],
+    ...autoscalingOverride,
+  };
   const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
@@ -170,6 +192,13 @@ function setupDeploy({
         name_prefix: "cloudforge-ledger-12345678",
         files: generatedFiles,
       });
+    }
+    if (path.endsWith("/autoscaling") && method === "GET") {
+      return jsonResponse(autoscaling);
+    }
+    if (path.endsWith("/autoscaling") && method === "PATCH") {
+      autoscaling = { ...autoscaling, ...(body ?? {}) } as DeploymentAutoscaling;
+      return jsonResponse(autoscaling);
     }
     if (path.endsWith("/destroy") && method === "POST") {
       const destroyed = makeDeployment({
@@ -252,9 +281,64 @@ describe("Deploy Studio", () => {
       mode: "dry_run",
       desired_count: 1,
       container_port: 8000,
+      autoscaling_enabled: true,
+      min_tasks: 1,
+      max_tasks: 4,
       health_check_path: "/health",
       env_vars: { LOG_LEVEL: "info" },
     });
+  });
+
+  it("renders the predictive autoscaler panel and pauses it", async () => {
+    const live = makeDeployment({ mode: "live", status: "live" });
+    const event: DeploymentScalingEvent = {
+      id: "event-1",
+      deployment_id: live.id,
+      timestamp: "2026-12-09T10:00:00Z",
+      observed_cpu_pct: 82.5,
+      observed_mem_pct: 41.2,
+      observed_rps: 12.5,
+      forecast_load: 91.0,
+      previous_tasks: 1,
+      desired_tasks: 2,
+      action: "scale_out",
+      reason: "Holt scale_up on cpu",
+    };
+    const { calls } = setupDeploy({
+      initialDeployments: [live],
+      autoscalingOverride: { latest: event, events: [event] },
+    });
+
+    const panel = await screen.findByRole("region", { name: "Holt + EWMA control loop" });
+    expect(within(panel).getByText("Active")).toBeInTheDocument();
+    expect(await within(panel).findByText("82.5%")).toBeInTheDocument();
+    expect(await within(panel).findByText("12.50")).toBeInTheDocument();
+    expect(await within(panel).findByText("91.0%")).toBeInTheDocument();
+    expect(within(panel).getAllByText("scale out").length).toBeGreaterThan(0);
+    const replicas = panel.querySelector(".event-replicas")?.textContent ?? "";
+    expect(replicas).toMatch(/1\D+2/);
+    expect(
+      await within(panel).findByText(/Holt scale_up on cpu/),
+    ).toBeInTheDocument();
+
+    await userEvent.click(within(panel).getByRole("button", { name: "Pause autoscaling" }));
+    await waitFor(() => {
+      const patch = calls.find(
+        (call) => call.method === "PATCH" && call.path.endsWith("/autoscaling"),
+      );
+      expect(patch?.body).toEqual({ enabled: false });
+    });
+    expect(await within(panel).findByText("Paused")).toBeInTheDocument();
+  });
+
+  it("marks dry-run deployments with a Dry Run autoscaler status and no controls", async () => {
+    setupDeploy({ initialDeployments: [makeDeployment()] });
+
+    const panel = await screen.findByRole("region", { name: "Holt + EWMA control loop" });
+    expect(within(panel).getByText("Dry Run")).toBeInTheDocument();
+    expect(
+      within(panel).queryByRole("button", { name: /autoscaling/i }),
+    ).not.toBeInTheDocument();
   });
 
   it("pre-fills the detected container port, refetches preflight, and submits an edit", async () => {

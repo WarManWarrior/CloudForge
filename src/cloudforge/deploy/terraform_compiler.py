@@ -685,6 +685,16 @@ def compile_terraform_bundle(
           description = "ECS service name."
           value       = aws_ecs_service.app.name
         }
+
+        output "alb_arn_suffix" {
+          description = "ALB ARN suffix used for CloudWatch dimensions."
+          value       = aws_lb.app.arn_suffix
+        }
+
+        output "target_group_arn_suffix" {
+          description = "Target group ARN suffix used for CloudWatch dimensions."
+          value       = aws_lb_target_group.app.arn_suffix
+        }
         """
     )
 

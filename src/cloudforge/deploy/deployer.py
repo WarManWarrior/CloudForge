@@ -33,6 +33,14 @@ _OUTPUT_KEYS = (
     "ecr_repository_url",
     "ecs_cluster_name",
     "ecs_service_name",
+    "alb_arn_suffix",
+    "target_group_arn_suffix",
+)
+_REQUIRED_OUTPUT_KEYS = (
+    "public_url",
+    "ecr_repository_url",
+    "ecs_cluster_name",
+    "ecs_service_name",
 )
 
 
@@ -334,7 +342,7 @@ class DeploymentRunner:
             "terraform apply",
         )
         outputs = self._terraform_outputs(workspace, env, log)
-        missing = [key for key in _OUTPUT_KEYS if not outputs.get(key)]
+        missing = [key for key in _REQUIRED_OUTPUT_KEYS if not outputs.get(key)]
         if missing:
             raise DeploymentError(
                 "Terraform did not return required outputs: " + ", ".join(missing)
@@ -343,7 +351,7 @@ class DeploymentRunner:
         self._force_new_deployment(request, outputs, env, log)
         return DeploymentResult(
             status="live",
-            outputs={key: outputs[key] for key in _OUTPUT_KEYS},
+            outputs={key: outputs[key] for key in _OUTPUT_KEYS if key in outputs},
             plan_summary=plan_summary,
             validation=plan_summary.get("validation", {}),
             log=log,

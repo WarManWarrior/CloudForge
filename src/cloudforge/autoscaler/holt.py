@@ -65,10 +65,27 @@ def step_holt_controller(
 ) -> tuple[RuntimeAutoscalerState, ScalingDecision]:
     """Execute one tau-tick of the 2-tick warmup Holt + first-binding controller."""
     cfg = config or AutoscalerConfig()
+    l_cpu_obs, l_mem_obs = compute_effective_demand(window, w_cpu_cal, w_mem_cal, cfg)
+    return step_holt_from_demand(state, l_cpu_obs, l_mem_obs, cfg, now_ts)
+
+
+def step_holt_from_demand(
+    state: RuntimeAutoscalerState,
+    l_cpu_obs: float,
+    l_mem_obs: float,
+    config: AutoscalerConfig | None = None,
+    now_ts: float = 0.0,
+) -> tuple[RuntimeAutoscalerState, ScalingDecision]:
+    """Advance Holt with directly observed demand.
+
+    Kubernetes derives ``l_*_obs`` from per-route rates; AWS ECS derives it from
+    CloudWatch utilisation. Both then share the identical warmup, trend, forecast,
+    first-binding and cooldown logic below.
+    """
+    cfg = config or AutoscalerConfig()
     if state.c_max_cpu_cores <= 0.0 or state.c_max_mem_bytes <= 0:
         raise ValueError("Capacities C_max,cpu and C_max,mem must be strictly positive")
 
-    l_cpu_obs, l_mem_obs = compute_effective_demand(window, w_cpu_cal, w_mem_cal, cfg)
     tick = state.tick + 1
 
     # Q-03: 2-tick explicit warmup (t=1 level init, t=2 explicit trend init).

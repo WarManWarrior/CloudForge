@@ -27,6 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from cloudforge.control_plane.autoscaler_manager import EcsAutoscalerManager
 from cloudforge.control_plane.aws_verifier import AwsConnectionVerifier
 from cloudforge.control_plane.chat import ChatProvider, build_provider
 from cloudforge.control_plane.db import Database, utcnow_iso
@@ -41,8 +42,11 @@ from cloudforge.control_plane.models import (
     ChatReplyOut,
     ChatSessionCreate,
     ChatSessionOut,
+    DeploymentAutoscalingOut,
+    DeploymentAutoscalingUpdate,
     DeploymentCreate,
     DeploymentOut,
+    DeploymentScalingEventOut,
     LoginRequest,
     PRCreateOut,
     PRCreateRequest,
@@ -216,6 +220,9 @@ def _deployment_out(row: dict[str, Any]) -> DeploymentOut:
         container_port=row["container_port"],
         health_check_path=row["health_check_path"],
         env_vars=env_vars if isinstance(env_vars, dict) else {},
+        autoscaling_enabled=bool(row.get("autoscaling_enabled", 1)),
+        min_tasks=int(row.get("min_tasks", 1)),
+        max_tasks=int(row.get("max_tasks", 4)),
         plan_summary=plan_summary,
         outputs=outputs,
         logs=[str(line) for line in logs],
@@ -804,6 +811,18 @@ def create_app(
     app.state.clone_repository = clone_repository
     app.state.pr_service = GitHubPRService()
 
+    autoscaler_manager = EcsAutoscalerManager(database, settings)
+    app.state.autoscaler_manager = autoscaler_manager
+    if settings.ecs_autoscaler_enabled:
+
+        @app.on_event("startup")
+        def _start_ecs_autoscaler() -> None:
+            autoscaler_manager.start()
+
+        @app.on_event("shutdown")
+        def _stop_ecs_autoscaler() -> None:
+            autoscaler_manager.stop()
+
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
@@ -1229,6 +1248,18 @@ def create_app(
                 else settings.deploy_default_memory,
             )
         resolved_port = payload.container_port or _project_container_port(project)
+        autoscaling_enabled = (
+            payload.autoscaling_enabled
+            if payload.autoscaling_enabled is not None
+            else True
+        )
+        min_tasks = payload.min_tasks if payload.min_tasks is not None else 1
+        max_tasks = payload.max_tasks if payload.max_tasks is not None else 4
+        if min_tasks > max_tasks:
+            raise HTTPException(
+                status_code=422,
+                detail="min_tasks must be less than or equal to max_tasks",
+            )
         deployment = database.create_deployment(
             project["id"],
             user["id"],
@@ -1241,6 +1272,9 @@ def create_app(
             container_port=resolved_port,
             health_check_path=payload.health_check_path,
             env_vars_json=json.dumps(payload.env_vars, sort_keys=True),
+            autoscaling_enabled=autoscaling_enabled,
+            min_tasks=min_tasks,
+            max_tasks=max_tasks,
         )
         database.log_audit(
             user["id"],
@@ -1301,6 +1335,78 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail="Deployment not found")
         return _deployment_out(row)
+
+    def _autoscaling_out(row: dict[str, Any]) -> DeploymentAutoscalingOut:
+        events = [
+            DeploymentScalingEventOut(**event)
+            for event in database.list_scaling_events(row["id"], limit=50)
+        ]
+        return DeploymentAutoscalingOut(
+            deployment_id=row["id"],
+            enabled=bool(row.get("autoscaling_enabled", 1)),
+            min_tasks=int(row.get("min_tasks", 1)),
+            max_tasks=int(row.get("max_tasks", 4)),
+            interval_sec=settings.ecs_autoscaler_interval_sec,
+            latest=events[0] if events else None,
+            events=events,
+        )
+
+    @app.get(
+        "/api/deployments/{deployment_id}/autoscaling",
+        response_model=DeploymentAutoscalingOut,
+    )
+    def get_deployment_autoscaling(
+        deployment_id: str, user: UserDep
+    ) -> DeploymentAutoscalingOut:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        return _autoscaling_out(row)
+
+    @app.patch(
+        "/api/deployments/{deployment_id}/autoscaling",
+        response_model=DeploymentAutoscalingOut,
+    )
+    def update_deployment_autoscaling(
+        deployment_id: str,
+        payload: DeploymentAutoscalingUpdate,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> DeploymentAutoscalingOut:
+        row = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        min_tasks = (
+            payload.min_tasks
+            if payload.min_tasks is not None
+            else int(row.get("min_tasks", 1))
+        )
+        max_tasks = (
+            payload.max_tasks
+            if payload.max_tasks is not None
+            else int(row.get("max_tasks", 4))
+        )
+        if min_tasks > max_tasks:
+            raise HTTPException(
+                status_code=422,
+                detail="min_tasks must be less than or equal to max_tasks",
+            )
+        database.update_deployment_autoscaling(
+            deployment_id,
+            enabled=payload.enabled,
+            min_tasks=payload.min_tasks,
+            max_tasks=payload.max_tasks,
+        )
+        updated = database.get_deployment(
+            deployment_id, user["id"], is_admin=_is_admin(user)
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        return _autoscaling_out(updated)
 
     @app.get("/api/deployments/{deployment_id}/files")
     def get_deployment_files(

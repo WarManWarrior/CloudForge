@@ -226,6 +226,8 @@ def test_terraform_bundle_is_deterministic_and_complete() -> None:
         'output "ecr_repository_url"',
         'output "ecs_cluster_name"',
         'output "ecs_service_name"',
+        'output "alb_arn_suffix"',
+        'output "target_group_arn_suffix"',
     ):
         assert output in first.files["outputs.tf"]
     assert first.cpu == 256
@@ -914,3 +916,99 @@ def test_deployment_plan_summary_serializes_to_json(tmp_path: Path) -> None:
     )
     assert response.status_code == 202, response.text
     json.dumps(response.json()["plan_summary"])
+
+
+def _live_deployment(
+    client: TestClient, headers: dict[str, str], **payload: Any
+) -> dict:
+    account = connect_aws(client, headers)
+    project = make_project(client, headers)
+    body: dict[str, Any] = {"aws_account_id": account["id"], "mode": "live"}
+    body.update(payload)
+    response = client.post(
+        f"/api/projects/{project['id']}/deployments",
+        json=body,
+        headers=headers,
+    )
+    assert response.status_code == 202, response.text
+    return response.json()
+
+
+def test_deployment_autoscaling_defaults_and_preferences(tmp_path: Path) -> None:
+    client, _runner, _db, _settings = build_client(
+        tmp_path, aws_verify_mode="mock", deploy_mode="live"
+    )
+    headers = login(client, "alice")
+    deployment = _live_deployment(client, headers)
+
+    response = client.get(f"/api/deployments/{deployment['id']}/autoscaling")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["deployment_id"] == deployment["id"]
+    assert body["enabled"] is True
+    assert body["min_tasks"] == 1
+    assert body["max_tasks"] == 4
+    assert body["interval_sec"] == 60
+    assert body["latest"] is None
+    assert body["events"] == []
+
+    custom = _live_deployment(
+        client, headers, autoscaling_enabled=False, min_tasks=2, max_tasks=6
+    )
+    assert custom["autoscaling_enabled"] is False
+    assert custom["min_tasks"] == 2
+    assert custom["max_tasks"] == 6
+
+
+def test_deployment_autoscaling_patch_validates_bounds_and_csrf(tmp_path: Path) -> None:
+    client, _runner, _db, _settings = build_client(
+        tmp_path, aws_verify_mode="mock", deploy_mode="live"
+    )
+    headers = login(client, "alice")
+    deployment = _live_deployment(client, headers)
+    url = f"/api/deployments/{deployment['id']}/autoscaling"
+
+    patched = client.patch(
+        url,
+        json={"enabled": False, "min_tasks": 2, "max_tasks": 5},
+        headers=headers,
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["enabled"] is False
+    assert patched.json()["min_tasks"] == 2
+    assert patched.json()["max_tasks"] == 5
+    assert client.get(url).json()["enabled"] is False
+
+    inverted = client.patch(
+        url, json={"min_tasks": 5, "max_tasks": 2}, headers=headers
+    )
+    assert inverted.status_code == 422
+
+    out_of_range = client.patch(url, json={"max_tasks": 11}, headers=headers)
+    assert out_of_range.status_code == 422
+
+    no_csrf = client.patch(url, json={"enabled": True})
+    assert no_csrf.status_code == 403
+
+    invalid_post = client.post(
+        f"/api/projects/{deployment['project_id']}/deployments",
+        json={
+            "aws_account_id": deployment["aws_account_id"],
+            "min_tasks": 4,
+            "max_tasks": 2,
+        },
+        headers=headers,
+    )
+    assert invalid_post.status_code == 422
+
+
+def test_deployment_autoscaling_is_owner_scoped(tmp_path: Path) -> None:
+    client, _runner, _db, _settings = build_client(
+        tmp_path, aws_verify_mode="mock", deploy_mode="live"
+    )
+    headers = login(client, "alice")
+    deployment = _live_deployment(client, headers)
+
+    login(client, "bob")
+    response = client.get(f"/api/deployments/{deployment['id']}/autoscaling")
+    assert response.status_code == 404

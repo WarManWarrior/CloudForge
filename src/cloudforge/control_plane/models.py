@@ -375,6 +375,19 @@ class DeploymentCreate(BaseModel):
     container_port: int | None = Field(default=None, ge=1, le=65535)
     health_check_path: str = Field(default="/health", min_length=1, max_length=200)
     env_vars: dict[str, str] = Field(default_factory=dict)
+    autoscaling_enabled: bool | None = None
+    min_tasks: int | None = Field(default=None, ge=1, le=10)
+    max_tasks: int | None = Field(default=None, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def _validate_task_bounds(self) -> DeploymentCreate:
+        if (
+            self.min_tasks is not None
+            and self.max_tasks is not None
+            and self.min_tasks > self.max_tasks
+        ):
+            raise ValueError("min_tasks must be less than or equal to max_tasks")
+        return self
 
     @model_validator(mode="after")
     def _validate_paths(self) -> DeploymentCreate:
@@ -406,6 +419,9 @@ class DeploymentOut(BaseModel):
     container_port: int
     health_check_path: str
     env_vars: dict[str, str] = Field(default_factory=dict)
+    autoscaling_enabled: bool = True
+    min_tasks: int = 1
+    max_tasks: int = 4
     plan_summary: dict[str, Any] = Field(default_factory=dict)
     outputs: dict[str, str] = Field(default_factory=dict)
     logs: list[str] = Field(default_factory=list)
@@ -415,6 +431,36 @@ class DeploymentOut(BaseModel):
     updated_at: str
     started_at: str | None = None
     completed_at: str | None = None
+
+
+class DeploymentScalingEventOut(BaseModel):
+    id: str
+    deployment_id: str
+    timestamp: str
+    observed_cpu_pct: float | None = None
+    observed_mem_pct: float | None = None
+    observed_rps: float | None = None
+    forecast_load: float | None = None
+    previous_tasks: int
+    desired_tasks: int
+    action: Literal["scale_out", "scale_in", "hold", "error"]
+    reason: str = ""
+
+
+class DeploymentAutoscalingOut(BaseModel):
+    deployment_id: str
+    enabled: bool
+    min_tasks: int
+    max_tasks: int
+    interval_sec: int
+    latest: DeploymentScalingEventOut | None = None
+    events: list[DeploymentScalingEventOut] = Field(default_factory=list)
+
+
+class DeploymentAutoscalingUpdate(BaseModel):
+    enabled: bool | None = None
+    min_tasks: int | None = Field(default=None, ge=1, le=10)
+    max_tasks: int | None = Field(default=None, ge=1, le=10)
 
 
 class AdminUserUpdate(BaseModel):

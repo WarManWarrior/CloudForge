@@ -19,6 +19,9 @@ venv/
 *.sqlite3
 *.db
 
+# Local runtime workspaces (Terraform state must never be committed)
+var/deployments/
+
 # OS / editors
 .DS_Store
 Thumbs.db

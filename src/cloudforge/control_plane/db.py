@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS deployments (
     logs_json TEXT NOT NULL DEFAULT '[]',
     error_message TEXT,
     last_event TEXT NOT NULL DEFAULT '',
+    autoscaling_enabled INTEGER NOT NULL DEFAULT 1,
+    min_tasks INTEGER NOT NULL DEFAULT 1,
+    max_tasks INTEGER NOT NULL DEFAULT 4,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     started_at TEXT,
@@ -90,6 +93,24 @@ CREATE TABLE IF NOT EXISTS deployments (
 CREATE INDEX IF NOT EXISTS idx_deployments_owner ON deployments(owner_id);
 CREATE INDEX IF NOT EXISTS idx_deployments_project ON deployments(project_id);
 CREATE INDEX IF NOT EXISTS idx_deployments_aws_account ON deployments(aws_account_id);
+
+CREATE TABLE IF NOT EXISTS deployment_scaling_events (
+    id TEXT PRIMARY KEY,
+    deployment_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    observed_cpu_pct REAL,
+    observed_mem_pct REAL,
+    observed_rps REAL,
+    forecast_load REAL,
+    previous_tasks INTEGER NOT NULL,
+    desired_tasks INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('scale_out', 'scale_in', 'hold', 'error')),
+    reason TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_scaling_events_deployment
+    ON deployment_scaling_events(deployment_id, timestamp);
 
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
@@ -336,6 +357,18 @@ class Database:
             )
             self._ensure_column(
                 conn, "deployments", "logs_json", "TEXT NOT NULL DEFAULT '[]'"
+            )
+            self._ensure_column(
+                conn,
+                "deployments",
+                "autoscaling_enabled",
+                "INTEGER NOT NULL DEFAULT 1",
+            )
+            self._ensure_column(
+                conn, "deployments", "min_tasks", "INTEGER NOT NULL DEFAULT 1"
+            )
+            self._ensure_column(
+                conn, "deployments", "max_tasks", "INTEGER NOT NULL DEFAULT 4"
             )
         try:
             self.path.chmod(0o600)
@@ -687,6 +720,9 @@ class Database:
         status: str = "queued",
         last_event: str = "Deployment queued.",
         env_vars_json: str = "{}",
+        autoscaling_enabled: bool = True,
+        min_tasks: int = 1,
+        max_tasks: int = 4,
     ) -> dict[str, Any]:
         deployment_id = new_id()
         now = utcnow_iso()
@@ -696,8 +732,9 @@ class Database:
                 "(id, project_id, owner_id, aws_account_id, mode, status, region, "
                 "cpu, memory, desired_count, container_port, health_check_path, "
                 "env_vars_json, plan_summary_json, outputs_json, logs_json, error_message, last_event, "
+                "autoscaling_enabled, min_tasks, max_tasks, "
                 "created_at, updated_at, started_at, completed_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', '[]', NULL, ?, ?, ?, NULL, NULL)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', '{}', '[]', NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)",
                 (
                     deployment_id,
                     project_id,
@@ -713,6 +750,9 @@ class Database:
                     health_check_path,
                     env_vars_json,
                     last_event,
+                    1 if autoscaling_enabled else 0,
+                    min_tasks,
+                    max_tasks,
                     now,
                     now,
                 ),
@@ -768,6 +808,104 @@ class Database:
                 "JOIN users u ON u.id = d.owner_id "
                 "ORDER BY d.created_at DESC LIMIT ?",
                 (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_live_autoscaled_deployments(self) -> list[dict[str, Any]]:
+        """Deployments the ECS autoscaler should evaluate on the next tick."""
+
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM deployments "
+                "WHERE status = 'live' AND autoscaling_enabled = 1"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_deployment_autoscaling(
+        self,
+        deployment_id: str,
+        *,
+        enabled: bool | None = None,
+        min_tasks: int | None = None,
+        max_tasks: int | None = None,
+    ) -> None:
+        fields: list[str] = []
+        values: list[Any] = []
+        if enabled is not None:
+            fields.append("autoscaling_enabled = ?")
+            values.append(1 if enabled else 0)
+        if min_tasks is not None:
+            fields.append("min_tasks = ?")
+            values.append(min_tasks)
+        if max_tasks is not None:
+            fields.append("max_tasks = ?")
+            values.append(max_tasks)
+        if not fields:
+            return
+        fields.append("updated_at = ?")
+        values.extend([utcnow_iso(), deployment_id])
+        with self.connection() as conn:
+            conn.execute(
+                f"UPDATE deployments SET {', '.join(fields)} WHERE id = ?", values
+            )
+
+    def add_scaling_event(
+        self,
+        deployment_id: str,
+        *,
+        observed_cpu_pct: float | None,
+        observed_mem_pct: float | None,
+        observed_rps: float | None,
+        forecast_load: float | None,
+        previous_tasks: int,
+        desired_tasks: int,
+        action: str,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        event_id = new_id()
+        timestamp = utcnow_iso()
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT INTO deployment_scaling_events "
+                "(id, deployment_id, timestamp, observed_cpu_pct, observed_mem_pct, "
+                "observed_rps, forecast_load, previous_tasks, desired_tasks, action, reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    event_id,
+                    deployment_id,
+                    timestamp,
+                    observed_cpu_pct,
+                    observed_mem_pct,
+                    observed_rps,
+                    forecast_load,
+                    previous_tasks,
+                    desired_tasks,
+                    action,
+                    reason,
+                ),
+            )
+        return {
+            "id": event_id,
+            "deployment_id": deployment_id,
+            "timestamp": timestamp,
+            "observed_cpu_pct": observed_cpu_pct,
+            "observed_mem_pct": observed_mem_pct,
+            "observed_rps": observed_rps,
+            "forecast_load": forecast_load,
+            "previous_tasks": previous_tasks,
+            "desired_tasks": desired_tasks,
+            "action": action,
+            "reason": reason,
+        }
+
+    def list_scaling_events(
+        self, deployment_id: str, *, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM deployment_scaling_events WHERE deployment_id = ? "
+                "ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+                (deployment_id, limit),
             ).fetchall()
         return [dict(row) for row in rows]
 
