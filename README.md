@@ -1,36 +1,57 @@
 # CloudForge
 
-CloudForge turns supported GitHub repositories into hardened Docker, CI/CD, and
-Kubernetes artifacts, calibrates container resources in a real sandbox, and
-forecasts per-route demand to scale ahead of container cold-start latency.
+CloudForge is a multi-tenant, self-hosted **BYO-AWS** platform that turns
+supported GitHub repositories into hardened Docker, CI/CD, Kubernetes, and
+Terraform artifacts, calibrates container capacity in a real sandbox, and
+forecasts per-route demand so live ECS services scale ahead of container
+cold-start latency.
 
-**Status:** Layers 0–4, the FastAPI control plane, and the React dashboard are
-implemented. The 14/14 CI matrix is green on Ubuntu 24.04. Gate A is a valid
-statistical FAIL with the approved Q-13 CPU/memory fallback active; Gate B passed
-the live k3d runtime smoke; Gate C is a calibrated simulation, not a live
-480-run claim; Gate D hardening is complete.
+**Status:** Layers 0–4, the FastAPI control plane, the React dashboard, BYO-AWS
+onboarding, live ECS Fargate deployment, predictive autoscaling, and the
+production EC2 Compose stack are implemented and merged on `main` at `a6fe096`.
+Gate A remains a valid statistical **FAIL** with the approved Q-13 CPU/memory
+fallback active; Gate B passed the live k3d runtime smoke; Gate C is a
+calibrated simulation, not a live 480-run cluster claim; Gate D hardening is
+complete.
 
-## Verified state
+## Core capabilities
 
-- **CI:** 14/14 jobs on Ubuntu 24.04 — reference run
-  [`47771899413`](https://github.com/WarManWarrior/CloudForge/actions/runs/47771899413).
-  After the Node 24 Actions upgrade, the same matrix passed in run
-  [`47800772222`](https://github.com/WarManWarrior/CloudForge/actions/runs/47800772222)
-  at `main` `8b61bbd`.
-- **Tests:** 266 unit tests across Python 3.11 and 3.12, with a 75% coverage
-  floor; non-Docker integration, corpus, real IaC, Docker escape, and live k3d
-  jobs also pass.
-- **Quality and security:** Ruff, Bandit, `pip-audit`, tracked-secret scan,
-  `uv lock --check`, clean-venv wheel smoke, and a CSP-checked
-  React/Vite/Tailwind production build.
-- **Corpus:** `11/11` valid multi-language repositories, `blocked=1`,
-  `fixture_12_executed=false`.
-- **Escape vectors:** `3/3` — `# syntax=` rejection, `DOCKER-USER` IMDS block,
-  and the `64m` disk-fill quota.
-- **IaC:** real static validation with `terraform fmt/validate`, `tflint`,
-  `checkov`, `helm lint`, and `helm template | kubeconform`.
-- **Runtime:** live `gate-b-live-k3d` smoke with health, metrics, autoscaling,
-  admission, and deny-all egress checks.
+- **Repository intelligence.** Static AST analysis extracts routes, handlers,
+  environment keys, and static CPU/memory priors for FastAPI, Flask, and
+  Express/TypeScript. Route reports, calibration provenance, and evidence are
+  exposed through the Route Intelligence and Evidence views
+  (`CLOUDFORGE_ENABLE_RESEARCH_UI=true` by default).
+- **Hardened artifact generation.** Two-phase Jinja2 compilation emits a
+  non-root Dockerfile, `.dockerignore`, CI workflow, Kubernetes manifests, and
+  modular Terraform/Helm IaC. Repository Dockerfiles are built only with an
+  explicit BYOD opt-in (`build_strategy == "byod"`) and must pass the hard-block
+  policy; otherwise CloudForge's generated Dockerfile is preferred.
+- **1-click BYO-AWS onboarding.** A per-connection `ExternalId` and an
+  S3-hosted CloudFormation Quick-Create template create the cross-account
+  `CloudForgeDeployerRole`. CloudForge stores **no customer AWS keys** and
+  assumes the role with `sts:AssumeRole`. In `live` mode the host account is
+  auto-detected through `sts:GetCallerIdentity`; local development falls back to
+  a manual 12-digit account ID. `CLOUDFORGE_CFN_TEMPLATE_URL` must be an HTTPS
+  Amazon S3 object URL.
+- **Live AWS deployment.** A deployment compiles deterministic Terraform and
+  runs `terraform init/plan/apply` against ECS Fargate + ALB + ECR, then builds
+  and pushes the image with `docker` and authenticates with the `aws` CLI
+  (three-attempt ECR login retry). Container ports are detected per project,
+  generated Dockerfiles win by default, and **Destroy** (tear down AWS
+  resources) is separate from **delete record**.
+- **Predictive autoscaling.** The same two-tick-warmup **Holt's linear trend +
+  EWMA boot-latency** controller runs for Kubernetes workloads (Gate B) and live
+  AWS ECS services. The ECS loop reads built-in CloudWatch `AWS/ECS` and
+  `AWS/ApplicationELB` metrics, clamps to per-deployment min/max task bounds,
+  persists controller state in SQLite across restarts, and records a live
+  scaling timeline in the UI.
+- **Operator console and dashboard.** Regular users and platform operators are
+  separated at `/admin/login` and `/admin`. The dark-theme-only React/Vite SPA
+  is served by unprivileged Nginx with a strict, zero-violation CSP.
+- **Hardened build sandboxes.** BYOD builds run in an ephemeral rootless
+  BuildKit container; supported universal stacks can use the pinned rootless
+  Paketo builder. CPU, memory, PID, tmpfs, wall-clock, and image-size quotas
+  apply, and untrusted Dockerfiles never use the host Docker builder.
 
 ## Architecture
 
@@ -41,7 +62,8 @@ the live k3d runtime smoke; Gate C is a calibrated simulation, not a live
 | Stage 3a — sandbox profiler | `src/cloudforge/sandbox/`: isolated cgroup-v2 runner, k6 probing, boot timing, capacity probes, network-policy specification. |
 | Stage 3b — calibration | `src/cloudforge/calibration/`: prior-centered residual ridge, capacities, fallback handling, Sprint 1 gate. |
 | Stage 4 — autoscaling | `src/cloudforge/autoscaler/`, `controller/`, `telemetry/`, `k8s/`: per-route telemetry, admission, Holt forecast, first-binding replicas, online EWMA. |
-| Control plane and dashboard | `src/cloudforge/control_plane/` and `frontend/`: FastAPI, SQLite, auth, projects/runs, evidence, PR delivery, React SPA. |
+| AWS deployment | `src/cloudforge/deploy/`: Terraform compilation/validation, `DeploymentRunner`, ECR image build/push, CloudWatch metrics, ECS replica scaling. |
+| Control plane and dashboard | `src/cloudforge/control_plane/` and `frontend/`: FastAPI, SQLite, auth, projects/runs, evidence, BYO-AWS accounts, deployments, PR delivery, React SPA. |
 
 **Supported workloads:**
 
@@ -74,20 +96,34 @@ image export are streamed as tar streams rather than `docker cp`.
 **Ubuntu 24.04:** rootless user namespaces require clearing
 `kernel.apparmor_restrict_unprivileged_userns` in the opt-in CI jobs.
 
-**Metadata isolation:** host `DOCKER-USER` rules block IMDS and IPv6 link-local
-ranges, and EC2 uses IMDSv2 with hop limit 1. See
-[`docs/AWS_BUILD_SANDBOX.md`](docs/AWS_BUILD_SANDBOX.md) and
+**Metadata isolation:** EC2 uses **IMDSv2 with hop limit 2** so the API inside
+Docker can reach instance metadata for host-account detection and
+`sts:AssumeRole`. Host `DOCKER-USER` rules drop IMDS and IPv6 link-local traffic
+for every Docker-forwarded packet, so untrusted build containers still cannot
+reach metadata. See [`docs/AWS_BUILD_SANDBOX.md`](docs/AWS_BUILD_SANDBOX.md) and
 [`docs/AWS_PAKETO_SANDBOX.md`](docs/AWS_PAKETO_SANDBOX.md).
 
-## Verification
+## Security and verification
+
+Verified posture on `main`:
+
+- Argon2id password hashing, 15-minute HS256 access tokens, and 7-day rotating
+  refresh tokens in `HttpOnly` + `Secure` + `SameSite` cookies.
+- Session revocation through `token_version` on logout and admin suspension, plus
+  refresh-token revocation.
+- CSRF double-submit (`cf_csrf` cookie + `X-CSRF-Token`) on every mutation.
+- Cross-account IAM with a per-connection `ExternalId`; no stored customer AWS
+  credentials; S3-only CloudFormation template validation.
+- `docker-socket-proxy` isolates Docker API access on an internal network; no
+  container mounts the host `/var/run/docker.sock`.
+- Non-root containers, `cap_drop: ALL`, `no-new-privileges`, read-only root
+  filesystems, internal/egress/build network separation, and strict CSP.
 
 ```powershell
 ruff check src tests
 python -m pytest -m unit -q
 python -m pytest -m "integration and not docker and not k3d and not node and not package and not iac" -q
-python -m pytest -q tests/integration/test_repo_corpus.py
-python scripts/wheel_smoke.py
-uv lock --check
+python scripts/secret_scan.py
 
 cd frontend
 npm run typecheck
@@ -95,6 +131,11 @@ npm test -- --run
 npm run build
 npm audit --omit=dev --audit-level=high
 ```
+
+The unit suite currently passes **344 tests** (2 skipped). CI runs 13 jobs on
+Ubuntu 24.04, including the Python 3.11/3.12 matrix, corpus, validator and IaC
+integration, sandbox/escape checks, packaging, coverage, security audit, and the
+CSP-checked frontend build.
 
 Opt-in live checks:
 
@@ -115,23 +156,22 @@ The fixed corpus report remains:
 valid_repos=11, valid_repos_passing=11, blocked=1, fixture_12_executed=false
 ```
 
-## AWS EC2 deployment
+## Quick start
 
-- Compose stack: [`deploy/aws/docker-compose.aws.yml`](deploy/aws/docker-compose.aws.yml)
-- Host metadata guard: [`scripts/aws/docker-user-guard.sh`](scripts/aws/docker-user-guard.sh)
-- Deployment runbook: [`docs/AWS_DEPLOYMENT.md`](docs/AWS_DEPLOYMENT.md)
-- Build sandbox: [`docs/AWS_BUILD_SANDBOX.md`](docs/AWS_BUILD_SANDBOX.md)
-- Paketo sandbox: [`docs/AWS_PAKETO_SANDBOX.md`](docs/AWS_PAKETO_SANDBOX.md)
-
-## Local development
+**Prerequisites:** Python 3.11+, Node.js LTS, and (for real sandbox profiling)
+Docker with cgroup v2. The control plane does not need AWS credentials for local
+development; AWS onboarding falls back to manual account entry.
 
 Backend:
 
 ```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
 python -m uvicorn cloudforge.control_plane.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-Frontend:
+Frontend (second terminal):
 
 ```powershell
 cd frontend
@@ -139,11 +179,32 @@ npm install
 npm run dev
 ```
 
-Vite proxies `/api` to `http://127.0.0.1:8000` during development. Production
-serves the SPA and API from the same Nginx origin.
+Open `http://127.0.0.1:5173`; Vite proxies `/api` to the backend on port 8000.
+Production serves the SPA and API from the same Nginx origin.
+
+For production EC2 deployment, start with
+[`deploy/aws/README.md`](deploy/aws/README.md).
+
+## AWS EC2 deployment
+
+- Compose stack: [`deploy/aws/docker-compose.aws.yml`](deploy/aws/docker-compose.aws.yml)
+- Deployment runbook: [`deploy/aws/README.md`](deploy/aws/README.md) and
+  [`docs/AWS_DEPLOYMENT.md`](docs/AWS_DEPLOYMENT.md)
+- Host metadata guard: [`scripts/aws/docker-user-guard.sh`](scripts/aws/docker-user-guard.sh)
+- Build sandbox: [`docs/AWS_BUILD_SANDBOX.md`](docs/AWS_BUILD_SANDBOX.md)
+- Paketo sandbox: [`docs/AWS_PAKETO_SANDBOX.md`](docs/AWS_PAKETO_SANDBOX.md)
+
+The production stack is Nginx + API + runner + `docker-socket-proxy`, with
+`cloudforge-data`, `cloudforge-deployments`, `cloudforge-workspaces`,
+`cloudforge-artifacts`, and `cloudforge-k6` volumes. Only Nginx publishes
+ports; the API and runner stay on internal networks. Keep
+`CLOUDFORGE_RUNNER_MODE=simulation` while the socket proxy enforces
+`EXEC: "0"`.
 
 ## Documentation
 
+- [`PROJECT_HANDOVER.md`](PROJECT_HANDOVER.md) — engineering handover and
+  production launch checklist
 - [`docs/architecture/SYSTEM_ARCHITECTURE.md`](docs/architecture/SYSTEM_ARCHITECTURE.md)
 - [`docs/architecture/TECHNICAL_REQUIREMENTS.md`](docs/architecture/TECHNICAL_REQUIREMENTS.md)
 - [`docs/architecture/ALGORITHM_SPECIFICATION.md`](docs/architecture/ALGORITHM_SPECIFICATION.md)

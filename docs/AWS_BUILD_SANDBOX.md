@@ -66,10 +66,12 @@ ARM hosts must supply the matching `BUILDKIT_ARCH` and `BUILDKIT_SHA256`.
 
 Two independent controls are required:
 
-1. **EC2 IMDSv2 with hop limit 1.** Console: EC2 -> Actions -> Modify instance
-   metadata options: `IMDSv2=Required`, `HTTP PUT response hop limit=1`,
+1. **EC2 IMDSv2 with hop limit 2.** Console: EC2 -> Actions -> Modify instance
+   metadata options: `IMDSv2=Required`, `HTTP PUT response hop limit=2`,
    `Metadata endpoint=Enabled`. Verify with
-   `aws ec2 describe-instance-metadata-options`.
+   `aws ec2 describe-instance-metadata-options`. Hop limit 2 lets the API
+   container reach metadata for host-account detection and `sts:AssumeRole`;
+   the `DOCKER-USER` guard below still blocks build containers.
 2. **Host `DOCKER-USER` guard.** `scripts/aws/docker-user-guard.sh` inserts, at
    position 1 before Docker's `RETURN`, drops for:
    - `169.254.169.254/32`

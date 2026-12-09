@@ -2,8 +2,9 @@
 
 Production topology: an unprivileged Nginx container serving the built SPA and
 proxying same-origin `/api`, the API container (one Uvicorn worker by design),
-and the sandbox runner container. The API talks to AWS using the **EC2 instance
-profile** — there are no static access keys anywhere.
+the sandbox runner container, and a read-only `docker-socket-proxy` sidecar. The
+API talks to AWS using the **EC2 instance profile** — there are no static access
+keys anywhere. Use **IMDSv2 with hop limit 2** and an **encrypted EBS** volume.
 
 ## 1. EC2 instance profile
 
@@ -25,6 +26,11 @@ needs exactly that permission:
    `CloudForgeHostRole`).
 2. Attach that role to the EC2 instance as its **instance profile**.
 3. Do not create `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` entries in `.env`.
+4. Set instance metadata to **IMDSv2 required, hop limit 2** so the API container
+   can reach metadata for host-account detection and `sts:AssumeRole`; the host
+   `DOCKER-USER` guard still blocks metadata from untrusted build containers.
+5. Launch the instance with an **encrypted EBS** volume so the SQLite DB and
+   `cloudforge-deployments` Terraform state are encrypted at rest.
 
 With the instance profile in place, `GET /api/aws/onboarding` auto-detects the
 host account through `sts:GetCallerIdentity`, pre-fills
@@ -35,6 +41,10 @@ development), the studio falls back to the manual 12-digit input.
 ## 2. Host the CloudFormation template in S3
 
 CloudFormation only accepts template URLs hosted on S3 in the stack's region.
+CloudForge enforces this: only HTTPS S3 URLs
+(`https://<bucket>.s3.<region>.amazonaws.com/...` or path-style
+`https://s3.<region>.amazonaws.com/<bucket>/...`) generate a Quick-Create link.
+A non-S3 value disables the link and fails production startup validation.
 
 ```bash
 aws s3 mb s3://cloudforge-templates --region ap-south-1
@@ -67,7 +77,13 @@ redirects HTTP to HTTPS. The API sees `X-Forwarded-Proto` from `$scheme`, or
 `https` when a trusted front proxy (ALB/Cloudflare Tunnel) supplies it, so
 `CLOUDFORGE_COOKIE_SECURE=true` behaves correctly in both layouts. If you
 terminate TLS on an ALB, forward `X-Forwarded-Proto: https` to this container
-and keep the origin reachable only from the load balancer.
+and keep the origin reachable only from the load balancer. Before a custom
+domain exists, an Elastic IP plus `<eip-dashes>.sslip.io` and Let's Encrypt also
+works. Nginx reads the hostname from `CLOUDFORGE_DOMAIN` at container start.
+
+Keep `CLOUDFORGE_RUNNER_MODE=simulation` for launch: the socket proxy enforces
+`EXEC: "0"`, and real cgroup v2 profiling still needs `docker exec` plus host
+loopback ports. Refactor `sandbox/profiler.py` before promising real profiling.
 
 Persistence and hardening are already wired:
 
@@ -77,12 +93,17 @@ Persistence and hardening are already wired:
 | `cloudforge-deployments` | `/var/lib/cloudforge/deployments` | Terraform state + workspaces |
 | `cloudforge-workspaces` | `/var/lib/cloudforge/workspaces` | cloned/build workspaces |
 | `cloudforge-artifacts` | `/var/lib/cloudforge/artifacts` | runner artifacts |
+| `cloudforge-k6` | `/var/lib/cloudforge/k6` | sibling k6 scripts/summaries |
 
 All services run with `cap_drop: [ALL]`, `no-new-privileges`, read-only root
 filesystems (tmpfs for caches), JSON log rotation (10 MB × 3), and only Nginx
 publishes ports. The API sits on an internal service network and a separate
 egress network; it is never bound to a host port. Uvicorn stays at one worker so
 SQLite WAL writes and the in-process `EcsAutoscalerManager` are never duplicated.
+
+Networks: `cloudforge-edge` (Nginx published ports only), `cloudforge` (internal
+service network), `cloudforge-egress` (STS/ECR/CloudWatch), and
+`cloudforge-build` (ephemeral rootless builders; the API never joins it).
 
 Live deploys run `docker build`/`docker push` from the API container through a
 restricted `docker-socket-proxy` sidecar (`CONTAINERS`, `IMAGES`, `BUILD`,
