@@ -32,7 +32,7 @@ export default defineConfig({
         manualChunks: {
           react: ["react", "react-dom", "react-router-dom"],
           query: ["@tanstack/react-query"],
-          ui: ["lucide-react", "sonner", "zod"],
+          ui: ["lucide-react", "zod"],
         },
       },
     },

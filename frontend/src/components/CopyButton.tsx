@@ -1,6 +1,6 @@
 import { Check, Clipboard } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
+import { toast } from "./toast";
 
 export function CopyButton({
   value,
@@ -19,6 +19,9 @@ export function CopyButton({
 
   async function copy() {
     try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard unavailable");
+      }
       await navigator.clipboard.writeText(value);
       setCopied(true);
       toast.success("Copied to clipboard");

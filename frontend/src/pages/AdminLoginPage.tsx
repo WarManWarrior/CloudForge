@@ -1,7 +1,7 @@
 import { ArrowRight, LoaderCircle, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../components/toast";
 import { ApiError } from "../api/client";
 import { useAuth } from "../app/auth";
 import { AuthShell } from "../components/AuthShell";

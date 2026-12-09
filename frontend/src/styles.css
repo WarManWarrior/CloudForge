@@ -1428,8 +1428,7 @@ label small, .field-hint { color: var(--muted-2); font-size: 10px; line-height: 
   .icon-spin, .skeleton-row, .skeleton-panel, .skeleton-card, .skeleton-title, .admin-skeleton { animation: none; }
 }
 
-/* Predictive autoscaler panel --------------------------------------- */
-.autoscaler-card { display: grid; gap: 16px; }
+/* Predictive autoscaler panel --------------------------------------- */.autoscaler-card { display: grid; gap: 16px; }
 .autoscaler-pill { display: inline-flex; min-height: 24px; align-items: center; padding: 4px 10px; border: 1px solid transparent; border-radius: 99px; font-size: 9px; font-weight: 750; }
 .autoscaler-pill-active { color: #82e2c1; background: var(--teal-soft); border-color: #255a4d; }
 .autoscaler-pill-paused { color: #f3c66e; background: var(--amber-soft); border-color: #62491f; }
@@ -1466,3 +1465,18 @@ label small, .field-hint { color: var(--muted-2); font-size: 10px; line-height: 
   .autoscaler-summary, .autoscaler-telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scaling-event { grid-template-columns: 1fr; }
 }
+
+/* Toasts (CSP-safe: class-based, no runtime <style>) ------------------ */
+.toast-viewport { position: fixed; z-index: 90; right: 18px; bottom: 18px; display: grid; gap: 8px; width: min(360px, calc(100vw - 36px)); pointer-events: none; }
+.toast { display: flex; align-items: flex-start; gap: 10px; padding: 12px; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line-strong); border-left: 3px solid var(--teal); border-radius: 9px; box-shadow: var(--shadow-lift); pointer-events: auto; animation: toast-enter 160ms var(--ease-out); }
+.toast-success { border-left-color: var(--teal); }
+.toast-error { border-left-color: var(--danger); }
+.toast-info { border-left-color: var(--live); }
+.toast-copy { display: grid; min-width: 0; flex: 1; gap: 3px; }
+.toast-copy strong { font-size: 11px; line-height: 1.35; }
+.toast-copy small { overflow-wrap: anywhere; color: var(--muted); font-size: 10px; line-height: 1.45; }
+.toast-dismiss { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; color: var(--muted); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
+.toast-dismiss:hover { color: var(--ink); background: var(--surface-3); }
+@keyframes toast-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 640px) { .toast-viewport { right: 12px; bottom: 12px; left: 12px; width: auto; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }

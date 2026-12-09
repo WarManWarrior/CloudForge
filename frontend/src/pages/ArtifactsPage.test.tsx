@@ -1,7 +1,8 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Artifact, PipelineRun } from "../api/types";
+import { toast } from "../components/toast";
 import { ArtifactsPage } from "./ArtifactsPage";
 import { installFetch, jsonResponse, renderWithApp } from "../test/helpers";
 
@@ -94,6 +95,27 @@ describe("Artifact Studio", () => {
     expect(await screen.findByText("{\"status\":\"passed\"}")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Copy/i }));
     expect(clipboard).toHaveBeenCalledWith("{\"status\":\"passed\"}\n");
+  });
+
+  it("reports clipboard denial without throwing", async () => {
+    renderArtifacts(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") return jsonResponse(project);
+      if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
+      if (path === "/api/runs/run-1/artifacts") return jsonResponse(artifacts);
+      return jsonResponse({}, 404);
+    });
+    await screen.findByText("FROM python:3.12-slim");
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => 0);
+
+    await userEvent.click(screen.getByRole("button", { name: /Copy/i }));
+
+    await waitFor(() =>
+      expect(errorSpy).toHaveBeenCalledWith("Clipboard access was blocked by the browser"),
+    );
+    expect(writeText).toHaveBeenCalled();
   });
 
   it("opens and submits the one-time GitHub PAT dialog", async () => {

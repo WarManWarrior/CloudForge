@@ -26,7 +26,7 @@ import {
   type FormEvent,
 } from "react";
 import { Link, useParams } from "react-router-dom";
-import { toast } from "sonner";
+import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
 import type {
   Deployment,

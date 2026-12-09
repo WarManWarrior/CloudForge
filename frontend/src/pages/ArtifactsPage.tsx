@@ -13,6 +13,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import { ProjectTabs } from "../components/ProjectTabs";
+import { toast } from "../components/toast";
 import { Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 import { BackingServiceBadges, TierBadge } from "../components/TierBadge";
 
@@ -114,9 +115,16 @@ export function ArtifactsPage() {
 
   async function copyArtifact() {
     if (!artifact) return;
-    await navigator.clipboard.writeText(artifact.content);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(artifact.content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      toast.error("Clipboard access was blocked by the browser");
+    }
   }
 
   function downloadArtifact() {

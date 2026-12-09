@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Suspense, lazy, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
-import { Toaster } from "sonner";
+import { Toaster } from "../components/toast";
 import { AuthProvider, useAuth } from "./auth";
 import { queryClient } from "./query";
 import { AdminLayout } from "../components/AdminLayout";
@@ -46,8 +46,11 @@ function AdminGate() {
   return <AdminLayout><Outlet /></AdminLayout>;
 }
 
-function ResearchGate({ children }: { children: ReactNode }) {
-  const { researchUi } = useAuth();
+export function ResearchGate({ children }: { children: ReactNode }) {
+  const { user, loading, researchUi, capabilitiesLoading } = useAuth();
+  if (loading) return <PageLoading label="Restoring secure session" />;
+  if (!user) return <Navigate to="/login" replace />;
+  if (capabilitiesLoading) return <PageLoading label="Checking research access" />;
   return researchUi ? <>{children}</> : <Navigate to="/projects" replace />;
 }
 
@@ -117,13 +120,7 @@ export default function App() {
       <AuthProvider>
         <BrowserRouter>
           <RouterView />
-          <Toaster
-            position="bottom-right"
-            theme="dark"
-            richColors
-            closeButton
-            toastOptions={{ className: "cloudforge-toast" }}
-          />
+          <Toaster />
         </BrowserRouter>
       </AuthProvider>
     </QueryClientProvider>

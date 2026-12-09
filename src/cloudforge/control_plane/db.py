@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
     full_name TEXT,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
-    token_version INTEGER NOT NULL DEFAULT 0,
+    token_version INTEGER NOT NULL DEFAULT 1,
     disabled INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
@@ -294,6 +294,9 @@ class Database:
             conn.executescript(_SCHEMA)
             self._ensure_column(conn, "users", "email", "TEXT")
             self._ensure_column(conn, "users", "full_name", "TEXT")
+            self._ensure_column(
+                conn, "users", "token_version", "INTEGER NOT NULL DEFAULT 1"
+            )
             self._ensure_column(conn, "users", "disabled", "INTEGER NOT NULL DEFAULT 0")
             is_active_added = self._ensure_column(
                 conn, "users", "is_active", "INTEGER NOT NULL DEFAULT 1"
@@ -408,7 +411,7 @@ class Database:
             conn.execute(
                 "INSERT INTO users (id, username, email, full_name, password_hash, role, "
                 "token_version, disabled, is_active, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
                 (
                     user_id,
                     username,
