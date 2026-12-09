@@ -28,6 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from cloudforge.control_plane.autoscaler_manager import EcsAutoscalerManager
+from cloudforge.control_plane.aws_identity import resolve_host_aws_account_id
 from cloudforge.control_plane.aws_verifier import AwsConnectionVerifier
 from cloudforge.control_plane.chat import ChatProvider, build_provider
 from cloudforge.control_plane.db import Database, utcnow_iso
@@ -424,32 +425,38 @@ def _is_aws_account_id(value: str) -> bool:
     return len(value) == 12 and value.isascii() and value.isdigit()
 
 
-def _resolve_cloudforge_account_id(requested: str | None) -> str | None:
-    """Normalise the account ID the user typed; never fall back to the environment.
+def _resolve_cloudforge_account_id(
+    requested: str | None, settings: Settings
+) -> tuple[str | None, bool]:
+    """Resolve the host account, preferring an explicit user override.
 
-    Accepts AWS-console formatting (``2272-1448-7304``) and returns ``None`` when
-    the parameter is absent or blank, so the caller can return null fields.
+    Returns ``(account_id, auto_detected)``. The environment is never used as a
+    fallback; production deployments rely on STS auto-detection instead.
     """
 
-    if requested is None:
-        return None
-    candidate = re.sub(r"[\s-]+", "", requested)
-    if not candidate:
-        return None
-    if not _is_aws_account_id(candidate):
-        raise HTTPException(
-            status_code=400,
-            detail="account_id must be a 12 digit AWS account ID",
-        )
-    if candidate == _PLACEHOLDER_AWS_ACCOUNT_ID:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "account_id must be a real 12 digit AWS account ID, not the "
-                f"{_PLACEHOLDER_AWS_ACCOUNT_ID} placeholder"
-            ),
-        )
-    return candidate
+    if requested is not None:
+        candidate = re.sub(r"[\s-]+", "", requested)
+        if not candidate:
+            return None, False
+        if not _is_aws_account_id(candidate):
+            raise HTTPException(
+                status_code=400,
+                detail="account_id must be a 12 digit AWS account ID",
+            )
+        if candidate == _PLACEHOLDER_AWS_ACCOUNT_ID:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "account_id must be a real 12 digit AWS account ID, not the "
+                    f"{_PLACEHOLDER_AWS_ACCOUNT_ID} placeholder"
+                ),
+            )
+        return candidate, False
+
+    detected = resolve_host_aws_account_id(settings)
+    if detected:
+        return detected, True
+    return None, False
 
 
 def _project_container_port(project: dict[str, Any]) -> int:
@@ -484,8 +491,13 @@ def _latest_generated_dockerfile(
 
 def _cloudformation_quick_create_url(
     settings: Settings, region: str, external_id: str, cloudforge_account_id: str
-) -> str:
-    encoded_template = quote(settings.cfn_template_url, safe="")
+) -> str | None:
+    """Build the pre-filled console URL only for an https template location."""
+
+    template = (settings.cfn_template_url or "").strip()
+    if not template.startswith("https://"):
+        return None
+    encoded_template = quote(template, safe="")
     encoded_external_id = quote(external_id, safe="")
     encoded_account_id = quote(cloudforge_account_id, safe="")
     return (
@@ -868,6 +880,12 @@ def create_app(
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        """Container health probe alias (compose + image HEALTHCHECK)."""
+
+        return {"status": "ok"}
+
     @app.get("/readyz")
     def readyz() -> dict[str, str]:
         with database.connection() as conn:
@@ -1048,11 +1066,14 @@ def create_app(
             pending = database.create_pending_aws_onboarding(
                 user["id"], region, external_id
             )
-        cloudforge_account_id = _resolve_cloudforge_account_id(account_id)
+        cloudforge_account_id, auto_detected = _resolve_cloudforge_account_id(
+            account_id, settings
+        )
         return AwsOnboardingOut(
             external_id=pending["external_id"],
             region=region,
             cloudforge_account_id=cloudforge_account_id,
+            account_id_auto_detected=auto_detected,
             quick_create_url=(
                 _cloudformation_quick_create_url(
                     settings,

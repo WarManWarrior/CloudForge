@@ -29,6 +29,7 @@ const onboarding: AwsOnboarding = {
   external_id: EXTERNAL_ID,
   region: "ap-southeast-2",
   cloudforge_account_id: ACCOUNT_ID,
+  account_id_auto_detected: false,
   quick_create_url: quickCreateUrl("ap-southeast-2", ACCOUNT_ID, S3_TEMPLATE_URL),
   template_url: "/api/aws/cloudformation-template",
 };
@@ -132,6 +133,26 @@ describe("AWS connection studio", () => {
     await userEvent.click(firstCheck);
     expect(screen.getByText("1/4 done")).toBeInTheDocument();
   }, 20000);
+
+  it("pre-fills and enables onboarding when the host account is auto-detected", async () => {
+    renderAws(async (input) => {
+      const path = String(input);
+      if (path.startsWith("/api/aws/onboarding")) {
+        return jsonResponse({ ...onboarding, account_id_auto_detected: true });
+      }
+      if (path === "/api/aws/accounts") return jsonResponse([]);
+      return jsonResponse({});
+    });
+
+    const field = await screen.findByLabelText(/AWS Account ID/i);
+    await waitFor(() => expect(field).toHaveValue(ACCOUNT_ID));
+    expect(await screen.findByText(/Detected from this server/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Copy CloudForge account ID/i })).toBeEnabled();
+    expect(screen.getByRole("link", { name: /Launch AWS CloudFormation Stack/i })).toHaveAttribute(
+      "href",
+      onboarding.quick_create_url,
+    );
+  });
 
   it("asks for a real account ID, strips hyphens, and refetches before enabling quick-create", async () => {
     const calls: string[] = [];
