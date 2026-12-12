@@ -1,9 +1,0 @@
-arm,config_label,app_name,scenario,allocated_mem_byte_seconds,p99_latency_ms,dominated
-Arm-A,Arm-A-hpa-default,fastapi,S2,10737418240.0,25.2081,False
-Arm-G,Arm-G-cloudforge-full,fastapi,S2,3438968880.0,27.0983,False
-Arm-A,Arm-A-hpa-default,fastapi,S3,35836133376.0,545.5451,False
-Arm-G,Arm-G-cloudforge-full,fastapi,S3,11477558637.0,611.1954,False
-Arm-A,Arm-A-hpa-default,express,S2,10737418240.0,23.5413,False
-Arm-G,Arm-G-cloudforge-full,express,S2,6305153040.0,24.5545,False
-Arm-A,Arm-A-hpa-default,express,S3,10737418240.0,35.5144,True
-Arm-G,Arm-G-cloudforge-full,express,S3,8984843082.0,33.953,False

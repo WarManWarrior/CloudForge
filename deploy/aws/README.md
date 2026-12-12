@@ -85,6 +85,22 @@ Keep `CLOUDFORGE_RUNNER_MODE=simulation` for launch: the socket proxy enforces
 `EXEC: "0"`, and real cgroup v2 profiling still needs `docker exec` plus host
 loopback ports. Refactor `sandbox/profiler.py` before promising real profiling.
 
+Example certificate setup with Certbot standalone:
+
+```bash
+sudo certbot certonly --standalone --cert-name cloudforge -d <your-domain>
+sudo install -d -o root -g 101 -m 0750 /etc/cloudforge/certs
+sudo install -o root -g 101 -m 0640 \
+  /etc/letsencrypt/live/cloudforge/fullchain.pem \
+  /etc/cloudforge/certs/fullchain.pem
+sudo install -o root -g 101 -m 0640 \
+  /etc/letsencrypt/live/cloudforge/privkey.pem \
+  /etc/cloudforge/certs/privkey.pem
+```
+
+Configure a renewal hook that re-applies owner/group/mode `root:101 0640` and
+restarts only Nginx. Set `CLOUDFORGE_CERT_DIR=/etc/cloudforge/certs`.
+
 Persistence and hardening are already wired:
 
 | Volume | Container path | Contents |
