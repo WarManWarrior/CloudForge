@@ -3,6 +3,17 @@
 .env.*
 .envrc
 !.env.example
+!deploy/aws/.env.example
+
+# Cloud credentials and certificates
+*.pem
+*.key
+*accessKeys*.csv
+*credentials*.csv
+
+# Terraform state
+*.tfstate
+*.tfstate.*
 
 # Python
 __pycache__/
@@ -44,5 +55,5 @@ frontend/dist/
 frontend/.vite/
 frontend/coverage/
 
-# Local handover notes
+# Local handover / operational docs
 PROJECT_HANDOVER.md
