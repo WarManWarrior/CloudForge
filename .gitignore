@@ -30,8 +30,9 @@ venv/
 *.sqlite3
 *.db
 
-# Local runtime workspaces (Terraform state must never be committed)
-var/deployments/
+# Local runtime state (Terraform state must never be committed)
+var/
+.config/k6/
 
 # OS / editors
 .DS_Store

@@ -100,8 +100,8 @@ image export are streamed as tar streams rather than `docker cp`.
 Docker can reach instance metadata for host-account detection and
 `sts:AssumeRole`. Host `DOCKER-USER` rules drop IMDS and IPv6 link-local traffic
 for every Docker-forwarded packet, so untrusted build containers still cannot
-reach metadata. See [`docs/AWS_BUILD_SANDBOX.md`](docs/AWS_BUILD_SANDBOX.md) and
-[`docs/AWS_PAKETO_SANDBOX.md`](docs/AWS_PAKETO_SANDBOX.md).
+reach metadata. The host guard is documented in
+[`deploy/aws/README.md`](deploy/aws/README.md).
 
 ## Security and verification
 
@@ -188,11 +188,8 @@ For production EC2 deployment, start with
 ## AWS EC2 deployment
 
 - Compose stack: [`deploy/aws/docker-compose.aws.yml`](deploy/aws/docker-compose.aws.yml)
-- Deployment runbook: [`deploy/aws/README.md`](deploy/aws/README.md) and
-  [`docs/AWS_DEPLOYMENT.md`](docs/AWS_DEPLOYMENT.md)
+- Deployment runbook: [`deploy/aws/README.md`](deploy/aws/README.md)
 - Host metadata guard: [`scripts/aws/docker-user-guard.sh`](scripts/aws/docker-user-guard.sh)
-- Build sandbox: [`docs/AWS_BUILD_SANDBOX.md`](docs/AWS_BUILD_SANDBOX.md)
-- Paketo sandbox: [`docs/AWS_PAKETO_SANDBOX.md`](docs/AWS_PAKETO_SANDBOX.md)
 
 The production stack is Nginx + API + runner + `docker-socket-proxy`, with
 `cloudforge-data`, `cloudforge-deployments`, `cloudforge-workspaces`,
@@ -203,9 +200,4 @@ ports; the API and runner stay on internal networks. Keep
 
 ## Documentation
 
-- [`docs/architecture/SYSTEM_ARCHITECTURE.md`](docs/architecture/SYSTEM_ARCHITECTURE.md)
-- [`docs/architecture/TECHNICAL_REQUIREMENTS.md`](docs/architecture/TECHNICAL_REQUIREMENTS.md)
-- [`docs/architecture/ALGORITHM_SPECIFICATION.md`](docs/architecture/ALGORITHM_SPECIFICATION.md)
-- [`docs/architecture/EXPERIMENTAL_METHODOLOGY.md`](docs/architecture/EXPERIMENTAL_METHODOLOGY.md)
-- [`docs/architecture/DECISIONS.md`](docs/architecture/DECISIONS.md) — binding decision record
-- [`docs/MODULAR_IAC_AND_HELM.md`](docs/MODULAR_IAC_AND_HELM.md)
+- [`deploy/aws/README.md`](deploy/aws/README.md) — production EC2 deployment runbook
