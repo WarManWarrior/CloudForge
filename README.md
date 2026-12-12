@@ -203,8 +203,6 @@ ports; the API and runner stay on internal networks. Keep
 
 ## Documentation
 
-- [`PROJECT_HANDOVER.md`](PROJECT_HANDOVER.md) — engineering handover and
-  production launch checklist
 - [`docs/architecture/SYSTEM_ARCHITECTURE.md`](docs/architecture/SYSTEM_ARCHITECTURE.md)
 - [`docs/architecture/TECHNICAL_REQUIREMENTS.md`](docs/architecture/TECHNICAL_REQUIREMENTS.md)
 - [`docs/architecture/ALGORITHM_SPECIFICATION.md`](docs/architecture/ALGORITHM_SPECIFICATION.md)
