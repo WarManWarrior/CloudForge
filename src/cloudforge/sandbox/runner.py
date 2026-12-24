@@ -112,7 +112,7 @@ def build_image_in_context(
     dockerfile = Path(dockerfile).resolve()
     if context_dir not in dockerfile.parents:
         raise ValueError("Dockerfile must reside inside the build context")
-    dockerfile_text = dockerfile.read_text(encoding="utf-8", errors="ignore")
+    dockerfile_text = dockerfile.read_text(encoding="utf-8-sig", errors="ignore")
     reasons = hard_block_reasons(dockerfile_text, context_dir)
     if reasons:
         raise BuildPolicyError(reasons)

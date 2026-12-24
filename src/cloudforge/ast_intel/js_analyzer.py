@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from pathlib import Path
 
 import tree_sitter_javascript as ts_js
@@ -18,6 +19,7 @@ from cloudforge.contracts.models import (
 )
 
 MAX_CALL_GRAPH_DEPTH = 16
+logger = logging.getLogger(__name__)
 
 _JS_LANGUAGE = Language(ts_js.language())
 _TS_LANGUAGE = Language(ts_ts.language_typescript())
@@ -467,9 +469,19 @@ def analyze_express_project(
     all_env_keys: set[str] = set()
 
     for fp in sorted(js_files):
-        source_bytes = fp.read_bytes()
-        tree = _parser_for_suffix(fp.suffix).parse(source_bytes)
         rel_path = str(fp.relative_to(root)).replace("\\", "/")
+        try:
+            source_bytes = fp.read_text(
+                encoding="utf-8-sig", errors="replace"
+            ).encode("utf-8")
+            tree = _parser_for_suffix(fp.suffix).parse(source_bytes)
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "skipping unreadable JS/TS source %s: %s",
+                rel_path,
+                type(exc).__name__,
+            )
+            continue
         info = _JsFileInfo(fp, rel_path, source_bytes, tree.root_node)
         file_infos.append(info)
         by_path[info.file_path] = info

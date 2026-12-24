@@ -93,7 +93,7 @@ def _python_version(root: Path) -> str:
     for name in ("pyproject.toml", "runtime.txt"):
         path = root / name
         if path.is_file():
-            text += path.read_text(encoding="utf-8", errors="ignore")
+            text += path.read_text(encoding="utf-8-sig", errors="ignore")
     match = re.search(r"(?:requires-python|python-version)\s*=\s*[\"']?[^\d]*(\d+\.\d+)", text)
     if match:
         return match.group(1)
@@ -218,7 +218,7 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
             strategy="byod",
             template_name=None,
             context=context,
-            dockerfile_text=dockerfile.read_text(encoding="utf-8", errors="ignore")
+            dockerfile_text=dockerfile.read_text(encoding="utf-8-sig", errors="ignore")
             if dockerfile.is_file()
             else "",
             port=port,

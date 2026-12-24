@@ -327,7 +327,7 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         from cloudforge.compiler.hadolint_policy import hard_block_reasons
 
         dockerfile_path = repo_path / "Dockerfile"
-        dockerfile_text = dockerfile_path.read_text(encoding="utf-8", errors="ignore")
+        dockerfile_text = dockerfile_path.read_text(encoding="utf-8-sig", errors="ignore")
         reasons = hard_block_reasons(dockerfile_text, repo_path)
         if reasons:
             return RunnerResult(
@@ -881,6 +881,7 @@ def create_runner_app(settings: Settings) -> FastAPI:
         try:
             return execute_pipeline(settings, request)
         except Exception as exc:
+            logger.exception("runner pipeline failed (run_id=%s)", request.run_id)
             raise HTTPException(status_code=500, detail="runner pipeline failed") from exc
 
     return app

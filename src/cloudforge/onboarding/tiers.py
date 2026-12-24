@@ -87,7 +87,7 @@ def classify_repository(
     blocked_reasons: list[str] = []
     if byod_dockerfile:
         blocked_reasons = hard_block_reasons(
-            (selected_root / "Dockerfile").read_text(encoding="utf-8", errors="ignore"),
+            (selected_root / "Dockerfile").read_text(encoding="utf-8-sig", errors="ignore"),
             selected_root,
         )
 

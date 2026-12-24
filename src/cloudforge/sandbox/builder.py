@@ -216,7 +216,7 @@ class RootlessBuildkitBuilder:
         if context_dir not in dockerfile.parents:
             raise ValueError("Dockerfile must reside inside the build context")
         self.preflight(
-            dockerfile.read_text(encoding="utf-8", errors="ignore"), context_dir
+            dockerfile.read_text(encoding="utf-8-sig", errors="ignore"), context_dir
         )
         image_ref = _validate_image_ref(image_tag)
 

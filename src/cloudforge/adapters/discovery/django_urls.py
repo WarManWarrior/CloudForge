@@ -22,8 +22,11 @@ def discover_django_urls(root: Path) -> list[tuple[str, str]]:
     found: dict[str, str] = {}
     for urls_file in sorted(Path(root).rglob("urls.py")):
         try:
-            tree = ast.parse(urls_file.read_text(encoding="utf-8", errors="ignore"))
-        except SyntaxError:
+            source = urls_file.read_text(encoding="utf-8-sig", errors="ignore").lstrip(
+                "\ufeff"
+            )
+            tree = ast.parse(source, filename=str(urls_file))
+        except (OSError, SyntaxError, ValueError):
             continue
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call) or not node.args:
