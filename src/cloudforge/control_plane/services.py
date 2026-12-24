@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,15 @@ import httpx
 
 from cloudforge.control_plane.security import validate_github_url
 from cloudforge.onboarding.tiers import classify_repository
+
+logger = logging.getLogger(__name__)
+
+_CLONE_AUTH_HEADER_RE = re.compile(r"(?i)(authorization:\s*bearer\s+)\S+")
+_CLONE_URL_CREDENTIAL_RE = re.compile(r"(https?://)[^/@\s]+@")
+_CLONE_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{40,}"
+    r"|sk-[A-Za-z0-9_-]{20,})\b"
+)
 
 SUPPORTED_FRAMEWORKS = ("fastapi", "flask", "express")
 _MARKERS = ("pyproject.toml", "requirements.txt", "app.py", "main.py", "manage.py", "package.json")
@@ -66,6 +77,52 @@ def detect_repository(repo_path: Path) -> dict[str, Any]:
     return classify_repository(Path(repo_path)).to_compatibility()
 
 
+def _redact_clone_output(text: str, pat: str | None) -> str:
+    """Strip PATs and credential-shaped values from git diagnostics."""
+
+    cleaned = text or ""
+    if pat:
+        cleaned = cleaned.replace(pat, "***")
+    cleaned = _CLONE_AUTH_HEADER_RE.sub(r"\1***", cleaned)
+    cleaned = _CLONE_URL_CREDENTIAL_RE.sub(r"\1***@", cleaned)
+    cleaned = _CLONE_TOKEN_RE.sub("***", cleaned)
+    return cleaned
+
+
+def _clone_env(pat: str | None) -> dict[str, str]:
+    """Build a clean git environment; inherited config/auth overrides are dropped."""
+
+    env = os.environ.copy()
+    for key in list(env):
+        if (
+            key in {
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_ASKPASS",
+                "SSH_ASKPASS",
+                "GIT_SSH",
+                "GIT_SSH_COMMAND",
+            }
+            or key.startswith("GIT_CONFIG_KEY_")
+            or key.startswith("GIT_CONFIG_VALUE_")
+        ):
+            env.pop(key, None)
+    env.update(
+        {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GCM_INTERACTIVE": "never",
+        }
+    )
+    if pat:
+        # Keep the PAT out of argv; pass it as an ephemeral git config env value.
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
+        env["GIT_CONFIG_VALUE_0"] = f"Authorization: Bearer {pat}"
+    return env
+
+
 def clone_repository(
     repo_url: str,
     destination: Path,
@@ -79,13 +136,7 @@ def clone_repository(
     if destination.exists():
         raise ValueError("clone destination already exists")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"})
-    if pat:
-        # Keep the PAT out of argv; pass it as an ephemeral git config env value.
-        env["GIT_CONFIG_COUNT"] = "1"
-        env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
-        env["GIT_CONFIG_VALUE_0"] = f"Authorization: Bearer {pat}"
+    env = _clone_env(pat)
     command = [
         "git",
         "clone",
@@ -99,18 +150,36 @@ def clone_repository(
         str(destination),
     ]
     try:
-        subprocess.run(
+        proc = subprocess.run(
             command,
             env=env,
             capture_output=True,
             text=True,
             timeout=timeout,
-            check=True,
+            check=False,
         )
-    except subprocess.CalledProcessError as exc:
-        raise ValueError("repository clone failed; check visibility and URL") from exc
+    except FileNotFoundError as exc:
+        logger.error("git executable not found while cloning %s", canonical)
+        raise ValueError("repository clone failed: git is not installed") from exc
     except subprocess.TimeoutExpired as exc:
+        logger.warning("repository clone timed out for %s after %ss", canonical, timeout)
         raise ValueError("repository clone timed out") from exc
+    except OSError as exc:
+        logger.error(
+            "git clone could not start for %s: %s", canonical, type(exc).__name__
+        )
+        raise ValueError("repository clone failed") from exc
+    if proc.returncode != 0:
+        detail = _redact_clone_output(
+            ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip(), pat
+        )[:2000]
+        logger.warning(
+            "git clone failed for %s (exit %s): %s",
+            canonical,
+            proc.returncode,
+            detail or "no output",
+        )
+        raise ValueError("repository clone failed; check visibility and URL")
     return canonical
 
 

@@ -58,6 +58,9 @@ RUN pip install --no-cache-dir .
 FROM python:3.12-slim AS runtime
 
 WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 appuser \
     && useradd --uid 10001 --gid 10001 --create-home appuser
 
@@ -75,10 +78,15 @@ ENV PATH="/opt/venv/bin:/usr/local/bin:$PATH"
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV CLOUDFORGE_BENCHMARK_ROOT=/opt/cloudforge/benchmarks
+# The runtime root filesystem is read-only in Compose; keep git/AWS/terraform
+# scratch state on the writable /tmp tmpfs.
+ENV HOME=/tmp
+ENV TMPDIR=/tmp
 
 RUN terraform version \
     && aws --version \
-    && docker --version
+    && docker --version \
+    && git --version
 
 USER 10001
 EXPOSE 8000
