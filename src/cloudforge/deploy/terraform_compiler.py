@@ -290,8 +290,17 @@ def _clean(value: str) -> str:
 
 
 def _hcl(value: str) -> str:
-    """Quote an HCL string safely for values under our control."""
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    """Quote an HCL string safely, including template interpolation escapes."""
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+        .replace("${", "$${")
+        .replace("%{", "%%{")
+    )
+    return f'"{escaped}"'
 
 
 def compile_terraform_bundle(

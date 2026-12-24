@@ -395,7 +395,21 @@ class DeploymentRunner:
 
     @staticmethod
     def _aws_env(request: DeploymentRequest, credentials: dict[str, str]) -> dict[str, str]:
-        env = dict(os.environ)
+        # Do not hand CloudForge secrets (JWT, runner token, Gemini/admission
+        # keys) to Terraform/Docker/AWS subprocesses.
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("CLOUDFORGE_")
+            and key
+            not in {
+                "GEMINI_API_KEY",
+                "CF_ADMISSION_TOKEN",
+                "AWS_PROFILE",
+                "AWS_CONFIG_FILE",
+                "AWS_SHARED_CREDENTIALS_FILE",
+            }
+        }
         env.update(credentials)
         env["AWS_DEFAULT_REGION"] = request.aws_region
         env["AWS_REGION"] = request.aws_region
