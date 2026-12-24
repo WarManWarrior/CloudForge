@@ -30,7 +30,7 @@ _MARKERS = ("pyproject.toml", "requirements.txt", "app.py", "main.py", "manage.p
 
 def _contains(path: Path, needle: str) -> bool:
     try:
-        return needle.lower() in path.read_text(encoding="utf-8", errors="ignore").lower()
+        return needle.lower() in path.read_text(encoding="utf-8-sig", errors="ignore").lower()
     except OSError:
         return False
 
@@ -44,7 +44,7 @@ def _detect_dir(path: Path) -> list[str]:
     if requirements.exists() and _contains(requirements, "flask"):
         frameworks.append("flask")
     if pyproject.exists():
-        text = pyproject.read_text(encoding="utf-8", errors="ignore").lower()
+        text = pyproject.read_text(encoding="utf-8-sig", errors="ignore").lower()
         if "fastapi" in text:
             frameworks.append("fastapi")
         if "flask" in text:
@@ -52,14 +52,14 @@ def _detect_dir(path: Path) -> list[str]:
     for candidate in ("app.py", "main.py", "manage.py"):
         source = path / candidate
         if source.exists():
-            text = source.read_text(encoding="utf-8", errors="ignore").lower()
+            text = source.read_text(encoding="utf-8-sig", errors="ignore").lower()
             if "fastapi(" in text or "from fastapi" in text:
                 frameworks.append("fastapi")
             if "flask(" in text or "from flask" in text:
                 frameworks.append("flask")
     package = path / "package.json"
     if package.exists():
-        text = package.read_text(encoding="utf-8", errors="ignore").lower()
+        text = package.read_text(encoding="utf-8-sig", errors="ignore").lower()
         if '"express"' in text or "express:" in text:
             frameworks.append("express")
         elif '"react"' in text or "react:" in text:

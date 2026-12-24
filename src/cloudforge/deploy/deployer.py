@@ -510,7 +510,7 @@ class DeploymentRunner:
         from cloudforge.compiler.hadolint_policy import hard_block_reasons
 
         reasons = hard_block_reasons(
-            dockerfile.read_text(encoding="utf-8", errors="ignore"), context_dir
+            dockerfile.read_text(encoding="utf-8-sig", errors="ignore"), context_dir
         )
         if reasons:
             raise DeploymentError(

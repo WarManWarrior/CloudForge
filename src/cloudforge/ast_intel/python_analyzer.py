@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import logging
 from pathlib import Path
 from typing import Literal
 
@@ -17,6 +18,7 @@ from cloudforge.contracts.models import (
 )
 
 MAX_CALL_GRAPH_DEPTH = 16
+logger = logging.getLogger(__name__)
 
 _HTTP_METHODS = {"get", "post", "put", "delete", "patch", "options", "head"}
 _CRYPTO_LIGHT = {"sha256", "sha512", "sha1", "md5", "blake2b", "blake2s", "hmac"}
@@ -379,9 +381,18 @@ def analyze_python_project(
     all_env_keys: set[str] = set()
 
     for fp in sorted(py_files):
-        source = fp.read_text(encoding="utf-8")
-        tree = ast.parse(source)
         rel_path = str(fp.relative_to(root)).replace("\\", "/")
+        try:
+            source = fp.read_text(encoding="utf-8-sig", errors="replace").lstrip("\ufeff")
+            tree = ast.parse(source, filename=rel_path)
+        except (OSError, SyntaxError, ValueError) as exc:
+            # One malformed or unreadable file must not fail the whole pipeline.
+            logger.warning(
+                "skipping unparseable Python source %s: %s",
+                rel_path,
+                type(exc).__name__,
+            )
+            continue
         mod_name = _module_name_for_file(fp, root)
         info = _PythonFileInfo(rel_path, mod_name, tree)
         file_infos.append(info)
