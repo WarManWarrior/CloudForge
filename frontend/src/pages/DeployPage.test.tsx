@@ -12,6 +12,8 @@ import type {
   Project,
 } from "../api/types";
 import { DeployPage } from "./DeployPage";
+import { DeploymentPage } from "./DeploymentPage";
+import { NewDeploymentPage } from "./NewDeploymentPage";
 import { jsonResponse } from "../test/helpers";
 
 const project: Project = {
@@ -132,6 +134,8 @@ function setupDeploy({
   preflightOverride,
   projectOverride,
   autoscalingOverride,
+  liveEnabled = true,
+  at = initialDeployments[0]?.id ?? "new",
 }: {
   accounts?: AwsAccount[];
   initialDeployments?: Deployment[];
@@ -139,6 +143,9 @@ function setupDeploy({
   preflightOverride?: Partial<PreflightSummary>;
   projectOverride?: Project;
   autoscalingOverride?: Partial<DeploymentAutoscaling>;
+  liveEnabled?: boolean;
+  /** What follows /deploy/ in the URL; empty for the list. */
+  at?: string;
 } = {}) {
   const activeProject = projectOverride ?? project;
   let deployments = [...initialDeployments];
@@ -160,6 +167,11 @@ function setupDeploy({
     calls.push({ path, method, body });
 
     if (path === `/api/projects/${project.id}`) return jsonResponse(activeProject);
+    if (path === "/api/capabilities") {
+      return jsonResponse({ research_ui: false, live_deployments_enabled: liveEnabled });
+    }
+    const one = deployments.find((item) => path === `/api/deployments/${item.id}`);
+    if (one && method === "GET") return jsonResponse(one);
     if (path === "/api/aws/accounts") return jsonResponse(accounts);
     if (path.startsWith(`/api/projects/${project.id}/deployments/preflight`)) {
       if (failPreflight) return jsonResponse({ detail: "preflight unavailable" }, 503);
@@ -226,9 +238,11 @@ function setupDeploy({
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[`/projects/${project.id}/deploy`]}>
+      <MemoryRouter initialEntries={[`/projects/${project.id}/deploy${at && `/${at}`}`]}>
         <Routes>
           <Route path="/projects/:projectId/deploy" element={<DeployPage />} />
+          <Route path="/projects/:projectId/deploy/new" element={<NewDeploymentPage />} />
+          <Route path="/projects/:projectId/deploy/:deploymentId" element={<DeploymentPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -238,7 +252,7 @@ function setupDeploy({
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("Deploy Studio", () => {
+describe("Deploy flow", () => {
   it("shows a verified-account selector and the resource/cost/credit preview", async () => {
     setupDeploy();
     expect(await screen.findByRole("combobox", { name: /^AWS account/i })).toHaveValue("aws-1");
@@ -246,7 +260,7 @@ describe("Deploy Studio", () => {
     expect(screen.getByText("$35.48")).toBeInTheDocument();
     expect(screen.getByText(/Within \$100 credit/i)).toBeInTheDocument();
     expect(screen.getByText("aws_ecs_service.app")).toBeInTheDocument();
-    expect(screen.getByText("512 MiB")).toBeInTheDocument();
+    expect(screen.getByText("512 MiB", { selector: "strong" })).toBeInTheDocument();
   });
 
   it("shows the AWS empty state when no verified account exists", async () => {
@@ -271,11 +285,11 @@ describe("Deploy Studio", () => {
     await userEvent.click(screen.getAllByRole("button", { name: "Remove environment variable" })[1]);
     expect(screen.getAllByRole("textbox", { name: "Environment variable name" })).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: /Start dry run/i }));
-    expect(await screen.findByRole("heading", { name: "Dry run" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Review the plan" })).toBeInTheDocument();
     expect(screen.getByText("terraform validate")).toBeInTheDocument();
     expect(screen.getByText("Built-in policy checks")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /main\.tf/i })).toBeInTheDocument();
-    expect(screen.getByText(/resource "aws_ecs_service"/)).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: /main\.tf/i })).toBeInTheDocument();
+    expect(await screen.findByText(/resource "aws_ecs_service"/)).toBeInTheDocument();
     expect(screen.getByText(/Dry run complete; no AWS role was assumed/)).toBeInTheDocument();
     const createCall = calls.find((call) => call.method === "POST" && call.path.endsWith("/deployments"));
     expect(createCall?.body).toMatchObject({
@@ -374,23 +388,21 @@ describe("Deploy Studio", () => {
       expect(
         calls.some((call) => call.path.includes("container_port=8080")),
       ).toBe(true),
-    );    await userEvent.click(screen.getByRole("button", { name: /Start dry run/i }));
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Start dry run/i }));
     const createCall = calls.find((call) => call.method === "POST" && call.path.endsWith("/deployments"));
     expect(createCall?.body).toMatchObject({ container_port: 8080 });
   });
 
-  it("updates mode/count/health path and rejects malformed env keys before submit", async () => {
+  it("rejects malformed env keys before submit", async () => {
     const { calls } = setupDeploy();
     await screen.findByRole("heading", { name: "Estimated cost" });
-    await userEvent.selectOptions(screen.getAllByRole("combobox")[1], "live");
     const desiredInput = screen.getByLabelText(/Tasks to start with/i);
     await userEvent.clear(desiredInput);
     await userEvent.type(desiredInput, "3");
-    await userEvent.clear(document.querySelector<HTMLInputElement>('input[maxlength="200"]')!);
-    await userEvent.type(document.querySelector<HTMLInputElement>('input[maxlength="200"]')!, "healthz");
     await userEvent.click(screen.getByRole("button", { name: /Add key/i }));
     await userEvent.type(screen.getAllByRole("textbox", { name: "Environment variable name" })[1], "BAD KEY");
-    await userEvent.click(screen.getByRole("button", { name: /Deploy live/i }));
+    await userEvent.click(screen.getByRole("button", { name: /Start dry run/i }));
     expect(await screen.findByText(/not a valid environment variable/i)).toHaveAttribute("role", "alert");
     expect(calls.some((call) => call.method === "POST" && call.path.endsWith("/deployments"))).toBe(false);
   });
@@ -422,7 +434,7 @@ describe("Deploy Studio", () => {
 
   it("requires teardown confirmation before deleting a deployment record", async () => {
     setupDeploy({ initialDeployments: [makeDeployment()] });
-    expect(await screen.findByRole("heading", { name: "Dry run" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Review the plan" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Delete record/i }));
     expect(screen.getByRole("dialog", { name: /Delete this deployment record/i })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -435,30 +447,101 @@ describe("Deploy Studio", () => {
     expect(screen.getByRole("button", { name: /Start dry run/i })).toBeEnabled();
   });
 
-  it("asks before a live deployment and names the account, region, and cost", async () => {
+  it("deploys a reviewed plan live with the same settings, after a confirmation", async () => {
     const { calls } = setupDeploy({
+      initialDeployments: [makeDeployment({ cpu: 1024, memory: 3072, env_vars: { LOG_LEVEL: "info" }, desired_count: 2 })],
       preflightOverride: { max_tasks: 4, estimated_monthly_max_usd: 73.46 },
     });
     expect(await screen.findByText(/Up to \$73\.46 at 4 tasks/)).toBeInTheDocument();
-    expect(
-      calls.some((call) => call.path.includes("aws_account_id=aws-1") && call.path.includes("max_tasks=4")),
-    ).toBe(true);
-    const posted = () =>
-      calls.some((call) => call.method === "POST" && call.path.endsWith("/deployments"));
+    expect(calls.some((call) => call.path.includes("cpu=1024") && call.path.includes("memory=3072"))).toBe(true);
+    const post = () => calls.find((call) => call.method === "POST" && call.path.endsWith("/deployments"));
 
-    await userEvent.selectOptions(screen.getAllByRole("combobox")[1], "live");
-    await userEvent.click(screen.getByRole("button", { name: /Deploy live/i }));
+    const button = screen.getByRole("button", { name: "Deploy this plan live" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
     const dialog = screen.getByRole("dialog", { name: /Create these resources in AWS/i });
     expect(dialog).toHaveTextContent("123456789012");
     expect(dialog).toHaveTextContent("ap-southeast-2");
     expect(dialog).toHaveTextContent("up to $73.46 if autoscaling holds 4 tasks");
+    expect(dialog).toHaveTextContent("security scanners didn't check this plan");
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(posted()).toBe(false);
+    expect(post()).toBeUndefined();
 
-    await userEvent.click(screen.getByRole("button", { name: /Deploy live/i }));
+    await userEvent.click(button);
     await userEvent.click(screen.getByRole("button", { name: "Create resources" }));
-    await waitFor(() => expect(posted()).toBe(true));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(post()?.body).toMatchObject({
+        mode: "live",
+        aws_account_id: "aws-1",
+        cpu: 1024,
+        memory: 3072,
+        desired_count: 2,
+        env_vars: { LOG_LEVEL: "info" },
+      }),
+    );
+    expect(await screen.findByText(/Deployment deployme in Production/)).toBeInTheDocument();
+  });
+
+  it("explains why a plan can't go live when the server only allows dry runs", async () => {
+    setupDeploy({ initialDeployments: [makeDeployment()], liveEnabled: false });
+    expect(await screen.findByText(/Live deployments are turned off on this server/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Deploy this plan live" })).toBeDisabled();
+  });
+
+  it("doesn't offer to deploy a dry run that failed", async () => {
+    setupDeploy({ initialDeployments: [makeDeployment({ status: "failed", error_message: "tflint failed" })] });
+    expect(await screen.findByText("tflint failed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Deploy this plan live" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Change settings" })).toHaveAttribute(
+      "href",
+      "/projects/project-1/deploy/new?from=deployment-1234",
+    );
+  });
+
+  it("only offers memory that fits the chosen CPU, and sends the pair", async () => {
+    const { calls } = setupDeploy();
+    await screen.findByRole("heading", { name: "Estimated cost" });
+    const memory = screen.getByRole("combobox", { name: /Memory per task/ });
+    expect(memory).toHaveValue("512");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: /CPU per task/ }), "1024");
+    expect(memory).toHaveValue("2048");
+    expect(within(memory).queryByRole("option", { name: "512 MiB" })).not.toBeInTheDocument();
+    await userEvent.selectOptions(memory, "4096");
+    await waitFor(() =>
+      expect(calls.some((call) => call.path.includes("cpu=1024&memory=4096"))).toBe(true),
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Start dry run/i }));
+    const post = calls.find((call) => call.method === "POST" && call.path.endsWith("/deployments"));
+    expect(post?.body).toMatchObject({ mode: "dry_run", cpu: 1024, memory: 4096 });
+  });
+
+  it("starts from an earlier dry run's settings", async () => {
+    setupDeploy({
+      initialDeployments: [makeDeployment({ cpu: 512, memory: 2048, container_port: 9100, env_vars: { REGION_HINT: "apac" } })],
+      at: "new?from=deployment-1234",
+    });
+    expect(await screen.findByRole("combobox", { name: /CPU per task/ })).toHaveValue("512");
+    expect(screen.getByRole("combobox", { name: /Memory per task/ })).toHaveValue("2048");
+    expect(screen.getByLabelText(/Container port/)).toHaveValue(9100);
+    expect(screen.getByRole("textbox", { name: "Value for REGION_HINT" })).toHaveValue("apac");
+  });
+
+  it("lists deployments with a page for each", async () => {
+    setupDeploy({ initialDeployments: [makeDeployment({ mode: "live", status: "live" })], at: "" });
+    const table = await screen.findByRole("region", { name: "Deployments" });
+    expect(within(table).getByRole("link", { name: "deployme" })).toHaveAttribute(
+      "href",
+      "/projects/project-1/deploy/deployment-1234",
+    );
+    expect(screen.getByRole("link", { name: "New deployment" })).toHaveAttribute("href", "/projects/project-1/deploy/new");
+  });
+
+  it("asks for a service before deploying a repository with several", async () => {
+    setupDeploy({
+      projectOverride: { ...project, support_diagnostics: { ...project.compatibility, needs_selection: true } },
+    });
+    expect(await screen.findByRole("link", { name: "Choose a service" })).toHaveAttribute("href", "/projects/project-1/settings");
+    expect(screen.queryByRole("button", { name: /Start dry run/ })).not.toBeInTheDocument();
   });
 
   it("pre-fills the project's health check path", async () => {

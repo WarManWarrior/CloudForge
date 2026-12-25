@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Deployment, PipelineRun, Project } from "../api/types";
@@ -127,6 +127,39 @@ describe("Project workspace overview", () => {
       expect.objectContaining({ method: "POST" }),
     );
     expect(screen.getByLabelText("Pipeline stage progress")).toBeInTheDocument();
+  });
+
+  it("lists past runs with their steps and files", async () => {
+    const older = { ...run, id: "run-87654321", status: "failed" };
+    routes(async (input) => {
+      const path = String(input);
+      if (path === `/api/projects/${project.id}`) return jsonResponse(project);
+      if (path === `/api/projects/${project.id}/runs`) return jsonResponse([run, older]);
+      if (path === `/api/runs/${run.id}`) return jsonResponse(run);
+      if (path === `/api/runs/${older.id}`) return jsonResponse(older);
+      return jsonResponse([]);
+    });
+    const history = await screen.findByRole("region", { name: "Pipeline runs" });
+    expect(within(history).getByRole("link", { name: "Open files of run run-1234" })).toHaveAttribute(
+      "href",
+      `/projects/${project.id}/artifacts?run=${run.id}`,
+    );
+    const steps = within(history).getByRole("button", { name: "Show steps of run run-8765" });
+    expect(steps).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(steps);
+    expect(steps).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("sends a repository with several apps to the settings first", async () => {
+    const candidates = [{ framework: "fastapi", path: "services/api" }, { framework: "express", path: "services/web" }];
+    routes(async (input) => {
+      if (String(input) === `/api/projects/${project.id}`) {
+        return jsonResponse({ ...project, support_diagnostics: { ...project.compatibility, needs_selection: true, candidates } });
+      }
+      return jsonResponse([]);
+    });
+    expect(await screen.findByRole("link", { name: "Choose the one to deploy" })).toHaveAttribute("href", `/projects/${project.id}/settings`);
+    for (const button of screen.getAllByRole("button", { name: "Start pipeline" })) expect(button).toBeDisabled();
   });
 
   it("shows the live deployment signal", async () => {

@@ -20,6 +20,10 @@ const NewProjectPage = lazy(() => import("../pages/NewProjectPage").then((module
 const AdminPage = lazy(() => import("../pages/AdminPage").then((module) => ({ default: module.AdminPage })));
 const AwsPage = lazy(() => import("../pages/AwsPage").then((module) => ({ default: module.AwsPage })));
 const DeployPage = lazy(() => import("../pages/DeployPage").then((module) => ({ default: module.DeployPage })));
+const NewDeploymentPage = lazy(() => import("../pages/NewDeploymentPage").then((module) => ({ default: module.NewDeploymentPage })));
+const DeploymentPage = lazy(() => import("../pages/DeploymentPage").then((module) => ({ default: module.DeploymentPage })));
+const ProjectSettingsPage = lazy(() => import("../pages/ProjectSettingsPage").then((module) => ({ default: module.ProjectSettingsPage })));
+const AccountPage = lazy(() => import("../pages/AccountPage").then((module) => ({ default: module.AccountPage })));
 const ArtifactsPage = lazy(() => import("../pages/ArtifactsPage").then((module) => ({ default: module.ArtifactsPage })));
 const EvidencePage = lazy(() => import("../pages/EvidencePage").then((module) => ({ default: module.EvidencePage })));
 const RoutesPage = lazy(() => import("../pages/RoutesPage").then((module) => ({ default: module.RoutesPage })));
@@ -116,7 +120,23 @@ function RouterView() {
         <Route path="/projects/:projectId" element={<ProjectWorkspacePage />} />
         <Route
           path="/projects/:projectId/deploy"
-          element={<Suspense fallback={<PageLoading label="Loading deploy studio" />}><DeployPage /></Suspense>}
+          element={<Suspense fallback={<PageLoading label="Loading deployments" />}><DeployPage /></Suspense>}
+        />
+        <Route
+          path="/projects/:projectId/deploy/new"
+          element={<Suspense fallback={<PageLoading />}><NewDeploymentPage /></Suspense>}
+        />
+        <Route
+          path="/projects/:projectId/deploy/:deploymentId"
+          element={<Suspense fallback={<PageLoading />}><DeploymentPage /></Suspense>}
+        />
+        <Route
+          path="/projects/:projectId/settings"
+          element={<Suspense fallback={<PageLoading />}><ProjectSettingsPage /></Suspense>}
+        />
+        <Route
+          path="/account"
+          element={<Suspense fallback={<PageLoading />}><AccountPage /></Suspense>}
         />
         <Route
           path="/projects/:projectId/routes"

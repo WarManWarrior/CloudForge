@@ -6,6 +6,7 @@ import { Link, useParams } from "react-router-dom";
 import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
 import { ProjectTabs } from "../components/ProjectTabs";
+import { RunHistory } from "../components/RunHistory";
 import { RunProgress } from "../components/RunProgress";
 import { tierLabels } from "../components/TierBadge";
 import { PageHeader } from "../components/ui";
@@ -54,7 +55,8 @@ export function ProjectWorkspacePage() {
   const deployments = deploymentsQuery.data ?? [];
   const liveDeployments = deployments.filter((item) => item.status === "live");
   const verifiedAccounts = (accountsQuery.data ?? []).filter((item) => item.status === "verified");
-  const ready = project.status === "ready";
+  const needsService = Boolean(project.support_diagnostics?.needs_selection);
+  const ready = project.status === "ready" && !needsService;
 
   return (
     <div className="page-stack">
@@ -80,7 +82,14 @@ export function ProjectWorkspacePage() {
         }
       />
 
-      {!ready ? (
+      {needsService ? (
+        <div className="notice notice-warning" role="status">
+          <span>
+            This repository holds {project.support_diagnostics?.candidates.length} apps.{" "}
+            <Link to={`/projects/${projectId}/settings`}>Choose the one to deploy</Link> before you start the pipeline.
+          </span>
+        </div>
+      ) : !ready ? (
         <div className="notice notice-warning" role="status">
           {project.compatibility?.reason ?? `This project can't run yet. Its status is "${project.status.replaceAll("_", " ")}".`}
         </div>
@@ -134,6 +143,10 @@ export function ProjectWorkspacePage() {
           </ol>
         </section>
       )}
+
+      {runsQuery.data?.length ? (
+        <RunHistory projectId={projectId} runs={runsQuery.data} shownRun={shownRun} onShow={setActiveRun} />
+      ) : null}
 
       {project.relaxed_security_context ? (
         <div className="notice notice-warning" role="status">

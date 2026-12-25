@@ -3,6 +3,7 @@ import type {
   AdminDeployment,
   AdminOverview,
   AdminProject,
+  AdminRun,
   AdminUser,
   Artifact,
   AuditEvent,
@@ -21,6 +22,7 @@ import type {
   PipelineRun,
   PreflightSummary,
   Project,
+  ProjectUpdateInput,
   RegisterInput,
   RouteIntelligenceResponse,
   Simulation,
@@ -47,6 +49,8 @@ export const SESSION_EXPIRED_EVENT = "cloudforge:session-expired";
 const AUTH_PATHS = ["/api/auth/", "/api/admin/login"];
 
 function isSessionBearingPath(path: string): boolean {
+  // Unlike the rest of /api/auth/, changing a password needs a live session.
+  if (path === "/api/auth/password") return true;
   return !AUTH_PATHS.some((prefix) => path === prefix || path.startsWith(prefix));
 }
 
@@ -184,6 +188,18 @@ export const api = {
   project: (id: string) => apiFetch<Project>(`/api/projects/${encodeURIComponent(id)}`),
   createProject: (body: Record<string, unknown>) =>
     apiFetch<Project>("/api/projects", { method: "POST", body: JSON.stringify(body) }),
+  updateProject: (id: string, body: ProjectUpdateInput) =>
+    apiFetch<Project>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteProject: (id: string) =>
+    apiFetch<{ status: string }>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    apiFetch<{ status: string }>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
   projectRuns: (projectId: string) =>
     apiFetch<PipelineRun[]>(
       `/api/projects/${encodeURIComponent(projectId)}/runs`,
@@ -310,8 +326,8 @@ export const api = {
     }),
   adminProjects: () => apiFetch<AdminProject[]>("/api/admin/projects"),
   adminDeployments: () => apiFetch<AdminDeployment[]>("/api/admin/deployments"),
-  adminRuns: () => apiFetch<PipelineRun[]>("/api/admin/runs"),
-  audit: () => apiFetch<AuditEvent[]>("/api/admin/audit"),
+  adminRuns: () => apiFetch<AdminRun[]>("/api/admin/runs"),
+  adminAudit: () => apiFetch<AuditEvent[]>("/api/admin/audit"),
   createPr: (runId: string, githubPat: string, title: string, body: string) =>
     apiFetch<{ pr_url: string }>(`/api/runs/${encodeURIComponent(runId)}/pr`, {
       method: "POST",

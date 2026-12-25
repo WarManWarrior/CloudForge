@@ -1,4 +1,4 @@
-import { CircleHelp, LogOut } from "lucide-react";
+import { CircleHelp, CircleUser, LogOut } from "lucide-react";
 import type { ReactNode } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../app/auth";
@@ -40,7 +40,14 @@ export function AppShell({ children }: { children: ReactNode }) {
           <button className="button button-ghost button-small" type="button" aria-haspopup="dialog" onClick={openGuide}>
             <CircleHelp size={16} aria-hidden="true" /> Help
           </button>
-          <span className="app-user" title={user?.username}>{user?.username}</span>
+          <NavLink
+            className={({ isActive }) => `app-user${isActive ? " app-user-active" : ""}`}
+            to="/account"
+            title={`Account: ${user?.username ?? ""}`}
+          >
+            <CircleUser size={16} aria-hidden="true" />
+            <span className="app-user-name">{user?.username}</span>
+          </NavLink>
           <button
             className="icon-button"
             type="button"

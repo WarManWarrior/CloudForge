@@ -4,7 +4,9 @@ import {
   Boxes,
   CloudCog,
   ExternalLink,
+  Play,
   Rocket,
+  ScrollText,
   Search,
   ShieldCheck,
   Users,
@@ -12,18 +14,22 @@ import {
 import { useDeferredValue, useMemo, useState } from "react";
 import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
-import type { AdminDeployment, AdminProject, AdminUser, DeploymentStatus } from "../api/types";
+import type { AdminDeployment, AdminProject, AdminRun, AdminUser, AuditEvent, DeploymentStatus } from "../api/types";
 import { useAuth } from "../app/auth";
+import { auditLabel } from "../app/audit";
 import { usePageTitle } from "../app/pageTitle";
+import { resultLabel, runDuration, runTone } from "../app/runs";
 import { StatusBadge } from "../components/ui";
 
-type AdminTab = "overview" | "users" | "projects" | "deployments";
+type AdminTab = "overview" | "users" | "projects" | "runs" | "deployments" | "audit";
 
 const tabs: Array<{ id: AdminTab; label: string; icon: typeof Activity }> = [
   { id: "overview", label: "Overview", icon: Activity },
   { id: "users", label: "Users", icon: Users },
   { id: "projects", label: "Projects", icon: Boxes },
+  { id: "runs", label: "Runs", icon: Play },
   { id: "deployments", label: "Deployments", icon: Rocket },
+  { id: "audit", label: "Audit log", icon: ScrollText },
 ];
 
 export function AdminPage() {
@@ -38,6 +44,8 @@ export function AdminPage() {
   const users = useQuery({ queryKey: ["admin-users"], queryFn: api.adminUsers, enabled: tab === "users" });
   const projects = useQuery({ queryKey: ["admin-projects"], queryFn: api.adminProjects, enabled: tab === "projects" });
   const deployments = useQuery({ queryKey: ["admin-deployments"], queryFn: api.adminDeployments, enabled: tab === "deployments" });
+  const runs = useQuery({ queryKey: ["admin-runs"], queryFn: api.adminRuns, enabled: tab === "runs" });
+  const audit = useQuery({ queryKey: ["admin-audit"], queryFn: api.adminAudit, enabled: tab === "audit" });
 
   const updateUser = useMutation({
     mutationFn: ({ id, disabled }: { id: string; disabled: boolean }) =>
@@ -82,11 +90,33 @@ export function AdminPage() {
     );
   }, [deferredSearch, deployments.data]);
 
+  const filteredRuns = useMemo(
+    () =>
+      (runs.data ?? []).filter((item) =>
+        [item.project_name, item.owner_username, item.status, item.id, item.error_id]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(deferredSearch)),
+      ),
+    [deferredSearch, runs.data],
+  );
+
+  const filteredAudit = useMemo(
+    () =>
+      (audit.data ?? []).filter((item) =>
+        [auditLabel(item.action), item.action, item.actor_username, item.target, item.ip]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(deferredSearch)),
+      ),
+    [deferredSearch, audit.data],
+  );
+
   const counts = {
     overview: undefined,
     users: users.data?.length,
     projects: projects.data?.length,
+    runs: runs.data?.length,
     deployments: deployments.data?.length,
+    audit: audit.data?.length,
   } as const;
 
   return (
@@ -120,11 +150,11 @@ export function AdminPage() {
       {tab !== "overview" ? (
         <label className="admin-search">
           <Search size={16} aria-hidden="true" />
-          <span className="sr-only">Search {tab}</span>
+          <span className="sr-only">Search {tabs.find((item) => item.id === tab)!.label.toLowerCase()}</span>
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder={`Search ${tab}…`}
+            placeholder={`Search ${tabs.find((item) => item.id === tab)!.label.toLowerCase()}…`}
             autoComplete="off"
           />
         </label>
@@ -142,6 +172,10 @@ export function AdminPage() {
         />
       ) : tab === "projects" ? (
         <ProjectsPanel query={projects} rows={filteredProjects} />
+      ) : tab === "runs" ? (
+        <RunsPanel query={runs} rows={filteredRuns} />
+      ) : tab === "audit" ? (
+        <AuditPanel query={audit} rows={filteredAudit} />
       ) : (
         <DeploymentsPanel query={deployments} rows={filteredDeployments} />
       )}
@@ -283,6 +317,69 @@ function DeploymentsPanel({ query, rows }: { query: ReturnType<typeof useQuery>;
           </table>
         </div>
       )}
+    </section>
+  );
+}
+
+/** The server returns the newest rows only, so say when the list is cut. */
+const listLimit = 200;
+
+function RunsPanel({ query, rows }: { query: ReturnType<typeof useQuery>; rows: AdminRun[] }) {
+  if (query.isLoading) return <AdminSkeleton />;
+  if (query.isError) return <div className="admin-error">Pipeline runs are unavailable.</div>;
+  return (
+    <section className="admin-panel">
+      <div className="admin-panel-head"><h2>Runs</h2><span>{rows.length} shown</span></div>
+      {rows.length === 0 ? <div className="admin-empty">No runs to show.</div> : (
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>Project</th><th>Owner</th><th>Status</th><th>Numbers</th><th>Started</th><th>Took</th><th>Error ID</th></tr></thead>
+            <tbody>
+              {rows.map((item) => (
+                <tr key={item.id}>
+                  <td><span className="admin-user-cell"><strong title={item.project_name}>{item.project_name}</strong><small>{item.id.slice(0, 8)}</small></span></td>
+                  <td>{item.owner_username}</td>
+                  <td><StatusBadge tone={runTone(item.status)}>{item.status}</StatusBadge></td>
+                  <td>{resultLabel(item)}</td>
+                  <td>{new Date(item.created_at).toLocaleString()}</td>
+                  <td>{runDuration(item)}</td>
+                  <td>{item.error_id ? <code>{item.error_id}</code> : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {(query.data as AdminRun[]).length >= listLimit ? <p className="table-footnote admin-footnote">Showing the newest {listLimit} runs.</p> : null}
+    </section>
+  );
+}
+
+function AuditPanel({ query, rows }: { query: ReturnType<typeof useQuery>; rows: AuditEvent[] }) {
+  if (query.isLoading) return <AdminSkeleton />;
+  if (query.isError) return <div className="admin-error">The audit log is unavailable.</div>;
+  return (
+    <section className="admin-panel">
+      <div className="admin-panel-head"><h2>Audit log</h2><span>{rows.length} shown</span></div>
+      {rows.length === 0 ? <div className="admin-empty">No events to show.</div> : (
+        <div className="admin-table-wrap">
+          <table className="admin-table">
+            <thead><tr><th>When</th><th>Who</th><th>What</th><th>Target</th><th>IP address</th></tr></thead>
+            <tbody>
+              {rows.map((item) => (
+                <tr key={item.id}>
+                  <td>{new Date(item.created_at).toLocaleString()}</td>
+                  <td>{item.actor_username ?? (item.actor_id ? "Deleted user" : "System")}</td>
+                  <td>{auditLabel(item.action)}</td>
+                  <td><code>{item.target}</code></td>
+                  <td>{item.ip ? <code>{item.ip}</code> : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {(query.data as AuditEvent[]).length >= listLimit ? <p className="table-footnote admin-footnote">Showing the newest {listLimit} events.</p> : null}
     </section>
   );
 }

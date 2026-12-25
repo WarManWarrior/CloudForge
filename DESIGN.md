@@ -30,6 +30,8 @@ Geist for text and Geist Mono for code, both self-hosted. Page titles are 32px, 
 - Borders first. Shadows are for panels that float over the page.
 - The workspace has one top bar. Project pages all start with the same breadcrumb and tabs.
 - One primary (black) button per section.
+- A deployment goes Configure, Review, Deploy. The form only starts dry runs; going live happens from a reviewed plan, after a confirmation.
+- Charts use `#0761d1` first and `#eb6834` second, with one scale per chart. A failed check leaves a gap.
 - Optional settings go in a closed `details.advanced` block.
 
 ## Words

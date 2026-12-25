@@ -43,6 +43,8 @@ export interface RegisterInput {
 
 export interface Capabilities {
   research_ui: boolean;
+  /** False when the server only allows dry runs. */
+  live_deployments_enabled?: boolean;
 }
 
 export interface CompatibilityReport {
@@ -60,6 +62,8 @@ export interface CompatibilityReport {
   health_path?: string | null;
   backing_services?: BackingService[];
   byod_dockerfile?: boolean;
+  /** The chosen folder in a repository with several services. */
+  service_path?: string;
   writable_paths?: string[];
   blocked_reasons?: string[];
 }
@@ -92,6 +96,22 @@ export interface Project {
   updated_at: string;
 }
 
+/** Omitted fields stay as they are; null clears an optional one. */
+export interface ProjectUpdateInput {
+  service_path?: string;
+  stateless_confirmed?: boolean;
+  relaxed_security_context?: boolean;
+  acknowledge_relaxed_security?: boolean;
+  port_override?: number | null;
+  health_path_override?: string | null;
+  network_policy_egress_allowlist?: Project["network_policy_egress_allowlist"];
+  iac_enabled?: boolean;
+  aws_region?: string;
+  environment?: string;
+  hostname?: string | null;
+  oidc_role_arn?: string | null;
+}
+
 export interface PipelineRun {
   id: string;
   project_id: string;
@@ -106,6 +126,11 @@ export interface PipelineRun {
   error_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface AdminRun extends PipelineRun {
+  project_name: string;
+  owner_username: string;
 }
 
 export interface RunEvent {
@@ -259,6 +284,7 @@ export interface AdminUser {
 export interface AuditEvent {
   id: string;
   actor_id: string | null;
+  actor_username?: string | null;
   action: string;
   target: string;
   ip: string | null;

@@ -8,6 +8,7 @@ export function ProjectTabs({ projectId, name }: { projectId: string; name: stri
     { to: `${base}/deploy`, label: "Deploy", end: false },
     { to: `${base}/routes`, label: "Routes", end: false },
     { to: `${base}/artifacts`, label: "Artifacts", end: false },
+    { to: `${base}/settings`, label: "Settings", end: false },
   ];
   return (
     <div className="project-bar">

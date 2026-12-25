@@ -2,7 +2,8 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installFetch, jsonResponse, renderWithApp } from "../test/helpers";
-import { NewProjectPage, parseEgressRows } from "./NewProjectPage";
+import { parseEgressRows } from "../components/EgressEditor";
+import { NewProjectPage } from "./NewProjectPage";
 import { ProjectsPage } from "./ProjectsPage";
 
 const project = {

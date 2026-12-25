@@ -282,3 +282,29 @@ def test_admin_lists_name_the_project_owner_and_actor(tmp_path: Path) -> None:
     assert (run["project_name"], run["owner_username"]) == ("demo-api", "alice")
     events = client.get("/api/admin/audit").json()
     assert {event["actor_username"] for event in events} == {"alice"}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("aws_region", 'us-east-1"\n}'),
+        ("aws_region", "somewhere"),
+        ("hostname", 'api.example.com" }'),
+        ("hostname", "-api.example.com"),
+        ("oidc_role_arn", 'arn:aws:iam::123456789012:role/x"'),
+        ("oidc_role_arn", "arn:aws:iam::123:role/deploy"),
+    ],
+)
+def test_values_written_into_generated_files_are_checked(
+    tmp_path: Path, field: str, value: str
+) -> None:
+    client, *_ = build_client(tmp_path)
+    headers = login(client, "alice")
+    url = f"/api/projects/{make_project(client, headers)['id']}"
+    assert client.patch(url, json={field: value}, headers=headers).status_code == 422
+    good = {
+        "aws_region": "us-gov-west-1",
+        "hostname": "api.example.com",
+        "oidc_role_arn": "arn:aws:iam::123456789012:role/ci/deploy",
+    }
+    assert client.patch(url, json=good, headers=headers).status_code == 200
