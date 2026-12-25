@@ -47,6 +47,12 @@ class UserOut(BaseModel):
 
 class CapabilitiesOut(BaseModel):
     research_ui: bool = False
+    live_deployments_enabled: bool = False
+
+
+class PasswordChange(BaseModel):
+    current_password: SecretStr = Field(min_length=1, max_length=128)
+    new_password: SecretStr = Field(min_length=12, max_length=128)
 
 
 class ProjectCreate(BaseModel):
@@ -87,6 +93,16 @@ class ProjectCreate(BaseModel):
 
 
 class ProjectUpdate(BaseModel):
+    """Omitted fields stay as they are.
+
+    An explicit null clears ``port_override``, ``health_path_override``,
+    ``hostname`` and ``oidc_role_arn``.
+    """
+
+    service_path: str | None = Field(default=None, min_length=1, max_length=300)
+    network_policy_egress_allowlist: list[NetworkEgressRule] | None = Field(
+        default=None, max_length=64
+    )
     stateless_confirmed: bool | None = None
     relaxed_security_context: bool | None = None
     acknowledge_relaxed_security: bool = False

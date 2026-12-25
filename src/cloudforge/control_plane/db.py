@@ -479,6 +479,13 @@ class Database:
     def set_user_disabled(self, user_id: str, disabled: bool) -> None:
         self.set_user_active(user_id, not disabled)
 
+    def update_user_password(self, user_id: str, password_hash: str) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (password_hash, user_id),
+            )
+
     def bump_token_version(self, user_id: str) -> None:
         with self.connection() as conn:
             conn.execute(
@@ -1173,9 +1180,16 @@ class Database:
         health_path_override: str | None = None,
         iac_enabled: bool | None = None,
         iac_config_json: str | None = None,
+        network_policy_egress_json: str | None = None,
+        clear_port_override: bool = False,
+        clear_health_path_override: bool = False,
     ) -> None:
         sets = ["updated_at = ?"]
         values: list[Any] = [utcnow_iso()]
+        if clear_port_override:
+            sets.append("port_override = NULL")
+        if clear_health_path_override:
+            sets.append("health_path_override = NULL")
         for column, value in (
             ("framework", framework),
             ("status", status),
@@ -1185,6 +1199,7 @@ class Database:
             ("port_override", port_override),
             ("health_path_override", health_path_override),
             ("iac_config_json", iac_config_json),
+            ("network_policy_egress_json", network_policy_egress_json),
         ):
             if value is not None:
                 sets.append(f"{column} = ?")
@@ -1201,6 +1216,12 @@ class Database:
         values.append(project_id)
         with self.connection() as conn:
             conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id = ?", values)
+
+    def delete_project(self, project_id: str) -> bool:
+        """Delete a project; its runs, artifacts and deployments cascade."""
+        with self.connection() as conn:
+            cursor = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        return cursor.rowcount > 0
 
     # Pipeline runs
     def create_run(
@@ -1231,6 +1252,20 @@ class Database:
                 ),
             )
         return self.get_run(run_id, owner_id, is_admin=True)  # type: ignore[return-value]
+
+    def list_admin_runs(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.*, p.name AS project_name, u.username AS owner_username
+                FROM pipeline_runs r
+                JOIN projects p ON p.id = r.project_id
+                JOIN users u ON u.id = r.owner_id
+                ORDER BY r.created_at DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def update_run_mode(
         self, run_id: str, execution_mode: str, metric_source: str
@@ -1478,7 +1513,12 @@ class Database:
     def list_audit(self, limit: int = 200) -> list[dict[str, Any]]:
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT * FROM audit_events ORDER BY created_at DESC LIMIT ?", (limit,)
+                """
+                SELECT a.*, u.username AS actor_username
+                FROM audit_events a LEFT JOIN users u ON u.id = a.actor_id
+                ORDER BY a.created_at DESC LIMIT ?
+                """,
+                (limit,),
             ).fetchall()
         return [dict(row) for row in rows]
 

@@ -58,13 +58,30 @@ def _diagnostic_message(code: str, framework: str) -> str:
 
 
 def classify_repository(
-    repo_path: Path, framework_hint: str | None = None
+    repo_path: Path,
+    framework_hint: str | None = None,
+    *,
+    service_path: str | None = None,
 ) -> OnboardingProfile:
-    """Classify a repository without executing any of its code."""
+    """Classify a repository without executing any of its code.
+
+    ``service_path`` names one detected candidate by its relative path. It
+    settles a multi-service repository, so ``needs_selection`` is then false.
+    """
     repo_path = Path(repo_path)
     candidates = detect_candidates(repo_path)
     selected: dict[str, str] | None = None
-    if framework_hint:
+    if service_path is not None:
+        selected = next(
+            (candidate for candidate in candidates if candidate["path"] == service_path),
+            None,
+        )
+        if selected is None:
+            raise ValueError("service_path is not one of the detected services")
+        service_root = (repo_path / service_path).resolve()
+        if not service_root.is_relative_to(repo_path.resolve()):
+            raise ValueError("service_path leaves the repository")
+    elif framework_hint:
         selected = next(
             (candidate for candidate in candidates if candidate["framework"] == framework_hint),
             None,
@@ -98,7 +115,7 @@ def classify_repository(
         if candidate["framework"] in _NATIVE_FRAMEWORKS
         or candidate["framework"] in _ADAPTER_FRAMEWORKS
     ]
-    needs_selection = len(supported_candidates) > 1
+    needs_selection = service_path is None and len(supported_candidates) > 1
 
     if byod_dockerfile:
         support_tier = "tier2_universal"
