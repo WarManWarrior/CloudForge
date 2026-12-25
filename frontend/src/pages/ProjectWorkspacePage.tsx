@@ -56,6 +56,7 @@ export function ProjectWorkspacePage() {
   const liveDeployments = deployments.filter((item) => item.status === "live");
   const verifiedAccounts = (accountsQuery.data ?? []).filter((item) => item.status === "verified");
   const needsService = Boolean(project.support_diagnostics?.needs_selection);
+  const startupWarnings = project.support_diagnostics?.startup_warnings ?? [];
   const ready = project.status === "ready" && !needsService;
 
   return (
@@ -92,6 +93,17 @@ export function ProjectWorkspacePage() {
       ) : !ready ? (
         <div className="notice notice-warning" role="status">
           {project.compatibility?.reason ?? `This project can't run yet. Its status is "${project.status.replaceAll("_", " ")}".`}
+        </div>
+      ) : null}
+
+      {ready && startupWarnings.length ? (
+        <div className="notice notice-warning" role="status">
+          <div>
+            <strong>This app may not start</strong>
+            <ul>
+              {startupWarnings.map((warning) => <li key={warning}>{warning}</li>)}
+            </ul>
+          </div>
         </div>
       ) : null}
 

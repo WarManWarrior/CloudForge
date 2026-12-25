@@ -114,5 +114,5 @@ def test_phase1_and_phase2_manifests_enforce_security_and_no_cpu_limit() -> None
     assert container["volumeMounts"][0]["mountPath"] == "/tmp"
     assert dep["spec"]["template"]["spec"]["volumes"][0]["emptyDir"] == {}
     env_names = [e["name"] for e in container["env"]]
-    assert env_names == ["API_TOKEN", "APP_ENV"]
-    assert "secretKeyRef" in container["env"][0]["valueFrom"]
+    assert env_names == ["PORT", "API_TOKEN", "APP_ENV"]
+    assert "secretKeyRef" in container["env"][1]["valueFrom"]

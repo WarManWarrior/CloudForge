@@ -6,11 +6,11 @@ metadata:
   labels:
     app: {{ app_name | tojson }}
     managed-by: "cloudforge"
-data:
 {% if config_keys %}
+# Fill in and uncomment what the app needs. Settings left out keep the app's own
+# defaults; an empty string would replace them.
 {% for key in config_keys %}
-  {{ key | tojson }}: ""
+#   {{ key }}: "value"
 {% endfor %}
-{% else %}
-  {}
 {% endif %}
+data: {}

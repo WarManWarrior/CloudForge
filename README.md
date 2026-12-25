@@ -132,7 +132,7 @@ npm run build
 npm audit --omit=dev --audit-level=high
 ```
 
-The unit suite currently passes **344 tests** (2 skipped). CI runs 13 jobs on
+The unit suite currently passes **450+ tests**. CI runs 13 jobs on
 Ubuntu 24.04, including the Python 3.11/3.12 matrix, corpus, validator and IaC
 integration, sandbox/escape checks, packaging, coverage, security audit, and the
 CSP-checked frontend build.

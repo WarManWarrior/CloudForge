@@ -23,10 +23,13 @@ from cloudforge.deploy.ecs_scaler import (
 
 @dataclass(frozen=True)
 class ServiceMetrics:
-    """One CloudWatch window for an ECS service."""
+    """One CloudWatch window for an ECS service.
 
-    cpu_pct: float
-    mem_pct: float
+    ``None`` means CloudWatch has no datapoint yet, which isn't the same as idle.
+    """
+
+    cpu_pct: float | None
+    mem_pct: float | None
     rps: float | None = None
 
 
@@ -71,47 +74,43 @@ class CloudWatchMetricsReader:
     def alb_available(self) -> bool:
         return bool(self.alb_arn_suffix and self.target_group_arn_suffix)
 
-    def _queries(self) -> list[dict[str, Any]]:
-        queries: list[dict[str, Any]] = [
-            {
-                "Id": "cpu",
-                "Namespace": "AWS/ECS",
-                "MetricName": "CPUUtilization",
-                "Dimensions": [
-                    {"Name": "ClusterName", "Value": self.cluster},
-                    {"Name": "ServiceName", "Value": self.service},
-                ],
-                "Stat": "Average",
-                "Period": self.period_seconds,
-                "ReturnData": True,
-            },
-            {
-                "Id": "mem",
-                "Namespace": "AWS/ECS",
-                "MetricName": "MemoryUtilization",
-                "Dimensions": [
-                    {"Name": "ClusterName", "Value": self.cluster},
-                    {"Name": "ServiceName", "Value": self.service},
-                ],
-                "Stat": "Average",
-                "Period": self.period_seconds,
-                "ReturnData": True,
-            },
-        ]
-        if self.alb_available:
-            queries.append(
-                {
-                    "Id": "rps",
-                    "Namespace": "AWS/ApplicationELB",
-                    "MetricName": "RequestCountPerTarget",
+    def _query(
+        self, query_id: str, namespace: str, metric: str, stat: str, dimensions: dict[str, str]
+    ) -> dict[str, Any]:
+        return {
+            "Id": query_id,
+            "MetricStat": {
+                "Metric": {
+                    "Namespace": namespace,
+                    "MetricName": metric,
                     "Dimensions": [
-                        {"Name": "LoadBalancer", "Value": self.alb_arn_suffix},
-                        {"Name": "TargetGroup", "Value": self.target_group_arn_suffix},
+                        {"Name": name, "Value": value} for name, value in dimensions.items()
                     ],
-                    "Stat": "Sum",
-                    "Period": self.period_seconds,
-                    "ReturnData": True,
-                }
+                },
+                "Period": self.period_seconds,
+                "Stat": stat,
+            },
+            "ReturnData": True,
+        }
+
+    def _queries(self) -> list[dict[str, Any]]:
+        service = {"ClusterName": self.cluster, "ServiceName": self.service}
+        queries = [
+            self._query("cpu", "AWS/ECS", "CPUUtilization", "Average", service),
+            self._query("mem", "AWS/ECS", "MemoryUtilization", "Average", service),
+        ]
+        if self.alb_arn_suffix and self.target_group_arn_suffix:
+            queries.append(
+                self._query(
+                    "rps",
+                    "AWS/ApplicationELB",
+                    "RequestCountPerTarget",
+                    "Sum",
+                    {
+                        "LoadBalancer": self.alb_arn_suffix,
+                        "TargetGroup": self.target_group_arn_suffix,
+                    },
+                )
             )
         return queries
 
@@ -146,7 +145,7 @@ class CloudWatchMetricsReader:
             if rps_series
             else None
         )
-        return ServiceMetrics(cpu_pct=cpu or 0.0, mem_pct=mem or 0.0, rps=rps)
+        return ServiceMetrics(cpu_pct=cpu, mem_pct=mem, rps=rps)
 
 
 def _latest(values: list[Any] | None) -> float | None:

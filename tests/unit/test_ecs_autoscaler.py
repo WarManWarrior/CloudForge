@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import botocore.session
 import pytest
 from botocore.exceptions import ClientError
+from botocore.validate import ParamValidator
 from pydantic import SecretStr
 
 from cloudforge.autoscaler.scaler import ScalingError
@@ -326,7 +329,7 @@ def test_cloudwatch_reader_uses_ecs_and_alb_metrics() -> None:
     metrics = reader.read()
 
     assert metrics == ServiceMetrics(cpu_pct=42.5, mem_pct=61.0, rps=2.0)
-    namespaces = {query["Namespace"] for query in cloudwatch.queries}
+    namespaces = {query["MetricStat"]["Metric"]["Namespace"] for query in cloudwatch.queries}
     assert namespaces == {"AWS/ECS", "AWS/ApplicationELB"}
 
 
@@ -344,7 +347,69 @@ def test_cloudwatch_reader_falls_back_without_alb_suffixes() -> None:
     assert metrics.cpu_pct == 42.5
     assert metrics.mem_pct == 61.0
     assert metrics.rps is None
-    assert all(query["Namespace"] == "AWS/ECS" for query in cloudwatch.queries)
+    assert all(
+        query["MetricStat"]["Metric"]["Namespace"] == "AWS/ECS"
+        for query in cloudwatch.queries
+    )
+
+
+def test_cloudwatch_query_is_valid_for_the_aws_api() -> None:
+    """The fake client accepts anything, so check against botocore's own model."""
+
+    reader = CloudWatchMetricsReader(
+        cluster="c", service="s", region="eu-west-1",
+        alb_arn_suffix="app/x/1", target_group_arn_suffix="targetgroup/x/2",
+        client=FakeCloudWatch(),
+    )
+    model = botocore.session.get_session().get_service_model("cloudwatch")
+    report = ParamValidator().validate(
+        {
+            "MetricDataQueries": reader._queries(),
+            "StartTime": datetime.now(UTC),
+            "EndTime": datetime.now(UTC),
+        },
+        model.operation_model("GetMetricData").input_shape,
+    )
+    assert not report.has_errors(), report.generate_report()
+
+
+def test_missing_metrics_hold_instead_of_scaling_in(tmp_path: Path) -> None:
+    scaler = FakeScaler(desired=3, running=3)
+    clock = FakeClock(10_000.0)
+    manager, db, _settings = make_manager(
+        tmp_path, scaler=scaler, reader=FakeReader(ServiceMetrics(None, None)), clock=clock
+    )
+    deployment = make_deployment(db, desired_count=3)
+    for _ in range(30):
+        event = manager.run_tick(deployment["id"])
+        clock.advance(60)
+    assert event is not None and event["action"] == "hold"
+    assert scaler.applied == []
+
+
+def test_a_small_task_is_not_credited_with_a_full_core(tmp_path: Path) -> None:
+    """Calibrated at one core, but the task has a quarter of one."""
+
+    scaler = FakeScaler(desired=1, running=1)
+    clock = FakeClock(10_000.0)
+    manager, db, _settings = make_manager(
+        tmp_path, scaler=scaler, reader=FakeReader(ServiceMetrics(95.0, 20.0)), clock=clock
+    )
+    deployment = make_deployment(db, cpu=256)
+    run = db.create_run(deployment["project_id"], deployment["owner_id"])
+    db.save_route_report(
+        run["id"],
+        deployment["owner_id"],
+        [],
+        {"c_max_cpu_cores": 1.0, "c_max_mem_bytes": 2 * 1024**3},
+        "stage3a_docker_cgroups",
+        "live_k6_prometheus_cgroup",
+    )
+    for _ in range(3):
+        manager.run_tick(deployment["id"])
+        scaler.running = scaler.desired
+        clock.advance(60)
+    assert scaler.applied and scaler.applied[0] >= 2
 
 
 def test_cloudwatch_reader_redacts_failures() -> None:

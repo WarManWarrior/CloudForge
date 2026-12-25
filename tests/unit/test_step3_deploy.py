@@ -508,6 +508,7 @@ def test_runner_live_sequence_uses_temporary_credentials(
     )
     monkeypatch.setattr(runner, "_push_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(runner, "_force_new_deployment", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "_wait_until_healthy", lambda *args, **kwargs: None)
     result = runner.execute(request)
     assert result.status == "live"
     assert calls == ["terraform init", "terraform plan", "terraform apply"]

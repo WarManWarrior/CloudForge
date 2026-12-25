@@ -24,4 +24,4 @@ def test_go_version_and_plan() -> None:
     plan = build_plan(config, FIXTURE)
     assert plan.template_name == "Dockerfile.go.j2"
     assert plan.context["go_version"] == "1.22"
-    assert plan.context["cmd"] == ["/app"]
+    assert plan.context["cmd"] == ["/app/server"]

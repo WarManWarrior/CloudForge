@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from cloudforge.adapters import get_adapter
@@ -12,6 +13,7 @@ from cloudforge.adapters.discovery import (
     discover_spring_routes,
     health_probe_route,
 )
+from cloudforge.app_startup import iter_source_files
 from cloudforge.ast_intel.js_analyzer import analyze_express_project
 from cloudforge.ast_intel.python_analyzer import analyze_python_project
 from cloudforge.contracts.models import (
@@ -22,6 +24,9 @@ from cloudforge.contracts.models import (
     RepositoryAnalysisResult,
     RouteRecord,
 )
+
+# Set by CloudForge, so never something the user has to fill in.
+_MANAGED_ENV_KEYS = frozenset({"PORT"})
 
 # Pre-registered static scoring weights (frozen prior to Sprint 1 k6 probing).
 _CPU_BASE = 1.0
@@ -73,18 +78,45 @@ def compute_static_scores(
 
 
 def _collect_source_files(root: Path, framework_hint: str | None) -> tuple[list[Path], list[Path]]:
-    py_files: list[Path] = []
-    js_files: list[Path] = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if any(part in {"node_modules", ".venv", "__pycache__", ".git"} for part in path.parts):
-            continue
-        if path.suffix == ".py" and framework_hint in (None, "fastapi", "flask"):
-            py_files.append(path)
-        elif path.suffix in {".js", ".ts"} and framework_hint in (None, "express"):
-            js_files.append(path)
+    # Tests declare routes and read settings the running service never uses.
+    files = sorted(iter_source_files(root, {".py", ".js", ".mjs", ".cjs", ".ts"}))
+    py_files = [
+        path
+        for path in files
+        if path.suffix == ".py" and framework_hint in (None, "fastapi", "flask")
+    ]
+    js_files = [
+        path
+        for path in files
+        if path.suffix != ".py" and framework_hint in (None, "express")
+    ]
     return py_files, js_files
+
+
+def _declared_env_keys(root: Path) -> set[str]:
+    """Names from the example env file; PORT is set by CloudForge itself."""
+
+    keys: set[str] = set()
+    for name in (".env.example", ".env.sample", ".env.template"):
+        try:
+            text = (Path(root) / name).read_text(encoding="utf-8-sig", errors="ignore")
+        except OSError:
+            continue
+        keys.update(
+            re.findall(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=", text, re.MULTILINE)
+        )
+    return keys
+
+
+def _adapter_env_keys(root: Path, framework: str) -> list[str]:
+    keys = _declared_env_keys(root)
+    if framework == "django":
+        py_files, _ = _collect_source_files(root, "fastapi")
+        keys.update(analyze_python_project(py_files, root)[3] if py_files else [])
+    elif framework in {"nestjs", "fastify", "nextjs"}:
+        _, js_files = _collect_source_files(root, "express")
+        keys.update(analyze_express_project(js_files, root)[3] if js_files else [])
+    return sorted(keys - _MANAGED_ENV_KEYS)
 
 
 _ADAPTER_FRAMEWORKS = {"django", "spring", "go", "nextjs", "nestjs", "fastify", "byod"}
@@ -201,7 +233,7 @@ def _adapter_analysis(
     return RepositoryAnalysisResult(
         frameworks=[framework],
         routes=routes,
-        env_keys=[],
+        env_keys=_adapter_env_keys(root, framework),
         analyzer_version=ANALYZER_VERSION,
         scorer_version=SCORER_VERSION,
         adapter_versions={adapter_id: version},
@@ -247,7 +279,8 @@ def analyze_repository_full(
         all_env_keys.update(js_envs)
 
     frameworks = sorted({r.framework for r in all_routes})
-    env_keys = sorted(all_env_keys | {k for r in all_routes for k in r.env_keys})
+    all_env_keys |= {k for r in all_routes for k in r.env_keys} | _declared_env_keys(root)
+    env_keys = sorted(all_env_keys - _MANAGED_ENV_KEYS)
 
     return RepositoryAnalysisResult(
         commit_sha=commit_sha,

@@ -131,12 +131,16 @@ def test_configmap_and_secret_split_and_env_refs() -> None:
     configmap = yaml.safe_load(compiled.k8s_configmap)
     secret = yaml.safe_load(compiled.k8s_secret)
     assert configmap["kind"] == "ConfigMap"
-    assert set(configmap["data"]) == {"APP_ENV"}
-    assert configmap["data"]["APP_ENV"] == ""
+    # Blank values would override the defaults written in the app, so the keys
+    # are only listed as comments and the references are optional.
+    assert configmap["data"] == {}
+    assert '#   APP_ENV: "value"' in compiled.k8s_configmap
+    assert env["APP_ENV"]["valueFrom"]["configMapKeyRef"]["optional"] is True
+    assert env["API_TOKEN"]["valueFrom"]["secretKeyRef"]["optional"] is True
     assert secret["kind"] == "Secret"
     assert secret["type"] == "Opaque"
-    assert set(secret["stringData"]) == {"API_TOKEN", "DB_PASSWORD"}
-    assert all(value == "" for value in secret["stringData"].values())
+    assert secret["stringData"] == {}
+    assert "#   API_TOKEN" in compiled.k8s_secret
     assert compiled.secret_warning is not None
     assert "API_TOKEN" in compiled.secret_warning
 

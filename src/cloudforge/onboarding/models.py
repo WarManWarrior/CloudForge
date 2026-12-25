@@ -90,6 +90,10 @@ class OnboardingProfile(BaseModel):
     byod_dockerfile: bool = False
     typescript_build: bool = False
     runtime_entrypoint: str | None = None
+    app_entrypoint: str | None = None
+    entrypoint_factory: bool = False
+    python_path: str = "."
+    startup_warnings: list[str] = Field(default_factory=list)
     backing_services: list[BackingService] = Field(default_factory=list)
     blocked_reasons: list[str] = Field(default_factory=list)
     adapter_id: str = "legacy"
@@ -128,6 +132,10 @@ class OnboardingProfile(BaseModel):
             "byod_dockerfile": self.byod_dockerfile,
             "typescript_build": self.typescript_build,
             "runtime_entrypoint": self.runtime_entrypoint,
+            "app_entrypoint": self.app_entrypoint,
+            "entrypoint_factory": self.entrypoint_factory,
+            "python_path": self.python_path,
+            "startup_warnings": self.startup_warnings,
             "backing_services": [service.model_dump() for service in self.backing_services],
             "blocked_reasons": self.blocked_reasons,
             "adapter_id": self.adapter_id,

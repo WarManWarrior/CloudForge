@@ -113,42 +113,94 @@ def _extract_call_target(call: ast.Call) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _constant_str(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _settings_keys(node: ast.ClassDef) -> set[str]:
+    """Environment names read by a pydantic ``BaseSettings`` class."""
+
+    prefix = ""
+    fields: list[tuple[str, str | None]] = []
+    for item in node.body:
+        config = item.value if isinstance(item, ast.Assign) else None
+        if isinstance(item, ast.ClassDef) and item.name == "Config":
+            for line in item.body:
+                if isinstance(line, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "env_prefix" for t in line.targets
+                ):
+                    prefix = _constant_str(line.value) or ""
+        elif isinstance(config, ast.Call) and _extract_call_name(config) in {
+            "SettingsConfigDict",
+            "ConfigDict",
+        }:
+            for keyword in config.keywords:
+                if keyword.arg == "env_prefix":
+                    prefix = _constant_str(keyword.value) or ""
+        elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+            alias = None
+            if isinstance(item.value, ast.Call) and _extract_call_name(item.value) == "Field":
+                for keyword in item.value.keywords:
+                    if keyword.arg in {"alias", "validation_alias", "env"}:
+                        alias = _constant_str(keyword.value)
+            fields.append((item.target.id, alias))
+    return {
+        (alias or f"{prefix}{name}").upper()
+        for name, alias in fields
+        if name != "model_config" and not name.startswith("_")
+    }
+
+
 def _extract_env_keys(tree: ast.AST) -> list[str]:
+    """Names read through ``os``, names imported from it, or pydantic settings."""
+
+    environ = {"os.environ"}
+    getenv = {"os.getenv"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "os":
+            for alias in node.names:
+                if alias.name == "environ":
+                    environ.add(alias.asname or alias.name)
+                elif alias.name == "getenv":
+                    getenv.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "os" and alias.asname:
+                    environ.add(f"{alias.asname}.environ")
+                    getenv.add(f"{alias.asname}.getenv")
+
     keys: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            name = _extract_call_name(node)
-            if name in {"getenv", "get"} and node.args:
-                if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                    if isinstance(node.func, ast.Attribute) and (
-                        (isinstance(node.func.value, ast.Name) and node.func.value.id == "os")
-                        or (
-                            isinstance(node.func.value, ast.Attribute)
-                            and node.func.value.attr == "environ"
-                        )
-                    ):
-                        keys.add(node.args[0].value)
-        elif isinstance(node, ast.Subscript):
-            if (
-                isinstance(node.value, ast.Attribute)
-                and isinstance(node.value.value, ast.Name)
-                and node.value.value.id == "os"
-                and node.value.attr == "environ"
-                and isinstance(node.slice, ast.Constant)
-                and isinstance(node.slice.value, str)
+        key: str | None = None
+        if isinstance(node, ast.Call) and node.args:
+            target = ast.unparse(node.func)
+            owner, _, method = target.rpartition(".")
+            if target in getenv or (
+                owner in environ and method in {"get", "pop", "setdefault"}
             ):
-                keys.add(node.slice.value)
+                key = _constant_str(node.args[0])
+        elif isinstance(node, ast.Subscript) and ast.unparse(node.value) in environ:
+            key = _constant_str(node.slice)
+        elif isinstance(node, ast.ClassDef) and any(
+            ast.unparse(base).split(".")[-1] == "BaseSettings" for base in node.bases
+        ):
+            keys |= _settings_keys(node)
+        if key:
+            keys.add(key)
     return sorted(keys)
 
 
 def _detect_framework(tree: ast.Module) -> Literal["fastapi", "flask"]:
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module and "flask" in node.module.lower():
+        modules: list[str] = []
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            modules = [node.module]
+        elif isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        if any(module.split(".")[0].lower() == "flask" for module in modules):
             return "flask"
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if "flask" in alias.name.lower():
-                    return "flask"
     return "fastapi"
 
 
@@ -178,7 +230,8 @@ class _PythonFileInfo:
 
     def _collect_imports(self) -> None:
         pkg_parts = self.module_name.split(".")[:-1]
-        for node in self.tree.body:
+        # App factories import their routers inside the function.
+        for node in ast.walk(self.tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     local_name = alias.asname or alias.name.split(".")[0]
@@ -194,43 +247,211 @@ class _PythonFileInfo:
                     self.imports[local_name] = (mod, alias.name)
 
 
-def _resolve_router_prefixes(tree: ast.Module) -> dict[str, str]:
-    """Extract APIRouter(prefix=...) / Blueprint(..., url_prefix=...) variable prefixes."""
-    prefixes: dict[str, str] = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-            if isinstance(target, ast.Name) and isinstance(node.value, ast.Call):
-                cname = _extract_call_name(node.value)
-                if cname in {"APIRouter", "Blueprint"}:
-                    for kw in node.value.keywords:
-                        if kw.arg in {"prefix", "url_prefix"} and isinstance(
-                            kw.value, ast.Constant
-                        ):
-                            prefixes[target.id] = str(kw.value.value)
-    return prefixes
+RouterKey = tuple[str, str]
 
 
-def _resolve_mount_prefixes(tree: ast.Module) -> dict[str, str]:
-    """Extract include_router / register_blueprint prefixes."""
-    mounts: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in {"include_router", "register_blueprint"} and node.args:
-                arg0 = node.args[0]
-                if isinstance(arg0, ast.Name):
-                    for kw in node.keywords:
-                        if kw.arg in {"prefix", "url_prefix"} and isinstance(
-                            kw.value, ast.Constant
-                        ):
-                            mounts[arg0.id] = str(kw.value.value)
-    return mounts
+class _RouterGraph:
+    """Which router is mounted where, across files, with every prefix applied."""
+
+    def __init__(self, files: dict[str, _PythonFileInfo], infos: list[_PythonFileInfo]) -> None:
+        self._files = files
+        self._local: dict[RouterKey, str] = {}
+        self._mounts: dict[RouterKey, list[tuple[RouterKey, str | None]]] = {}
+        self._overrides: set[RouterKey] = set()
+        for info in infos:
+            self._read_routers(info)
+        for info in infos:
+            self._read_mounts(info)
+
+    def prefixes(self, info: _PythonFileInfo, router: str) -> list[str]:
+        """Every path prefix the router's routes are served under."""
+
+        key = self._key(info, ast.Name(id=router)) or (info.module_name, router)
+        return sorted(self._resolve(key, frozenset()))
+
+    def text(self, info: _PythonFileInfo, node: ast.AST | None, depth: int = 0) -> str | None:
+        """A string literal, or a module constant that holds one."""
+
+        value = _constant_str(node)
+        if value is not None or depth > 4:
+            return value
+        if isinstance(node, ast.JoinedStr):
+            parts = [
+                self.text(info, getattr(part, "value", None), depth + 1)
+                if isinstance(part, ast.FormattedValue)
+                else _constant_str(part)
+                for part in node.values
+            ]
+            return None if None in parts else "".join(part or "" for part in parts)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = self.text(info, node.left, depth + 1)
+            right = self.text(info, node.right, depth + 1)
+            return None if left is None or right is None else left + right
+        if isinstance(node, ast.Name):
+            for item in info.tree.body:
+                if isinstance(item, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == node.id for t in item.targets
+                ):
+                    return self.text(info, item.value, depth + 1)
+            module, symbol = info.imports.get(node.id, ("", None))
+            source = self._files.get(module)
+            if source is not None and symbol and source is not info:
+                return self.text(source, ast.Name(id=symbol), depth + 1)
+        return None
+
+    def _read_routers(self, info: _PythonFileInfo) -> None:
+        for node in ast.walk(info.tree):
+            targets: list[ast.expr] = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign):
+                targets = [node.target]
+            call = getattr(node, "value", None)
+            if not targets or not isinstance(call, ast.Call):
+                continue
+            if _extract_call_name(call) not in {"APIRouter", "Blueprint"}:
+                continue
+            for keyword in call.keywords:
+                if keyword.arg in {"prefix", "url_prefix"}:
+                    prefix = self.text(info, keyword.value)
+                    for target in targets:
+                        if prefix and isinstance(target, ast.Name):
+                            self._local[(info.module_name, target.id)] = prefix
+
+    def _read_mounts(self, info: _PythonFileInfo) -> None:
+        for node in ast.walk(info.tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr not in {"include_router", "register_blueprint"} or not node.args:
+                continue
+            child = self._key(info, node.args[0])
+            parent = self._key(info, node.func.value)
+            if child is None or parent is None or child == parent:
+                continue
+            prefix = next(
+                (
+                    self.text(info, keyword.value)
+                    for keyword in node.keywords
+                    if keyword.arg in {"prefix", "url_prefix"}
+                ),
+                None,
+            )
+            if node.func.attr == "register_blueprint":
+                # Flask replaces the blueprint's own url_prefix with this one.
+                self._overrides.add(child)
+            self._mounts.setdefault(child, []).append((parent, prefix))
+
+    def _key(self, info: _PythonFileInfo, node: ast.AST, depth: int = 0) -> RouterKey | None:
+        if depth > 6:
+            return None
+        if isinstance(node, ast.Name):
+            if node.id not in info.imports:
+                return info.module_name, node.id
+            module, symbol = info.imports[node.id]
+            source = self._files.get(module)
+            if symbol is None:
+                # The module itself was passed, so every router in it counts.
+                return (source.module_name if source else module), "*"
+            if source is None:
+                return module, symbol
+            if source is not info and symbol in source.imports:
+                return self._key(source, ast.Name(id=symbol), depth + 1)
+            return source.module_name, symbol
+        if isinstance(node, ast.Attribute):
+            parts = ast.unparse(node.value).split(".")
+            module, symbol = info.imports.get(parts[0], (parts[0], None))
+            if symbol is None and len(parts) > 1:
+                name = ".".join(parts)
+            else:
+                name = ".".join([module, *([symbol] if symbol else []), *parts[1:]])
+            source = self._files.get(name)
+            if source is None:
+                return None
+            if source is not info and node.attr in source.imports:
+                return self._key(source, ast.Name(id=node.attr), depth + 1)
+            return source.module_name, node.attr
+        return None
+
+    def _resolve(self, key: RouterKey, seen: frozenset[RouterKey]) -> set[str]:
+        local = self._local.get(key, "")
+        mounted = key if key in self._mounts else (key[0], "*")
+        if key in seen or mounted not in self._mounts:
+            return {local}
+        result: set[str] = set()
+        for parent, prefix in self._mounts[mounted]:
+            own = local
+            if mounted in self._overrides and prefix is not None:
+                own = ""
+            for base in self._resolve(parent, seen | {key}):
+                result.add(_join_prefixes(base, prefix or "", own))
+        return result
+
+
+def _join_prefixes(*parts: str) -> str:
+    joined = "/".join(part.strip("/") for part in parts if part.strip("/"))
+    return f"/{joined}" if joined else ""
+
+
+def _route_declarations(
+    info: _PythonFileInfo, graph: _RouterGraph
+) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, str, list[str]]]:
+    """Return ``(handler, router, path, methods)`` for decorators and direct calls."""
+
+    found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str, str, list[str]]] = []
+    functions = {
+        node.name: node
+        for node in ast.walk(info.tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+    def path_of(call: ast.Call) -> str | None:
+        node = call.args[0] if call.args else None
+        for keyword in call.keywords:
+            if node is None and keyword.arg in {"path", "rule"}:
+                node = keyword.value
+        return graph.text(info, node)
+
+    for node in ast.walk(info.tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if not isinstance(dec, ast.Call) or not isinstance(dec.func, ast.Attribute):
+                    continue
+                methods = _extract_route_methods(dec, dec.func.attr.lower())
+                path = path_of(dec) if methods else None
+                if path is None or not (path == "" or path.startswith("/")):
+                    continue
+                router = dec.func.value.id if isinstance(dec.func.value, ast.Name) else ""
+                found.append((node, router, path, methods))
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"add_api_route", "add_url_rule"}
+        ):
+            handler = next(
+                (k.value for k in node.keywords if k.arg in {"endpoint", "view_func"}
+                 and isinstance(k.value, ast.Name)),
+                None,
+            )
+            position = 1 if node.func.attr == "add_api_route" else 2
+            if handler is None and len(node.args) > position:
+                handler = node.args[position]
+            path = path_of(node)
+            # Control endpoints under /internal/ aren't customer traffic to profile.
+            if path is None or path.startswith("/internal/"):
+                continue
+            if not isinstance(handler, ast.Name) or handler.id not in functions:
+                continue
+            router = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
+            methods = _extract_route_methods(node, "route")
+            found.append((functions[handler.id], router, path, methods))
+    found.sort(key=lambda item: item[0].lineno)
+    return found
 
 
 def _extract_route_methods(dec: ast.Call, attr: str) -> list[str]:
     if attr in _HTTP_METHODS:
         return [attr.upper()]
-    if attr == "route":
+    if attr in {"route", "api_route"}:
         for kw in dec.keywords:
             if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
                 methods = [
@@ -377,7 +598,6 @@ def analyze_python_project(
 
     file_infos: list[_PythonFileInfo] = []
     files_by_module: dict[str, _PythonFileInfo] = {}
-    mount_prefixes_by_mod: dict[str, str] = {}
     all_env_keys: set[str] = set()
 
     for fp in sorted(py_files):
@@ -399,40 +619,22 @@ def analyze_python_project(
         all_env_keys.update(info.env_keys)
         if mod_name:
             files_by_module[mod_name] = info
-        for var_name, prefix in _resolve_mount_prefixes(tree).items():
-            if var_name in info.imports:
-                imp_mod, _ = info.imports[var_name]
-                mount_prefixes_by_mod[imp_mod] = prefix
-            else:
-                mount_prefixes_by_mod[f"{mod_name}:{var_name}"] = prefix
+
+    # `src/shop/api.py` is imported as `shop.api` when src is the import root.
+    for name, info in list(files_by_module.items()):
+        shorter = name.partition(".")[2]
+        if shorter:
+            files_by_module.setdefault(shorter, info)
+    graph = _RouterGraph(files_by_module, file_infos)
 
     routes: list[RouteRecord] = []
     helpers: dict[str, HelperSubtreeRecord] = {}
     route_call_graphs: dict[str, list[str]] = {}
 
     for info in file_infos:
-        router_prefixes = _resolve_router_prefixes(info.tree)
-        for node in info.tree.body:
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for dec in node.decorator_list:
-                if not isinstance(dec, ast.Call) or not isinstance(dec.func, ast.Attribute):
-                    continue
-                attr = dec.func.attr.lower()
-                methods = _extract_route_methods(dec, attr)
-                if not methods:
-                    continue
-                if not dec.args or not isinstance(dec.args[0], ast.Constant):
-                    continue
-
-                raw_path = str(dec.args[0].value)
-                router_var = dec.func.value.id if isinstance(dec.func.value, ast.Name) else ""
-                local_prefix = router_prefixes.get(router_var, "")
-                mount_prefix = (
-                    mount_prefixes_by_mod.get(info.module_name, "")
-                    or mount_prefixes_by_mod.get(f"{info.module_name}:{router_var}", "")
-                )
-                full_path = _join_paths(_join_paths(mount_prefix, local_prefix), raw_path)
+        for node, router_var, raw_path, methods in _route_declarations(info, graph):
+            for prefix in graph.prefixes(info, router_var):
+                full_path = _join_paths(prefix, raw_path)
 
                 handler_sym_id = f"{info.rel_path}:{node.name}"
                 call_graph: list[str] = []

@@ -413,7 +413,8 @@ class DeploymentCreate(BaseModel):
     memory: int | None = Field(default=None, ge=512, le=122880)
     desired_count: int = Field(default=1, ge=1, le=10)
     container_port: int | None = Field(default=None, ge=1, le=65535)
-    health_check_path: str = Field(default="/health", min_length=1, max_length=200)
+    # Left out, the project's own health path is used.
+    health_check_path: str | None = Field(default=None, min_length=1, max_length=200)
     env_vars: dict[str, str] = Field(default_factory=dict)
     autoscaling_enabled: bool | None = None
     min_tasks: int | None = Field(default=None, ge=1, le=10)
@@ -431,7 +432,8 @@ class DeploymentCreate(BaseModel):
 
     @model_validator(mode="after")
     def _validate_paths(self) -> DeploymentCreate:
-        validate_probe_path(self.health_check_path)
+        if self.health_check_path is not None:
+            validate_probe_path(self.health_check_path)
         if len(self.env_vars) > 32:
             raise ValueError("at most 32 environment variables are allowed")
         for key, value in self.env_vars.items():

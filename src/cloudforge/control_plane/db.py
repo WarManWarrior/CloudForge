@@ -1037,6 +1037,31 @@ class Database:
         with self.connection() as conn:
             conn.execute(f"UPDATE deployments SET {', '.join(sets)} WHERE id = ?", values)
 
+    def fail_interrupted_work(self) -> tuple[int, int]:
+        """Close runs and deployments that a restart left unfinished."""
+
+        now = utcnow_iso()
+        message = "Interrupted by a CloudForge restart. Start it again."
+        with self.connection() as conn:
+            runs = conn.execute(
+                """
+                UPDATE pipeline_runs
+                SET status = 'failed', stage = 'failed', startup_diagnostic = ?, updated_at = ?
+                WHERE status IN ('queued', 'running')
+                """,
+                (message, now),
+            ).rowcount
+            deployments = conn.execute(
+                """
+                UPDATE deployments
+                SET status = 'failed', error_message = ?, last_event = ?,
+                    completed_at = ?, updated_at = ?
+                WHERE status IN ('queued', 'compiling', 'validating', 'applying', 'destroying')
+                """,
+                (message, message, now, now),
+            ).rowcount
+        return runs, deployments
+
     def delete_deployment(self, deployment_id: str, owner_id: str) -> bool:
         with self.connection() as conn:
             cursor = conn.execute(

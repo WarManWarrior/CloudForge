@@ -10,6 +10,7 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from cloudforge.compiler.iac.backing_services import DataServices
+from cloudforge.compiler.sizing import compute_resource_spec
 from cloudforge.contracts.models import CalibrationBounds, CompilerConfig, Phase1Artifacts
 
 _TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates" / "iac"
@@ -67,6 +68,21 @@ def _calibration_values(
     }
 
 
+def _resource_values(calibration: CalibrationBounds | None) -> dict[str, dict[str, str]]:
+    """Measured sizes once a run has calibrated the app; cautious defaults before."""
+
+    if calibration is None or calibration.c_max_cpu_cores <= 0:
+        return {
+            "requests": {"cpu": "250m", "memory": "256Mi"},
+            "limits": {"memory": "512Mi"},
+        }
+    spec = compute_resource_spec(calibration)
+    return {
+        "requests": {"cpu": spec.cpu_request, "memory": spec.memory_request},
+        "limits": {"memory": spec.memory_limit},
+    }
+
+
 def _values(
     config: CompilerConfig,
     data: DataServices,
@@ -107,6 +123,7 @@ def _values(
         "securityContext": security,
         "writablePaths": config.writable_paths,
         "calibration": calibration_values,
+        "resources": _resource_values(calibration),
         "backingServices": [
             {"name": name, "port": port}
             for name, port in data.ports.items()
@@ -234,6 +251,9 @@ spec:
           ports:
             - name: http
               containerPort: {{{{ .Values.app.containerPort }}}}
+          env:
+            - name: PORT
+              value: {{{{ .Values.app.containerPort | quote }}}}
           securityContext:
             allowPrivilegeEscalation: {str(security["allowPrivilegeEscalation"]).lower()}
             readOnlyRootFilesystem: {str(security["readOnlyRootFilesystem"]).lower()}
@@ -260,10 +280,10 @@ spec:
             periodSeconds: 5
           resources:
             requests:
-              cpu: "250m"
-              memory: "256Mi"
+              cpu: {{{{ .Values.resources.requests.cpu | quote }}}}
+              memory: {{{{ .Values.resources.requests.memory | quote }}}}
             limits:
-              memory: "512Mi"
+              memory: {{{{ .Values.resources.limits.memory | quote }}}}
           volumeMounts:
 {volume_mounts}
       volumes:

@@ -663,8 +663,14 @@ def compile_terraform_bundle(
           task_definition                    = aws_ecs_task_definition.app.arn
           desired_count                      = var.desired_count
           launch_type                        = "FARGATE"
-          health_check_grace_period_seconds  = 30
+          health_check_grace_period_seconds  = 120
           enable_execute_command             = false
+
+          # Report a rollout that keeps failing instead of retrying forever.
+          deployment_circuit_breaker {{
+            enable   = true
+            rollback = false
+          }}
 
           network_configuration {{
             subnets          = data.aws_subnets.default.ids

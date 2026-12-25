@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from cloudforge.adapters import get_adapter
+from cloudforge.app_startup import PythonStart, find_missing_imports, find_python_start
 from cloudforge.compiler.hadolint_policy import hard_block_reasons
 from cloudforge.onboarding.detect import (
     detect_backing_services,
@@ -55,6 +56,36 @@ def _diagnostic_message(code: str, framework: str) -> str:
     if code == "unsupported":
         return "No supported application or Dockerfile was detected."
     return "Repository is ready for the selected support tier."
+
+
+def _startup_warnings(
+    root: Path,
+    framework: str,
+    python_start: PythonStart | None,
+    runtime_entrypoint: str | None,
+    health_source: str,
+) -> list[str]:
+    """Reasons the app may not start, found without running it."""
+
+    warnings: list[str] = []
+    if framework in {"fastapi", "flask"}:
+        if python_start is None:
+            name = "FastAPI()" if framework == "fastapi" else "Flask()"
+            warnings.append(
+                f"No {name} app object was found, so CloudForge will try 'app:app'."
+            )
+        else:
+            warnings.extend(find_missing_imports(root, python_start))
+    elif framework in {"express", "fastify"} and runtime_entrypoint is None:
+        warnings.append(
+            "No start script or server file was found, so CloudForge will try 'app.js'."
+        )
+    if framework in {"fastapi", "flask", "express"} and health_source == "framework_default":
+        warnings.append(
+            "No health route was found. Add one such as /health, or set the health path in "
+            "the project settings, or the load balancer will treat the app as unhealthy."
+        )
+    return warnings
 
 
 def classify_repository(
@@ -157,6 +188,12 @@ def classify_repository(
         if adapter is not None and adapter.route_discovery.partial
         else "ast"
     )
+    python_start = find_python_start(selected_root, framework)
+    startup_warnings: list[str] = []
+    if not byod_dockerfile and supported:
+        startup_warnings = _startup_warnings(
+            selected_root, framework, python_start, runtime_entrypoint, health_source
+        )
     runtime_version: str | None = None
     if framework == "go":
         from cloudforge.adapters.go_http import go_version
@@ -185,6 +222,10 @@ def classify_repository(
         byod_dockerfile=byod_dockerfile,
         typescript_build=typescript_build,
         runtime_entrypoint=runtime_entrypoint,
+        app_entrypoint=python_start.entrypoint if python_start else None,
+        entrypoint_factory=python_start.factory if python_start else False,
+        python_path=python_start.python_path if python_start else ".",
+        startup_warnings=startup_warnings,
         backing_services=backing_services,
         blocked_reasons=blocked_reasons,
         adapter_id=adapter_id,

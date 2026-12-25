@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote
 
+import httpx
 from fastapi import (
     BackgroundTasks,
     Depends,
@@ -103,6 +104,7 @@ from cloudforge.control_plane.services import (
     clone_repository,
     compatibility_json,
     detect_repository,
+    pull_request_files,
     refresh_repository,
 )
 from cloudforge.control_plane.settings import Settings, is_s3_cfn_template_url
@@ -289,6 +291,7 @@ def _deployment_request(
     account: dict[str, Any],
     *,
     generated_dockerfile: str | None = None,
+    generated_dockerignore: str | None = None,
 ) -> DeploymentRequest:
     try:
         diagnostics = json.loads(project.get("support_diagnostics_json") or "{}")
@@ -317,6 +320,8 @@ def _deployment_request(
         ),
         starter_credit_usd=settings.deploy_starter_credits_usd,
         generated_dockerfile=generated_dockerfile,
+        generated_dockerignore=generated_dockerignore,
+        had_live_resources=json.loads(deployment.get("outputs_json") or "{}") != {},
         build_strategy=str(diagnostics.get("build_strategy", "native_template")),
     )
 
@@ -384,8 +389,11 @@ def _execute_deployment(app: FastAPI, deployment_id: str, user: dict[str, Any]) 
             deployment,
             project,
             account,
-            generated_dockerfile=_latest_generated_dockerfile(
-                database, project, deployment["owner_id"]
+            generated_dockerfile=_latest_generated_artifact(
+                database, project, deployment["owner_id"], "Dockerfile"
+            ),
+            generated_dockerignore=_latest_generated_artifact(
+                database, project, deployment["owner_id"], ".dockerignore"
             ),
         )
         runner: DeploymentRunner = app.state.deployment_runner
@@ -540,15 +548,41 @@ def _project_container_port(project: dict[str, Any]) -> int:
     return 8000
 
 
-def _latest_generated_dockerfile(
-    database: Database, project: dict[str, Any], owner_id: str
+def _project_health_path(project: dict[str, Any]) -> str:
+    """The project's health path, honouring an override, else /health."""
+
+    value = project.get("health_path_override") or _project_diagnostics(project).get(
+        "health_path"
+    )
+    return str(value or "/health")
+
+
+def _has_aws_resources(settings: Settings, row: dict[str, Any]) -> bool:
+    """True when deleting the record would lose track of running resources."""
+
+    if row["mode"] != "live" or row["status"] == "destroyed":
+        return False
+    if row["status"] in {"live", "applying", "destroying"}:
+        return True
+    state = Path(settings.deploy_workspace_root) / row["id"] / "terraform.tfstate"
+    try:
+        return bool(json.loads(state.read_text(encoding="utf-8")).get("resources"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError):
+        # An unreadable state file may still describe real resources.
+        return True
+
+
+def _latest_generated_artifact(
+    database: Database, project: dict[str, Any], owner_id: str, name: str
 ) -> str | None:
-    """Dockerfile produced by the project's newest pipeline run, if any."""
+    """A file produced by the project's newest pipeline run, if any."""
 
     runs = database.list_project_runs(project["id"], owner_id, is_admin=True, limit=5)
     for run in runs:
         for artifact in database.list_artifacts(run["id"], owner_id, is_admin=True):
-            if artifact.get("name") == "Dockerfile" and artifact.get("content"):
+            if artifact.get("name") == name and artifact.get("content"):
                 return str(artifact["content"])
     return None
 
@@ -711,6 +745,13 @@ def _chat_context(
     return context
 
 
+def _pipeline_failure_detail(reason: str | None) -> str:
+    if not reason:
+        return "Pipeline failed."
+    lines = [line.strip() for line in reason.splitlines() if line.strip()]
+    return f"Pipeline failed: {(lines[-1] if lines else reason)[:400]}"
+
+
 def _execute_run(
     app: FastAPI,
     run_id: str,
@@ -772,6 +813,10 @@ def _execute_run(
         or "/healthz",
         typescript_build=bool(diagnostics.get("typescript_build", False)),
         runtime_entrypoint=diagnostics.get("runtime_entrypoint"),
+        app_entrypoint=diagnostics.get("app_entrypoint"),
+        entrypoint_factory=bool(diagnostics.get("entrypoint_factory", False)),
+        python_path=diagnostics.get("python_path") or ".",
+        startup_warnings=list(diagnostics.get("startup_warnings") or []),
         adapter_id=diagnostics.get("adapter_id", "legacy"),
         adapter_version=diagnostics.get("adapter_version", "0"),
         build_strategy=diagnostics.get("build_strategy", "native_template"),
@@ -847,7 +892,7 @@ def _execute_run(
             else (
                 "Pipeline completed."
                 if result.status == "completed"
-                else "Pipeline failed."
+                else _pipeline_failure_detail(result.startup_diagnostic)
             )
         )
         db.add_pipeline_event(
@@ -859,10 +904,21 @@ def _execute_run(
             result.execution_mode,
             result.metric_source,
         )
-    except Exception:
+    except Exception as exc:
         error_id = str(uuid.uuid4())
         logger.exception("pipeline run failed", extra={"error_id": error_id, "run_id": run_id})
-        db.update_run(run_id, status="failed", stage="failed", error_id=error_id)
+        detail = "Pipeline failed. Use the error ID when requesting support."
+        if isinstance(exc, httpx.TimeoutException):
+            detail = "The runner took too long to answer. Try again, or check its logs."
+        elif isinstance(exc, httpx.TransportError):
+            detail = "The runner service can't be reached. Check that it is running."
+        db.update_run(
+            run_id,
+            status="failed",
+            stage="failed",
+            error_id=error_id,
+            startup_diagnostic=detail,
+        )
         failed_run = db.get_run(run_id, user["id"], is_admin=True)
         if failed_run is not None:
             db.add_pipeline_event(
@@ -870,7 +926,7 @@ def _execute_run(
                 user["id"],
                 "failed",
                 "failed",
-                "Pipeline failed. Use the error ID when requesting support.",
+                detail,
                 failed_run["execution_mode"],
                 failed_run["metric_source"],
             )
@@ -907,6 +963,16 @@ def create_app(
     app.state.clone_repository = clone_repository
     app.state.refresh_repository = refresh_repository
     app.state.pr_service = GitHubPRService()
+
+    @app.on_event("startup")
+    def _close_interrupted_work() -> None:
+        # Runs and deployments execute inside this process, so anything still
+        # marked active when it starts was cut off by the previous shutdown.
+        runs, deployments = database.fail_interrupted_work()
+        if runs or deployments:
+            logger.warning(
+                "marked %d runs and %d deployments as interrupted", runs, deployments
+            )
 
     autoscaler_manager = EcsAutoscalerManager(database, settings)
     app.state.autoscaler_manager = autoscaler_manager
@@ -1318,6 +1384,16 @@ def create_app(
     def delete_aws_account(
         account_id: str, user: UserDep, _: CsrfDep
     ) -> dict[str, str]:
+        # The deployments go with the account, and with them the only way to tear
+        # their AWS resources down.
+        if any(
+            row["aws_account_id"] == account_id and _has_aws_resources(settings, row)
+            for row in database.list_deployments(user["id"], limit=-1)
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Tear down this account's live deployments before removing it.",
+            )
         if not database.delete_aws_account(account_id, user["id"]):
             raise HTTPException(status_code=404, detail="AWS account not found")
         return {"status": "deleted"}
@@ -1333,10 +1409,11 @@ def create_app(
         max_tasks: int | None = Query(default=None, ge=1, le=10),
         aws_account_id: str | None = Query(default=None, max_length=128),
         container_port: int | None = Query(default=None, ge=1, le=65535),
-        health_check_path: str = Query(default="/health", min_length=1, max_length=200),
+        health_check_path: str | None = Query(default=None, min_length=1, max_length=200),
     ) -> dict[str, Any]:
         project = _project_or_404(database, project_id, user)
         resolved_port = container_port or _project_container_port(project)
+        health_check_path = health_check_path or _project_health_path(project)
         try:
             validate_probe_path(health_check_path)
         except ValueError as exc:
@@ -1425,6 +1502,7 @@ def create_app(
                 else settings.deploy_default_memory,
             )
         resolved_port = payload.container_port or _project_container_port(project)
+        health_check_path = payload.health_check_path or _project_health_path(project)
         autoscaling_enabled = (
             payload.autoscaling_enabled
             if payload.autoscaling_enabled is not None
@@ -1447,7 +1525,7 @@ def create_app(
             memory=memory,
             desired_count=payload.desired_count,
             container_port=resolved_port,
-            health_check_path=payload.health_check_path,
+            health_check_path=health_check_path,
             env_vars_json=json.dumps(payload.env_vars, sort_keys=True),
             autoscaling_enabled=autoscaling_enabled,
             min_tasks=min_tasks,
@@ -1468,7 +1546,7 @@ def create_app(
             memory=memory,
             desired_count=payload.desired_count,
             container_port=resolved_port,
-            health_check_path=payload.health_check_path,
+            health_check_path=health_check_path,
             environment=_project_environment(project),
             env_vars=payload.env_vars,
         )
@@ -1685,7 +1763,7 @@ def create_app(
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Deployment not found")
-        if row["status"] in {"live", "applying", "destroying"}:
+        if row["status"] in {"applying", "destroying"} or _has_aws_resources(settings, row):
             raise HTTPException(
                 status_code=409,
                 detail="Tear down live AWS resources before deleting this record.",
@@ -2019,6 +2097,7 @@ def create_app(
                     "message": "Project is not ready for a run.",
                 },
             )
+        stale_source = False
         if project.get("source_kind") == "github":
             workspace = Path(settings.workspace_root) / project["id"]
             try:
@@ -2032,10 +2111,14 @@ def create_app(
                     project["id"],
                     type(exc).__name__,
                 )
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Repository refresh failed: {exc}",
-                ) from exc
+                # Access tokens aren't stored, so a private repository can't be
+                # fetched again. The imported copy still runs.
+                stale_source = workspace.is_dir() and "could not read Username" in str(exc)
+                if not stale_source:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Repository refresh failed: {exc}",
+                    ) from exc
         if support_tier == "tier3_phase1_only":
             execution_mode = "phase1_only"
             metric_source = "not_measured"
@@ -2065,6 +2148,17 @@ def create_app(
             execution_mode,
             metric_source,
         )
+        if stale_source:
+            database.add_pipeline_event(
+                run["id"],
+                user["id"],
+                "source",
+                "warning",
+                "This repository is private, so the run uses the copy from when the project "
+                "was imported. Import it again to pick up newer commits.",
+                execution_mode,
+                metric_source,
+            )
         database.log_audit(
             user["id"], "run.start", run["id"], request.client.host if request.client else None
         )
@@ -2192,6 +2286,15 @@ def create_app(
         artifacts = database.list_artifacts(
             run_id, user["id"], is_admin=_is_admin(user)
         )
+        files = pull_request_files(
+            artifacts,
+            include_iac=payload.include_iac,
+            service_path=_project_diagnostics(project).get("service_path"),
+        )
+        if not files:
+            raise HTTPException(
+                status_code=409, detail="This run produced no files to put in a pull request."
+            )
         body_parts = [payload.body.strip()] if payload.body.strip() else []
         if payload.include_iac:
             iac_paths = sorted(
@@ -2224,6 +2327,11 @@ def create_app(
                     "```json\n" + validation[:4000] + "\n```"
                 )
             body_parts.append(
+                "Merging `.github/workflows/cd.yml` makes later pushes run `terraform apply` "
+                "once the AWS variables it names are set in this repository. That creates "
+                "billable AWS resources, so remove the file if you don't want it."
+            )
+            body_parts.append(
                 "Static validation only: this PR does not claim a live AWS deployment "
                 "or a live 1M-RPS load test."
             )
@@ -2235,6 +2343,7 @@ def create_app(
                 title=payload.title,
                 body=pr_body,
                 head_branch=f"cloudforge/run-{run_id[:8]}",
+                files=files,
             )
         except GitHubPRError as exc:
             logger.warning(

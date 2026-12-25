@@ -1,15 +1,17 @@
 FROM {{ base_image }} AS builder
 
 WORKDIR /build
-COPY package*.json ./
-RUN {{ install_command }}
+ENV NEXT_TELEMETRY_DISABLED=1
 COPY . .
+RUN {{ install_command }}
 RUN {{ build_command }}
 
 FROM {{ base_image }}
 
 WORKDIR /app
 ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV PORT={{ port | int }}
 COPY --from=builder /build/ ./
 
 USER 1000

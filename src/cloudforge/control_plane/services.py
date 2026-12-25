@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ from cloudforge.onboarding.tiers import classify_repository
 
 logger = logging.getLogger(__name__)
 
-_CLONE_AUTH_HEADER_RE = re.compile(r"(?i)(authorization:\s*bearer\s+)\S+")
+_CLONE_AUTH_HEADER_RE = re.compile(r"(?i)(authorization:\s*(?:bearer|basic)\s+)\S+")
 _CLONE_URL_CREDENTIAL_RE = re.compile(r"(https?://)[^/@\s]+@")
 _CLONE_TOKEN_RE = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{40,}"
@@ -127,7 +128,9 @@ def _clone_env(pat: str | None) -> dict[str, str]:
         # Keep the PAT out of argv; pass it as an ephemeral git config env value.
         env["GIT_CONFIG_COUNT"] = "1"
         env["GIT_CONFIG_KEY_0"] = "http.extraHeader"
-        env["GIT_CONFIG_VALUE_0"] = f"Authorization: Bearer {pat}"
+        # GitHub documents Basic auth, not Bearer, for Git over HTTPS.
+        token = base64.b64encode(f"x-access-token:{pat}".encode()).decode()
+        env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {token}"
     return env
 
 
@@ -335,7 +338,7 @@ def _github_pr_error_message(
     elif status == 403:
         prefix = "GitHub denied the pull request (403)"
         hint = (
-            "Check that the PAT has repository contents and pull-request write "
+            "Check that the PAT has contents, pull-request and workflow write "
             "permissions and is authorized for SSO."
         )
     elif status == 404:
@@ -375,52 +378,163 @@ class GitHubPRService:
         title: str,
         body: str,
         head_branch: str,
-        base_branch: str = "main",
+        base_branch: str | None = None,
+        files: dict[str, str] | None = None,
     ) -> str:
+        """Commit ``files`` to ``head_branch`` and open a pull request for it."""
+
         try:
             owner, repo, _ = validate_github_url(repo_url)
         except ValueError as exc:
             raise GitHubPRError(
                 f"Cannot open a pull request for this project repository URL: {exc}"
             ) from exc
+        api = _GitHubRepo(self._client, owner, repo, pat)
+        if files:
+            base_branch = base_branch or str(api.call("GET", "")["default_branch"])
+            api.commit_files(head_branch, base_branch, files, message=title)
+        payload = {
+            "title": title,
+            "body": body,
+            "head": head_branch,
+            "base": base_branch or "main",
+        }
+        response = api.send("POST", "/pulls", payload)
+        if response.status_code == 422 and "already exists" in response.text:
+            existing = api.call("GET", f"/pulls?state=open&head={owner}:{head_branch}")
+            if isinstance(existing, list) and existing:
+                return str(existing[0]["html_url"])
+        created = api.parse(response)
+        url = created.get("html_url") if isinstance(created, dict) else None
+        if not isinstance(url, str) or not url:
+            raise GitHubPRError(
+                "GitHub API response did not include a pull request URL."
+            )
+        return url
+
+
+class _GitHubRepo:
+    """The few REST calls needed to put a commit on a branch."""
+
+    def __init__(self, client: httpx.Client, owner: str, repo: str, pat: str) -> None:
+        self._client = client
+        self._owner = owner
+        self._repo = repo
+        self._pat = pat
+
+    def send(
+        self, method: str, path: str, payload: dict[str, Any] | None = None
+    ) -> httpx.Response:
         try:
-            response = self._client.post(
-                f"https://api.github.com/repos/{owner}/{repo}/pulls",
+            return self._client.request(
+                method,
+                f"https://api.github.com/repos/{self._owner}/{self._repo}{path}",
                 headers={
-                    "Authorization": f"Bearer {pat}",
+                    "Authorization": f"Bearer {self._pat}",
                     "Accept": "application/vnd.github+json",
                     "X-GitHub-Api-Version": "2022-11-28",
                 },
-                json={
-                    "title": title,
-                    "body": body,
-                    "head": head_branch,
-                    "base": base_branch,
-                },
+                json=payload,
             )
         except httpx.HTTPError as exc:
             raise GitHubPRError(
                 "GitHub API request failed "
                 f"({type(exc).__name__}). Check outbound network access to api.github.com."
             ) from exc
+
+    def parse(self, response: httpx.Response) -> Any:
         if response.status_code >= 400:
             raise GitHubPRError(
                 _github_pr_error_message(
-                    response, pat, owner=owner, repo=repo
+                    response, self._pat, owner=self._owner, repo=self._repo
                 )
             )
         try:
-            payload = response.json()
+            return response.json()
         except ValueError as exc:
             raise GitHubPRError(
                 "GitHub API returned an invalid JSON response while creating the pull request."
             ) from exc
-        url = payload.get("html_url") if isinstance(payload, dict) else None
-        if not isinstance(url, str) or not url:
-            raise GitHubPRError(
-                "GitHub API response did not include a pull request URL."
+
+    def call(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+        return self.parse(self.send(method, path, payload))
+
+    def commit_files(
+        self, branch: str, base_branch: str, files: dict[str, str], *, message: str
+    ) -> None:
+        # Building on an existing branch keeps commits someone added to it.
+        current = self.send("GET", f"/git/ref/heads/{branch}")
+        exists = current.status_code != 404
+        ref = (
+            self.parse(current)
+            if exists
+            else self.call("GET", f"/git/ref/heads/{base_branch}")
+        )
+        parent = ref["object"]["sha"]
+        base_tree = self.call("GET", f"/git/commits/{parent}")["tree"]["sha"]
+        tree = self.call(
+            "POST",
+            "/git/trees",
+            {
+                "base_tree": base_tree,
+                "tree": [
+                    {"path": path, "mode": "100644", "type": "blob", "content": content}
+                    for path, content in sorted(files.items())
+                ],
+            },
+        )
+        if tree["sha"] == base_tree:
+            return
+        commit = self.call(
+            "POST",
+            "/git/commits",
+            {"message": message, "tree": tree["sha"], "parents": [parent]},
+        )
+        if exists:
+            self.call("PATCH", f"/git/refs/heads/{branch}", {"sha": commit["sha"]})
+        else:
+            self.call(
+                "POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]}
             )
-        return url
+
+
+_PR_FILES = {
+    "ci.yml": ".github/workflows/cloudforge-ci.yml",
+    "deployment.yaml": "k8s/deployment.yaml",
+    "service.yaml": "k8s/service.yaml",
+    "configmap.yaml": "k8s/configmap.yaml",
+    "networkpolicy.yaml": "k8s/networkpolicy.yaml",
+}
+
+
+def pull_request_files(
+    artifacts: list[dict[str, Any]],
+    *,
+    include_iac: bool,
+    service_path: str | None = None,
+) -> dict[str, str]:
+    """Map a run's artifacts to the repository paths they belong at.
+
+    The Secret manifest is left out so nobody fills it in and commits it. The CI
+    workflow builds from the repository root, so it's left out for a service that
+    lives in a subfolder.
+    """
+
+    folder = f"{service_path.strip('/')}/" if service_path and service_path != "." else ""
+    files: dict[str, str] = {}
+    for artifact in artifacts:
+        name = str(artifact["name"])
+        content = str(artifact.get("content") or "")
+        if not content:
+            continue
+        if name in {"Dockerfile", ".dockerignore"}:
+            files[f"{folder}{name}"] = content
+        elif name in _PR_FILES:
+            if not (folder and name == "ci.yml"):
+                files[_PR_FILES[name]] = content
+        elif artifact.get("path") and include_iac and name != "iac-validation.json":
+            files[str(artifact["path"])] = content
+    return files
 
 
 def compatibility_json(report: dict[str, Any]) -> str:

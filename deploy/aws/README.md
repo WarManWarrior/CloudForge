@@ -59,6 +59,11 @@ Set the matching public HTTPS URL in `.env`:
 CLOUDFORGE_CFN_TEMPLATE_URL=https://cloudforge-templates.s3.ap-south-1.amazonaws.com/cloudforge-byo-aws-role.yaml
 ```
 
+Accounts connected before the `EcsActionsWithoutResourceScope` statement was
+added need it too: Terraform is denied `ecs:DescribeTaskDefinition` without it.
+Upload the new template, then choose **Update** on the existing CloudFormation
+stack and replace its template. The role ARN and external ID stay the same.
+
 ## 3. Configure `.env`, start the stack, terminate TLS
 
 ```bash

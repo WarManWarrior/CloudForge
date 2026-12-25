@@ -15,7 +15,8 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,8 @@ from cloudforge.deploy.terraform_compiler import (
 
 _DEFAULT_TIMEOUT_SECONDS = 1800
 _DEFAULT_COMMAND_TIMEOUT_SECONDS = 900
+_ROLLOUT_POLL_SECONDS = 15.0
+_ROLLOUT_POLLS = 60
 _OUTPUT_KEYS = (
     "public_url",
     "ecr_repository_url",
@@ -70,6 +73,8 @@ class DeploymentRequest:
     starter_credit_usd: float = 100.0
     generated_dockerfile: str | None = None
     build_strategy: str = "native_template"
+    generated_dockerignore: str | None = None
+    had_live_resources: bool = False
 
 
 @dataclass(frozen=True)
@@ -174,8 +179,15 @@ class DeploymentRunner:
             bundle = self._compile(request)
             workspace = self._workspace(request, bundle)
             if not (workspace / "terraform.tfstate").is_file():
-                # A destroy with no state is reported as complete: there is
-                # nothing Terraform owns for this deployment any more.
+                if request.had_live_resources:
+                    # Calling this "destroyed" would hide resources that are
+                    # still running and still billed.
+                    raise DeploymentError(
+                        "The Terraform state for this deployment is missing, so CloudForge "
+                        f"can't remove its resources. Delete those named "
+                        f"'{bundle.name_prefix}' in the AWS console ({request.aws_region})."
+                    )
+                # Nothing was ever created, so there is nothing to tear down.
                 return DeploymentResult(
                     status="destroyed",
                     plan_summary={"mode": request.mode, "terraform_state": "absent"},
@@ -354,6 +366,7 @@ class DeploymentRunner:
             )
         self._push_image(request, outputs["ecr_repository_url"], env, log, dockerfile)
         self._force_new_deployment(request, outputs, env, log)
+        self._wait_until_healthy(request, outputs, env, log)
         return DeploymentResult(
             status="live",
             outputs={key: outputs[key] for key in _OUTPUT_KEYS if key in outputs},
@@ -495,6 +508,16 @@ class DeploymentRunner:
             target_root = Path(target_root)
             target_root.mkdir(parents=True, exist_ok=True)
             generated = target_root / "Dockerfile.cloudforge"
+            exposed = re.findall(
+                r"^\s*EXPOSE\s+(\d+)", request.generated_dockerfile, re.MULTILINE
+            )
+            if exposed and str(request.container_port) not in exposed:
+                raise DeploymentError(
+                    f"The image listens on port {exposed[-1]}, but this deployment uses "
+                    f"port {request.container_port}, so its health checks would fail. "
+                    f"Deploy with port {exposed[-1]}, or change the port in the project "
+                    "settings and run the pipeline again."
+                )
             generated.write_text(request.generated_dockerfile, encoding="utf-8")
             return generated
         raise DeploymentError(
@@ -574,22 +597,23 @@ class DeploymentRunner:
                 "ECR login failed: " + self._redact(auth.output, request)[-1200:]
             )
         image = f"{repository_url}:{request.image_tag}"
-        build = self._run_command(
-            [
-                docker,
-                "build",
-                "--platform",
-                "linux/amd64",
-                "-f",
-                str(dockerfile),
-                "-t",
-                image,
-                str(request.source_dir),
-            ],
-            cwd=Path(request.source_dir),
-            env=env,
-            timeout=self.timeout_seconds,
-        )
+        with self._build_ignore_rules(request):
+            build = self._run_command(
+                [
+                    docker,
+                    "build",
+                    "--platform",
+                    "linux/amd64",
+                    "-f",
+                    str(dockerfile),
+                    "-t",
+                    image,
+                    str(request.source_dir),
+                ],
+                cwd=Path(request.source_dir),
+                env=env,
+                timeout=self.timeout_seconds,
+            )
         log.append(f"docker build: exit {build.returncode}")
         if build.returncode != 0:
             raise DeploymentError(
@@ -606,6 +630,31 @@ class DeploymentRunner:
             raise DeploymentError(
                 "Docker push failed: " + self._redact(push.output, request)[-1200:]
             )
+
+    @staticmethod
+    @contextmanager
+    def _build_ignore_rules(request: DeploymentRequest) -> Iterator[None]:
+        """Put the generated .dockerignore in the build context while it builds.
+
+        Docker's legacy builder only reads the file at the root of the context.
+        Without it, .git history and .env files would be copied into the image.
+        """
+
+        if request.build_strategy == "byod" or not request.generated_dockerignore:
+            yield
+            return
+        target = Path(request.source_dir or ".") / ".dockerignore"
+        if target.is_symlink():
+            raise DeploymentError("The repository's .dockerignore must be a regular file.")
+        original = target.read_bytes() if target.is_file() else None
+        try:
+            target.write_text(request.generated_dockerignore, encoding="utf-8")
+            yield
+        finally:
+            if original is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.write_bytes(original)
 
     def _force_new_deployment(
         self,
@@ -640,6 +689,73 @@ class DeploymentRunner:
                 "ECS force deployment failed: "
                 + self._redact(result.output, request)[-1200:]
             )
+
+    def _wait_until_healthy(
+        self,
+        request: DeploymentRequest,
+        outputs: dict[str, str],
+        env: dict[str, str],
+        log: list[str],
+    ) -> None:
+        """Wait for ECS to finish the rollout before calling the app live."""
+
+        aws = self.aws_bin or _which("aws")
+        if not aws:
+            raise DeploymentError("aws CLI not found on PATH.")
+        command = [
+            aws,
+            "ecs",
+            "describe-services",
+            "--cluster",
+            outputs["ecs_cluster_name"],
+            "--services",
+            outputs["ecs_service_name"],
+            "--region",
+            request.aws_region,
+            "--output",
+            "json",
+        ]
+        events: list[str] = []
+        read_error = ""
+        for attempt in range(_ROLLOUT_POLLS):
+            if attempt:
+                self._sleep(_ROLLOUT_POLL_SECONDS)
+            result = self._run_command(
+                command,
+                cwd=Path(request.source_dir or "."),
+                env=env,
+                timeout=self.command_timeout_seconds,
+            )
+            try:
+                service = json.loads(result.stdout or "{}")["services"][0]
+            except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                read_error = self._redact(result.output, request)[-400:]
+                continue
+            read_error = ""
+            events = [str(item.get("message", "")) for item in service.get("events", [])[:3]]
+            primary = next(
+                (
+                    item
+                    for item in service.get("deployments", [])
+                    if item.get("status") == "PRIMARY"
+                ),
+                {},
+            )
+            state = primary.get("rolloutState")
+            if state == "COMPLETED":
+                log.append("ecs rollout: healthy")
+                return
+            if state == "FAILED":
+                events.insert(0, str(primary.get("rolloutStateReason", "")))
+                break
+        log.append("ecs rollout: not healthy")
+        reason = " ".join(item for item in events if item) or read_error or "no events reported"
+        raise DeploymentError(
+            "The AWS resources were created, but the app didn't become healthy. ECS says: "
+            + self._redact(reason, request)[:900]
+            + f" Check the CloudWatch log group /ecs/{outputs['ecs_service_name']}, then fix "
+            "the app and deploy again. Tear this deployment down to stop its charges."
+        )
 
     # ------------------------------------------------------------------
     # Process and secret hygiene

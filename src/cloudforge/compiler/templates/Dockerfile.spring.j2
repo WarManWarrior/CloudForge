@@ -2,7 +2,7 @@
 FROM gradle:8-jdk{{ java_version }} AS builder
 WORKDIR /build
 COPY . .
-RUN gradle build -x test --no-daemon
+RUN gradle bootJar --no-daemon
 {% else %}
 FROM maven:3.9-eclipse-temurin-{{ java_version }} AS builder
 WORKDIR /build
@@ -22,6 +22,8 @@ COPY --from=builder /build/build/libs/*.jar app.jar
 COPY --from=builder /build/target/*.jar app.jar
 {% endif %}
 
+ENV SERVER_PORT={{ port | int }}
+ENV PORT={{ port | int }}
 USER 10001
 EXPOSE {{ port | int }}
 CMD {{ cmd | tojson }}

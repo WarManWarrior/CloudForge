@@ -162,6 +162,22 @@ describe("Project workspace overview", () => {
     for (const button of screen.getAllByRole("button", { name: "Start pipeline" })) expect(button).toBeDisabled();
   });
 
+  it("warns when the app is unlikely to start", async () => {
+    const warning = "app.py line 9 imports 'acme', which isn't in the repository.";
+    routes(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") {
+        return jsonResponse({
+          ...project,
+          support_diagnostics: { ...project.compatibility, startup_warnings: [warning] },
+        });
+      }
+      return jsonResponse([]);
+    });
+    expect(await screen.findByText("This app may not start")).toBeInTheDocument();
+    expect(screen.getByText(warning)).toBeInTheDocument();
+  });
+
   it("shows the live deployment signal", async () => {
     routes(async (input) => {
       const path = String(input);
