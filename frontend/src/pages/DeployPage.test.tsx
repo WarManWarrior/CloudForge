@@ -241,23 +241,23 @@ afterEach(() => vi.unstubAllGlobals());
 describe("Deploy Studio", () => {
   it("shows a verified-account selector and the resource/cost/credit preview", async () => {
     setupDeploy();
-    expect(await screen.findByRole("combobox", { name: /Verified AWS account/i })).toHaveValue("aws-1");
-    expect(await screen.findByRole("heading", { name: "Pre-flight summary" })).toBeInTheDocument();
+    expect(await screen.findByRole("combobox", { name: /^AWS account/i })).toHaveValue("aws-1");
+    expect(await screen.findByRole("heading", { name: "Estimated cost" })).toBeInTheDocument();
     expect(screen.getByText("$35.48")).toBeInTheDocument();
-    expect(screen.getByText(/Fits \$100 starter credit/i)).toBeInTheDocument();
+    expect(screen.getByText(/Within \$100 credit/i)).toBeInTheDocument();
     expect(screen.getByText("aws_ecs_service.app")).toBeInTheDocument();
     expect(screen.getByText("512 MiB")).toBeInTheDocument();
   });
 
   it("shows the AWS empty state when no verified account exists", async () => {
     setupDeploy({ accounts: [] });
-    expect(await screen.findByText("Connect AWS before deploying")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Open AWS connection studio/i })).toHaveAttribute("href", "/aws");
+    expect(await screen.findByText("Connect AWS first")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^Connect AWS$/i })).toHaveAttribute("href", "/aws");
   });
 
   it("edits environment rows and creates a dry-run deployment", async () => {
     const { calls } = setupDeploy();
-    await screen.findByRole("heading", { name: "Pre-flight summary" });
+    await screen.findByRole("heading", { name: "Estimated cost" });
     const envName = screen.getByRole("textbox", { name: "Environment variable name" });
     await userEvent.clear(envName);
     await userEvent.type(envName, "LOG_LEVEL");
@@ -270,10 +270,10 @@ describe("Deploy Studio", () => {
     expect(nameInputs).toHaveLength(2);
     await userEvent.click(screen.getAllByRole("button", { name: "Remove environment variable" })[1]);
     expect(screen.getAllByRole("textbox", { name: "Environment variable name" })).toHaveLength(1);
-    await userEvent.click(screen.getByRole("button", { name: /Run preflight/i }));
-    expect(await screen.findByRole("heading", { name: "Dry Run Preview" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Start dry run/i }));
+    expect(await screen.findByRole("heading", { name: "Dry run" })).toBeInTheDocument();
     expect(screen.getByText("terraform validate")).toBeInTheDocument();
-    expect(screen.getByText("Built-in structural check")).toBeInTheDocument();
+    expect(screen.getByText("Built-in policy checks")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /main\.tf/i })).toBeInTheDocument();
     expect(screen.getByText(/resource "aws_ecs_service"/)).toBeInTheDocument();
     expect(screen.getByText(/Dry run complete; no AWS role was assumed/)).toBeInTheDocument();
@@ -311,7 +311,7 @@ describe("Deploy Studio", () => {
       autoscalingOverride: { latest: event, events: [event] },
     });
 
-    const panel = await screen.findByRole("region", { name: "Holt + EWMA control loop" });
+    const panel = await screen.findByRole("region", { name: "Autoscaling" });
     expect(within(panel).getByText("Active")).toBeInTheDocument();
     expect(await within(panel).findByText("82.5%")).toBeInTheDocument();
     expect(await within(panel).findByText("12.50")).toBeInTheDocument();
@@ -336,8 +336,10 @@ describe("Deploy Studio", () => {
   it("marks dry-run deployments with a Dry Run autoscaler status and no controls", async () => {
     setupDeploy({ initialDeployments: [makeDeployment()] });
 
-    const panel = await screen.findByRole("region", { name: "Holt + EWMA control loop" });
-    expect(within(panel).getByText("Dry Run")).toBeInTheDocument();
+    const panel = await screen.findByRole("region", { name: "Autoscaling" });
+    expect(within(panel).getByText("Dry run")).toBeInTheDocument();
+    expect(within(panel).queryByText("Requests / s")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What a live deployment would create" })).toBeInTheDocument();
     expect(
       within(panel).queryByRole("button", { name: /autoscaling/i }),
     ).not.toBeInTheDocument();
@@ -372,16 +374,16 @@ describe("Deploy Studio", () => {
       expect(
         calls.some((call) => call.path.includes("container_port=8080")),
       ).toBe(true),
-    );    await userEvent.click(screen.getByRole("button", { name: /Run preflight/i }));
+    );    await userEvent.click(screen.getByRole("button", { name: /Start dry run/i }));
     const createCall = calls.find((call) => call.method === "POST" && call.path.endsWith("/deployments"));
     expect(createCall?.body).toMatchObject({ container_port: 8080 });
   });
 
   it("updates mode/count/health path and rejects malformed env keys before submit", async () => {
     const { calls } = setupDeploy();
-    await screen.findByRole("heading", { name: "Pre-flight summary" });
+    await screen.findByRole("heading", { name: "Estimated cost" });
     await userEvent.selectOptions(screen.getAllByRole("combobox")[1], "live");
-    const desiredInput = screen.getByLabelText(/Desired task count/i);
+    const desiredInput = screen.getByLabelText(/Tasks to start with/i);
     await userEvent.clear(desiredInput);
     await userEvent.type(desiredInput, "3");
     await userEvent.clear(document.querySelector<HTMLInputElement>('input[maxlength="200"]')!);
@@ -408,19 +410,19 @@ describe("Deploy Studio", () => {
     expect(await screen.findByRole("heading", { name: "Live on AWS" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Open public URL/i })).toHaveAttribute("href", live.outputs.public_url);
 
-    await userEvent.click(screen.getByRole("button", { name: /1-click teardown/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Tear down$/i }));
     expect(screen.getByRole("dialog", { name: /Tear down this live deployment/i })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: /1-click teardown/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Tear down$/i }));
     await userEvent.click(screen.getByRole("button", { name: /Tear down resources/i }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   it("requires teardown confirmation before deleting a deployment record", async () => {
     setupDeploy({ initialDeployments: [makeDeployment()] });
-    expect(await screen.findByRole("heading", { name: "Dry Run Preview" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Dry run" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Delete record/i }));
     expect(screen.getByRole("dialog", { name: /Delete this deployment record/i })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -429,8 +431,8 @@ describe("Deploy Studio", () => {
 
   it("renders a preflight service error without blocking the form", async () => {
     setupDeploy({ failPreflight: true });
-    expect(await screen.findByText(/Preflight preview is unavailable/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Run preflight/i })).toBeEnabled();
+    expect(await screen.findByText(/cost estimate is unavailable/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Start dry run/i })).toBeEnabled();
   });
 
   it("asks before a live deployment and names the account, region, and cost", async () => {
@@ -491,7 +493,7 @@ describe("Deploy Studio", () => {
       initialDeployments: [live],
       autoscalingOverride: { latest: failed, events: [failed, base] },
     });
-    const panel = await screen.findByRole("region", { name: "Holt + EWMA control loop" });
+    const panel = await screen.findByRole("region", { name: "Autoscaling" });
     await waitFor(() =>
       expect(within(panel).getByText("Current tasks").nextSibling).toHaveTextContent("3"),
     );

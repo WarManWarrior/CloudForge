@@ -5,11 +5,11 @@ import { api } from "../api/client";
 import type { RunEvent } from "../api/types";
 
 const stages = [
-  { key: "stage1", label: "Stage 1", detail: "Repository intelligence" },
-  { key: "stage2_phase1", label: "Stage 2 · Phase 1", detail: "Initial artifacts" },
-  { key: "stage3a", label: "Stage 3a", detail: "Sandbox profiling" },
-  { key: "stage3b", label: "Stage 3b", detail: "Calibration" },
-  { key: "stage2_phase2", label: "Stage 2 · Phase 2", detail: "Calibrated manifests" },
+  { key: "stage1", label: "Read the code", detail: "Framework, routes, and port" },
+  { key: "stage2_phase1", label: "Write files", detail: "First version, from estimates" },
+  { key: "stage3a", label: "Test in a sandbox", detail: "CPU, memory, and startup" },
+  { key: "stage3b", label: "Compare", detail: "Measurements against estimates" },
+  { key: "stage2_phase2", label: "Update files", detail: "Final version" },
 ];
 
 export function RunProgress({ runId }: { runId: string }) {
@@ -78,7 +78,7 @@ export function RunProgress({ runId }: { runId: string }) {
   const statusText = phase1Fallback
     ? "Phase 1 fallback — no calibration measured"
     : phase1Only
-      ? "Phase 1 artifacts only"
+      ? "Run complete, not measured"
       : completed
         ? "Run complete"
         : failed
@@ -89,18 +89,18 @@ export function RunProgress({ runId }: { runId: string }) {
     <section className="run-progress" aria-label="Pipeline stage progress">
       <div className="run-progress-heading">
         <div>
-          <p className="eyebrow">Run {runId.slice(0, 8)}</p>
-          <h3>{statusText}</h3>
+          <h2>{statusText}</h2>
+          <p>Run {runId.slice(0, 8)}</p>
         </div>
         <span className="live-indicator">
           <Radio size={14} aria-hidden="true" />
           {phase1Fallback
-            ? "Phase 1 fallback"
+            ? "Estimates only"
             : phase1Only
-              ? "Phase 1 only"
+              ? "Estimates only"
               : runQuery.data?.execution_mode === "calibrated_simulation"
-                ? "Calibrated simulation"
-                : "Live evidence"}
+                ? "Simulated"
+                : "Measured"}
         </span>
       </div>
       <ol className="stage-list">
@@ -144,17 +144,15 @@ export function RunProgress({ runId }: { runId: string }) {
       )}
       {runQuery.data?.execution_mode === "calibrated_simulation" && (
         <p className="mode-disclosure">
-          This run is calibrated simulation data, not a live-cluster measurement.
-          Metric source: <code>{runQuery.data.metric_source}</code>.
+          These numbers are simulated. They weren&apos;t measured on a running copy of your app.
         </p>
       )}
       {(phase1Only || phase1Fallback) && (
         <p className="mode-disclosure">
           {phase1Fallback
-            ? "Sandbox boot failed; Phase 1 artifacts were emitted without calibration."
-            : "Phase 1 artifacts only; no sandbox calibration was measured."}{" "}
-          Metric source: <code>{runQuery.data?.metric_source ?? "not_measured"}</code>.
-          {runQuery.data?.startup_diagnostic && " Redacted startup diagnostic attached below."}
+            ? "The app didn't start in the sandbox, so the files use estimates only."
+            : "The sandbox test didn't run, so the files use estimates only."}{" "}
+          {runQuery.data?.startup_diagnostic && " The app's startup log is below, with secrets removed."}
         </p>
       )}
       {runQuery.data?.startup_diagnostic && (

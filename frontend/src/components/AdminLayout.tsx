@@ -17,7 +17,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     <div className="admin-frame">
       <a className="skip-link" href="#admin-main">Skip to operator content</a>
       <header className="admin-topbar">
-        <Brand to="/admin" tone="admin" />
+        <Brand to="/admin" />
         <span className="admin-seal">
           <ShieldCheck size={14} aria-hidden="true" />
           Operator console

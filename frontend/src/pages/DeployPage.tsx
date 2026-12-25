@@ -1,14 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  Boxes,
   CheckCircle2,
-  CircleDollarSign,
   CloudCog,
-  Cpu,
   ExternalLink,
   FileCode2,
-  MemoryStick,
   MinusCircle,
   Plus,
   Rocket,
@@ -40,7 +36,7 @@ import type {
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
 import { ProjectTabs } from "../components/ProjectTabs";
-import { StatusBadge } from "../components/ui";
+import { PageHeader, StatusBadge } from "../components/ui";
 
 const fileOrder = ["main.tf", "variables.tf", "outputs.tf", "terraform.tfvars.json"];
 const activeStatuses: DeploymentStatus[] = ["queued", "compiling", "validating", "applying", "destroying"];
@@ -247,48 +243,33 @@ export function DeployPage() {
 
   return (
     <div className="page-stack deploy-page">
-      <header className="project-head">
-        <div className="project-head-copy">
-          <div className="project-breadcrumb">
-            <Link to="/projects">Projects</Link><span aria-hidden="true">/</span>
-            <Link to={`/projects/${projectId}`}>{project.name}</Link><span aria-hidden="true">/</span>
-            <span>Deploy</span>
-          </div>
-          <h1>Deploy to AWS</h1>
-          <p className="project-repo-line">Compile, validate, preview cost, and launch the project in your own account.</p>
-        </div>
-        <div className="project-head-actions">
-          <StatusBadge tone={verifiedAccounts.length ? "success" : "warning"}>
-            {verifiedAccounts.length ? `${verifiedAccounts.length} verified account${verifiedAccounts.length === 1 ? "" : "s"}` : "AWS account required"}
-          </StatusBadge>
-          <Link className="button button-secondary" to="/aws"><CloudCog size={15} /> AWS connections</Link>
-        </div>
-      </header>
-
-      <ProjectTabs projectId={projectId} />
+      <ProjectTabs projectId={projectId} name={project.name} />
+      <PageHeader
+        title="Deploy"
+        context={project.name}
+        description="Start with a dry run. It checks the plan and shows the cost without creating anything in AWS."
+      />
 
       <div className="deploy-layout">
         <section className="card deploy-form-card" aria-labelledby="deploy-form-title">
           <header className="studio-head">
             <div>
-              <p className="eyebrow">Deployment studio</p>
-              <h2 id="deploy-form-title">Prepare the launch</h2>
+              <h2 id="deploy-form-title">New deployment</h2>
             </div>
-            <span className="deploy-mode-badge" data-mode={mode}>{mode === "live" ? "Live on AWS" : "Dry Run Preview"}</span>
           </header>
 
           {verifiedAccounts.length === 0 ? (
             <div className="deploy-empty">
               <span className="empty-mark" aria-hidden="true"><CloudCog size={18} /></span>
-              <h3>Connect AWS before deploying</h3>
-              <p>A verified cross-account role is required. It takes one CloudFormation stack and an ExternalId.</p>
-              <Link className="button button-primary" to="/aws">Open AWS connection studio</Link>
+              <h3>Connect AWS first</h3>
+              <p>CloudForge needs a role in your AWS account. You create it with one CloudFormation stack.</p>
+              <Link className="button button-primary" to="/aws">Connect AWS</Link>
             </div>
           ) : (
             <form className="deploy-form" onSubmit={submit}>
               <div className="form-grid">
                 <label className="field-wide">
-                  <span>Verified AWS account</span>
+                  <span>AWS account</span>
                   <select value={accountId} onChange={(event) => setAccountId(event.target.value)} required>
                     {verifiedAccounts.map((account) => (
                       <option key={account.id} value={account.id}>
@@ -298,15 +279,15 @@ export function DeployPage() {
                   </select>
                 </label>
                 <label>
-                  <span>Execution mode</span>
+                  <span>Mode</span>
                   <select value={mode} onChange={(event) => setMode(event.target.value as DeploymentMode)}>
-                    <option value="dry_run">Dry run — compile & validate only</option>
-                    <option value="live">Live — apply to AWS</option>
+                    <option value="dry_run">Dry run: check the plan only</option>
+                    <option value="live">Live: create it in AWS</option>
                   </select>
-                  <small>{mode === "live" ? "Requires server CLOUDFORGE_DEPLOY_MODE=live." : "No AWS resources are created."}</small>
+                  <small>{mode === "live" ? "Creates billable resources. The server must have live deployments turned on." : "Nothing is created in AWS."}</small>
                 </label>
                 <label>
-                  <span>Desired task count</span>
+                  <span>Tasks to start with</span>
                   <input
                     type="number"
                     min={1}
@@ -314,8 +295,14 @@ export function DeployPage() {
                     value={desiredCount}
                     onChange={(event) => setDesiredCount(Math.max(1, Math.min(10, Number(event.target.value) || 1)))}
                   />
-                  <small>1–10 Fargate tasks behind one ALB.</small>
+                  <small>Copies of your app behind one load balancer.</small>
                 </label>
+              </div>
+
+              <details className="advanced">
+                <summary>Advanced options <span>Port, health check, autoscaling</span></summary>
+                <div className="advanced-body">
+                <div className="form-grid">
                 <label>
                   <span>Container port</span>
                   <input
@@ -325,7 +312,7 @@ export function DeployPage() {
                     value={containerPort}
                     onChange={(event) => setContainerPort(Math.max(1, Math.min(65535, Number(event.target.value) || 1)))}
                   />
-                  <small>Pre-filled from the project analysis; the ALB health check targets this port.</small>
+                  <small>Filled in from your project.</small>
                 </label>
                 <label>
                   <span>Min tasks</span>
@@ -336,7 +323,7 @@ export function DeployPage() {
                     value={minTasks}
                     onChange={(event) => setMinTasks(Math.max(1, Math.min(10, Number(event.target.value) || 1)))}
                   />
-                  <small>Lower bound for the predictive autoscaler.</small>
+                  <small>Autoscaling never goes below this.</small>
                 </label>
                 <label>
                   <span>Max tasks</span>
@@ -347,17 +334,16 @@ export function DeployPage() {
                     value={maxTasks}
                     onChange={(event) => setMaxTasks(Math.max(1, Math.min(10, Number(event.target.value) || 1)))}
                   />
-                  <small>Upper bound; the Holt controller never exceeds it.</small>
+                  <small>Autoscaling never goes above this.</small>
                 </label>
                 <label className="field-wide checkbox-field">
-                  <span>Predictive autoscaling</span>
                   <span className="checkbox-row">
                     <input
                       type="checkbox"
                       checked={autoscalingEnabled}
                       onChange={(event) => setAutoscalingEnabled(event.target.checked)}
                     />
-                    <span>Enable Holt + EWMA autoscaling between the task bounds</span>
+                    <span>Add and remove tasks as traffic changes</span>
                   </span>
                 </label>
                 <label className="field-wide">
@@ -368,9 +354,11 @@ export function DeployPage() {
                     placeholder="/health"
                     maxLength={200}
                   />
-                  <small>Used by the ALB target group health check.</small>
+                  <small>AWS calls this path to check that your app is running.</small>
                 </label>
               </div>
+                </div>
+              </details>
 
               <div className="env-editor">
                 <div className="env-head">
@@ -415,7 +403,7 @@ export function DeployPage() {
                   ))}
                 </div>
                 {env.error ? <p className="inline-error" role="alert">{env.error}</p> : null}
-                <p className="env-note">Values are sent to the deployment record for this owner. Do not paste long-lived secrets; use the workload&apos;s secret manager.</p>
+                <p className="env-note">Don&apos;t put passwords or keys here. The values are saved with the deployment.</p>
               </div>
 
               {formError ? <div className="notice notice-danger" role="alert">{formError}</div> : null}
@@ -423,49 +411,48 @@ export function DeployPage() {
               <div className="deploy-submit-row">
                 <div className="deploy-submit-note">
                   <ShieldCheck size={16} aria-hidden="true" />
-                  <span>The plan is checked against the validation gate before apply.</span>
+                  <span>Nothing is created if a check fails.</span>
                 </div>
                 <button className="button button-primary deploy-submit" type="submit" disabled={createDeployment.isPending}>
-                  {createDeployment.isPending ? "Queuing…" : mode === "live" ? "Deploy live" : "Run preflight"}
-                  <Rocket size={15} aria-hidden="true" />
+                  {createDeployment.isPending ? "Queuing…" : mode === "live" ? "Deploy live" : "Start dry run"}
                 </button>
               </div>
             </form>
           )}
         </section>
 
-        <aside className="card deploy-list-card" aria-labelledby="deploy-list-title">
-          <header className="studio-head">
-            <div><p className="eyebrow">History</p><h2 id="deploy-list-title">Deployments</h2></div>
-            <span className="count-label">{deployments.length}</span>
-          </header>
-          {deploymentsQuery.isLoading ? (
-            <div className="skeleton-stack"><div className="skeleton-row" /><div className="skeleton-row" /></div>
-          ) : deployments.length === 0 ? (
-            <div className="mini-empty"><Rocket size={18} /><p>No deployment records yet.</p></div>
-          ) : (
-            <div className="deployment-list">
-              {deployments.map((deployment) => (
-                <button
-                  key={deployment.id}
-                  type="button"
-                  className={deployment.id === selectedId ? "deployment-item deployment-item-active" : "deployment-item"}
-                  onClick={() => setSelectedId(deployment.id)}
-                >
-                  <span className="deployment-item-top">
-                    <StatusPill status={deployment.status} />
-                    <span className="deployment-mode">{deployment.mode === "live" ? "Live" : "Dry run"}</span>
-                  </span>
-                  <strong>{deployment.id.slice(0, 8)}</strong>
-                  <small>{deployment.region} · {new Date(deployment.created_at).toLocaleString()}</small>
-                </button>
-              ))}
-            </div>
-          )}
-        </aside>
+        <aside className="deploy-side" aria-label="Cost and resources"><PreflightPanel query={preflight} /></aside>
       </div>
 
-      <PreflightPanel query={preflight} />
+      <section className="card deploy-list-card" aria-labelledby="deploy-list-title">
+        <header className="studio-head">
+          <h2 id="deploy-list-title">Deployment history</h2>
+          <span className="count-label">{deployments.length}</span>
+        </header>
+        {deploymentsQuery.isLoading ? (
+          <div className="skeleton-stack"><div className="skeleton-row" /><div className="skeleton-row" /></div>
+        ) : deployments.length === 0 ? (
+          <div className="mini-empty"><Rocket size={18} /><p>No deployments yet. Run a dry run to create the first one.</p></div>
+        ) : (
+          <div className="deployment-list">
+            {deployments.map((deployment) => (
+              <button
+                key={deployment.id}
+                type="button"
+                className={deployment.id === selectedId ? "deployment-item deployment-item-active" : "deployment-item"}
+                onClick={() => setSelectedId(deployment.id)}
+              >
+                <span className="deployment-item-top">
+                  <StatusPill status={deployment.status} />
+                  <span className="deployment-mode">{deployment.mode === "live" ? "Live" : "Dry run"}</span>
+                </span>
+                <strong>{deployment.id.slice(0, 8)}</strong>
+                <small>{deployment.region} · {new Date(deployment.created_at).toLocaleString()}</small>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
 
       {selected ? (
         <DeploymentInspector
@@ -557,14 +544,13 @@ function AutoscalerPanel({ deployment }: { deployment: Deployment }) {
   const latest: DeploymentScalingEvent | null = data?.latest ?? null;
   const events = data?.events ?? [];
   const currentTasks = latestTaskCount(events, deployment.desired_count);
-  const status = !live ? "Dry Run" : enabled ? "Active" : "Paused";
+  const status = !live ? "Dry run" : enabled ? "Active" : "Paused";
 
   return (
     <section className="card autoscaler-card" aria-labelledby="autoscaler-title">
       <header className="studio-head">
         <div>
-          <p className="eyebrow">Predictive autoscaler</p>
-          <h2 id="autoscaler-title">Holt + EWMA control loop</h2>
+          <h2 id="autoscaler-title">Autoscaling</h2>
         </div>
         <span className={`autoscaler-pill autoscaler-pill-${status.toLowerCase().replace(" ", "-")}`}>
           {status}
@@ -576,10 +562,10 @@ function AutoscalerPanel({ deployment }: { deployment: Deployment }) {
       ) : null}
 
       <div className="autoscaler-summary">
-        <div><small>Current tasks</small><strong>{currentTasks}</strong></div>
-        <div><small>Bounds</small><strong>{minTasks}–{maxTasks}</strong></div>
-        <div><small>Interval</small><strong>{data?.interval_sec ?? 60}s</strong></div>
-        <div><small>Last action</small><strong>{latest ? latest.action.replace("_", " ") : "—"}</strong></div>
+        <div><small>{live ? "Current tasks" : "Starts with"}</small><strong>{currentTasks}</strong></div>
+        <div><small>Limits</small><strong>{minTasks}–{maxTasks}</strong></div>
+        <div><small>Checks every</small><strong>{data?.interval_sec ?? 60} s</strong></div>
+        {live && <div><small>Last action</small><strong>{latest ? latest.action.replace("_", " ") : "—"}</strong></div>}
       </div>
 
       {live ? (
@@ -623,11 +609,13 @@ function AutoscalerPanel({ deployment }: { deployment: Deployment }) {
         </div>
       ) : null}
 
+      {live ? (
+        <>
       <dl className="autoscaler-telemetry">
         <div><dt>CPU</dt><dd>{latest?.observed_cpu_pct != null ? `${latest.observed_cpu_pct.toFixed(1)}%` : "—"}</dd></div>
         <div><dt>Memory</dt><dd>{latest?.observed_mem_pct != null ? `${latest.observed_mem_pct.toFixed(1)}%` : "—"}</dd></div>
         <div><dt>Requests / s</dt><dd>{latest?.observed_rps != null ? latest.observed_rps.toFixed(2) : "—"}</dd></div>
-        <div><dt>Holt forecast</dt><dd>{latest?.forecast_load != null ? `${latest.forecast_load.toFixed(1)}%` : "—"}</dd></div>
+        <div><dt>Forecast load</dt><dd>{latest?.forecast_load != null ? `${latest.forecast_load.toFixed(1)}%` : "—"}</dd></div>
       </dl>
 
       <div className="autoscaler-events">
@@ -650,6 +638,10 @@ function AutoscalerPanel({ deployment }: { deployment: Deployment }) {
           </ul>
         )}
       </div>
+        </>
+      ) : (
+        <p className="autoscaler-empty">Traffic and scaling decisions appear here after a live deployment.</p>
+      )}
     </section>
   );
 }
@@ -689,41 +681,38 @@ function PreflightPanel({ query }: { query: ReturnType<typeof useQuery> }) {
     return <div className="skeleton-panel" aria-label="Loading preflight preview" />;
   }
   if (query.isError) {
-    return <div className="notice notice-warning" role="status">Preflight preview is unavailable. The deployment gate will still run server-side.</div>;
+    return <div className="notice notice-warning" role="status">The cost estimate is unavailable right now. The checks still run when you deploy.</div>;
   }
   if (!query.data) return null;
   const data = query.data as PreflightSummary;
   return (
     <section className="card preflight-card" aria-labelledby="preflight-title">
       <header className="studio-head">
-        <div><p className="eyebrow">Read-only preview</p><h2 id="preflight-title">Pre-flight summary</h2></div>
-        <span className={data.within_starter_credits ? "credit-fit credit-fit-good" : "credit-fit credit-fit-bad"}>
-          {data.within_starter_credits ? "Fits $100 starter credit" : "Above $100 starter credit"}
+        <h2 id="preflight-title">Estimated cost</h2>
+        <span className={data.within_starter_credits ? "badge cost-badge badge-success" : "badge cost-badge badge-warning"}>
+          {data.within_starter_credits ? "Within $100 credit" : "Above $100 credit"}
         </span>
       </header>
       <div className="preflight-grid">
         <div className="preflight-cost">
-          <span className="preflight-icon"><CircleDollarSign size={19} /></span>
-          <small>Estimated monthly</small>
           <strong>{money(data.estimated_monthly_usd)}</strong>
+          <span>a month with {data.desired_count} {data.desired_count === 1 ? "task" : "tasks"}</span>
           {data.estimated_monthly_max_usd ? (
             <span>Up to {money(data.estimated_monthly_max_usd)} at {data.max_tasks} tasks</span>
           ) : null}
-          <span>{money(data.remaining_starter_credit_usd)} left of {money(data.starter_credit_usd)}</span>
-          <div className="credit-track"><span style={{ width: `${Math.min(100, (data.estimated_monthly_usd / Math.max(1, data.starter_credit_usd)) * 100)}%` }} /></div>
         </div>
         <div className="preflight-sizing">
-          <span><Cpu size={16} /><small>Fargate CPU</small><strong>{data.cpu}</strong></span>
-          <span><MemoryStick size={16} /><small>Memory</small><strong>{data.memory} MiB</strong></span>
-          <span><Boxes size={16} /><small>Tasks</small><strong>{data.desired_count}</strong></span>
+          <span><small>CPU</small><strong>{data.cpu / 1024} vCPU</strong></span>
+          <span><small>Memory</small><strong>{data.memory} MiB</strong></span>
+          <span><small>Region</small><strong>{data.aws_region}</strong></span>
         </div>
       </div>
-      <div className="resource-list">
-        <div className="resource-list-head"><strong>{data.resources.length} managed resources</strong><span>{data.aws_region}</span></div>
-        <div className="resource-chips">
+      <details className="advanced">
+        <summary>{data.resources.length} AWS resources</summary>
+        <div className="advanced-body resource-chips">
           {data.resources.map((resource) => <code key={resource.address}>{resource.address}</code>)}
         </div>
-      </div>
+      </details>
       <p className="preflight-note">{data.notes.join(" ")}</p>
     </section>
   );
@@ -750,6 +739,7 @@ function DeploymentInspector({
 }) {
   const validation = deployment.plan_summary.validation;
   const publicUrl = deployment.outputs.public_url;
+  const toolChecksRan = Object.values(validation?.checks ?? {}).some((check) => check?.status === "passed");
   const canDestroy = deployment.mode === "live" && ["live", "failed"].includes(deployment.status);
   const canDelete = !["live", "applying", "destroying"].includes(deployment.status);
   const availableFiles = Object.keys(files ?? {}).sort(
@@ -762,8 +752,8 @@ function DeploymentInspector({
         <div className="deployment-banner-main">
           <StatusPill status={deployment.status} />
           <div>
-            <h2 id="deployment-inspector-title">{deployment.mode === "live" ? "Live on AWS" : "Dry Run Preview"}</h2>
-            <p>{deployment.last_event || "Waiting for the deployment runner."}</p>
+            <h2 id="deployment-inspector-title">{deployment.mode === "live" ? "Live on AWS" : "Dry run"}</h2>
+            <p>{deployment.last_event || "Waiting to start."}</p>
           </div>
         </div>
         <div className="deployment-banner-actions">
@@ -774,7 +764,7 @@ function DeploymentInspector({
           ) : null}
           {canDestroy ? (
             <button className="button button-danger button-small" type="button" onClick={onDestroy}>
-              <Trash2 size={14} /> 1-click teardown
+              <Trash2 size={14} /> Tear down
             </button>
           ) : null}
           {canDelete ? (
@@ -795,11 +785,16 @@ function DeploymentInspector({
       <div className="deployment-detail-grid">
         <div className="card deploy-gates-card">
           <header className="studio-head">
-            <div><p className="eyebrow">Validation gate</p><h2>Deterministic IaC checks</h2></div>
+            <h2>Checks</h2>
             <StatusBadge tone={validation?.status === "failed" ? "danger" : validation?.status === "passed" ? "success" : "neutral"}>
-              {validation?.status ?? "pending"}
+              {validation?.status === "passed" && !toolChecksRan ? "Built-in checks passed" : validation?.status ?? "pending"}
             </StatusBadge>
           </header>
+          {validation?.status === "passed" && !toolChecksRan ? (
+            <div className="notice notice-warning" role="status">
+              Terraform and the security scanners didn&apos;t run, so this plan has only passed the built-in checks.
+            </div>
+          ) : null}
           <div className="gate-card-grid">
             <GateCard label="Terraform parse" check={validation?.checks.terraform_init} />
             <GateCard label="terraform validate" check={validation?.checks.terraform_validate} />
@@ -807,7 +802,7 @@ function DeploymentInspector({
             <GateCard label="checkov" check={validation?.checks.checkov} />
           </div>
           <div className="structural-gate">
-            <div className="structural-head"><ScanLine size={16} /><strong>Built-in structural check</strong><span>always runs</span></div>
+            <div className="structural-head"><ScanLine size={16} /><strong>Built-in policy checks</strong><span>always runs</span></div>
             <div className="structural-grid">
               {Object.entries(validation?.structural ?? {}).map(([name, passed]) => (
                 <span key={name} className={passed ? "structural-item structural-pass" : "structural-item structural-fail"}>
@@ -824,7 +819,7 @@ function DeploymentInspector({
         </div>
 
         <div className="card deploy-output-card">
-          <header className="studio-head"><div><p className="eyebrow">AWS outputs</p><h2>Deployment target</h2></div></header>
+          <header className="studio-head"><h2>{deployment.mode === "live" ? "What was created" : "What a live deployment would create"}</h2></header>
           <dl className="output-list">
             <div><dt>Region</dt><dd>{deployment.region}</dd></div>
             <div><dt>Cluster</dt><dd>{deployment.outputs.ecs_cluster_name ?? "pending"}</dd></div>
@@ -840,7 +835,7 @@ function DeploymentInspector({
 
       <div className="card file-viewer-card">
         <header className="studio-head">
-          <div><p className="eyebrow">Deterministic bundle</p><h2>Generated Terraform</h2></div>
+          <h2>Terraform files</h2>
           <CopyButton value={files?.[selectedFile] ?? ""} label="Copy file" />
         </header>
         {filesLoading ? <div className="skeleton-panel" /> : filesError ? (
@@ -872,7 +867,7 @@ function DeploymentInspector({
 
       <div className="card terminal-card">
         <header className="studio-head">
-          <div><p className="eyebrow">Runner</p><h2>Terminal log</h2></div>
+          <h2>Log</h2>
           <span className="terminal-live"><i aria-hidden="true" /> {deployment.status}</span>
         </header>
         <div className="terminal-window" aria-live="polite">
@@ -902,12 +897,16 @@ function StatusPill({ status }: { status: DeploymentStatus }) {
     status === "live" ? "success"
       : status === "failed" ? "danger"
         : ["queued", "compiling", "validating", "applying", "destroying"].includes(status) ? "warning"
-          : status === "planned" ? "live" : "neutral";
+          : "neutral";
   return <StatusBadge tone={tone}>{status.replaceAll("_", " ")}</StatusBadge>;
 }
 
 function humanize(value: string): string {
-  return value.replaceAll("_", " ").replace(/\b\w/g, (character) => character.toUpperCase());
+  return value
+    .replaceAll("_", " ")
+    .replace(/^\w/, (character) => character.toUpperCase())
+    .replace(/\b(aws|ssh|iam|ecr|alb)\b/gi, (word) => word.toUpperCase())
+    .replace(/cloudforge/i, "CloudForge");
 }
 
 function money(value: number): string {

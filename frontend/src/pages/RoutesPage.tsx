@@ -9,12 +9,12 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { ArrowLeft, ArrowRight, ShieldAlert } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
+import { gateAFailureReason } from "../app/gateA";
 import { api } from "../api/client";
 import { ProjectTabs } from "../components/ProjectTabs";
 import { Card, DataTable, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
-import { TierBadge } from "../components/TierBadge";
 
 export function RoutesPage() {
   const { projectId = "" } = useParams();
@@ -48,48 +48,41 @@ export function RoutesPage() {
   const routes = intelligence?.routes ?? [];
   const chartData = routes.map((route) => ({
     route: route.path,
-    "AST prior": route.w_cpu_static,
-    "Calibrated": route.w_cpu_cal,
+    "Estimated from code": route.w_cpu_static,
+    "Measured": route.w_cpu_cal,
   }));
+  const measured = Boolean(intelligence?.calibration.available);
   const gateA = gatesQuery.data?.gate_a;
 
   return (
     <div className="page-stack">
+      <ProjectTabs projectId={projectId} name={project.name} />
       <PageHeader
-        eyebrow={project.name}
-        title="Route intelligence"
-        description="Compare code-derived priors with measured calibration. Units and evidence source stay visible."
-        actions={
-          <span className="badge-row">
-            <TierBadge tier={project.support_tier} />
-            <Link className="button button-secondary" to={`/projects/${projectId}/artifacts`}>
-              <ArrowRight size={15} /> Artifacts
-            </Link>
-          </span>
-        }
+        title="Routes"
+        context={project.name}
+        description="How much CPU and memory each route needs: estimated from the code, then measured in a sandbox when that step runs."
       />
-      <ProjectTabs projectId={projectId} />
       {intelligence?.startup_diagnostic && (
         <div className="notice notice-danger" role="alert">
           <ShieldAlert size={18} aria-hidden="true" />
           <div>
-            <strong>Sandbox boot failed — Phase 1 fallback active</strong>
+            <strong>The app didn't start in the sandbox</strong>
             <p>
-              Stage 3a calibration could not run. Stage 1 AST route priors are still shown
-              below; calibrated columns are intentionally blank. Redacted startup diagnostic:
+              Nothing could be measured, so the table below shows estimates from the code only. This is what
+              the app logged, with secrets removed:
             </p>
             <pre className="code-content"><code>{intelligence.startup_diagnostic}</code></pre>
           </div>
         </div>
       )}
-      {gateA && (
+      {gateA && !gateA.passed && (
         <div className="notice notice-warning">
           <ShieldAlert size={18} aria-hidden="true" />
           <div>
-            <strong>Gate A: valid statistical FAIL · Q-13 fallback active</strong>
+            <strong>Treat the per-route estimates as rough</strong>
             <p>
-              Attempt {gateA.attempt_id}: ρ={gateA.rho_cpu.toFixed(3)}, p={gateA.p_value_cpu.toFixed(5)}.
-              CPU fallback {String(gateA.fallback.cpu)}; memory fallback {String(gateA.fallback.memory)}.
+              {gateAFailureReason(gateA)} Until it passes, CloudForge gives every route the same weight when it
+              sets capacity.
             </p>
           </div>
         </div>
@@ -98,77 +91,79 @@ export function RoutesPage() {
         <Card>
           <EmptyState
             title="No pipeline run yet"
-            description="Start a run from the project overview to populate Stage 1 route scores and Stage 3b calibration."
-            action={<Link className="button button-primary" to={`/projects/${projectId}`}><ArrowLeft size={15} /> Project overview</Link>}
+            description="Run the pipeline from the project overview to find this project's routes."
+            action={<Link className="button button-primary" to={`/projects/${projectId}`}>Go to the overview</Link>}
           />
         </Card>
       ) : intelligenceQuery.isLoading ? (
-        <LoadingState label="Loading route and calibration data" />
+        <LoadingState label="Loading routes…" />
       ) : intelligenceQuery.isError ? (
         <ErrorState error={intelligenceQuery.error} />
       ) : !intelligence?.routes.length ? (
-        <Card><EmptyState title="Route report unavailable" description="This run did not produce structured route intelligence." /></Card>
+        <Card><EmptyState title="No routes found" description="This run finished without a route report. Check the run on the project overview." /></Card>
       ) : (
         <>
+          {measured ? (
+          <>
           <div className="metric-grid">
-            <MetricCard label="Calibrated capacity · CPU" value={formatNumber(intelligence.calibration.c_max_cpu_cores, 3)} unit="cores" />
-            <MetricCard label="Calibrated capacity · memory" value={formatBytes(intelligence.calibration.c_max_mem_bytes)} unit="bytes" />
-            <MetricCard label="Boot window Δt_boot" value={formatNumber(intelligence.calibration.delta_t_boot_seconds, 2)} unit="seconds" />
-            <MetricCard label="Calibration source" value={intelligence.calibration.available ? "Stage 3b" : "Not measured"} unit={intelligence.calibration.source} />
+            <MetricCard label="Largest CPU capacity" value={formatNumber(intelligence.calibration.c_max_cpu_cores, 3)} unit="cores per replica" />
+            <MetricCard label="Largest memory capacity" value={formatBytes(intelligence.calibration.c_max_mem_bytes)} unit="per replica" />
+            <MetricCard label="Startup time" value={formatNumber(intelligence.calibration.delta_t_boot_seconds, 2)} unit="seconds" />
           </div>
-          {!intelligence.calibration.available && (
-            <div className="notice notice-neutral">
-              This run has no measured Stage 3b calibration. AST priors are shown as-is;
-              calibrated values are intentionally blank.
-              {intelligence.execution_mode === "phase1_fallback"
-                ? " The sandbox boot failed, so this is a Phase 1 fallback rather than a calibration result."
-                : " Phase 1-only runs are never presented as calibrated."}
-            </div>
-          )}
           <Card className="chart-card">
             <div className="card-heading">
-              <div><p className="eyebrow">CPU · cores/request</p><h2>Static prior vs calibrated weight</h2></div>
-              <StatusBadge tone={intelligence.execution_mode === "calibrated_simulation" ? "simulated" : "live"}>
-                {intelligence.execution_mode} · {intelligence.metric_source}
+              <h2>CPU time per request, by route</h2>
+              <StatusBadge tone={intelligence.execution_mode === "calibrated_simulation" ? "simulated" : "success"}>
+                {intelligence.execution_mode === "calibrated_simulation" ? "Simulated measurements" : "Measured in the sandbox"}
               </StatusBadge>
             </div>
-            <div className="chart-frame chart-frame-tall" role="img" aria-label="Bar chart comparing AST CPU prior and calibrated CPU weight by route">
+            <div className="chart-frame chart-frame-tall" role="img" aria-label="Bar chart comparing estimated and measured CPU time by route">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData} margin={{ top: 16, right: 12, bottom: 8, left: 4 }}>
-                  <CartesianGrid stroke="#2b3842" vertical={false} />
+                  <CartesianGrid stroke="#ebebeb" vertical={false} />
                   <XAxis dataKey="route" tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
                   <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
                   <Tooltip />
                   <Legend />
-                  <Bar dataKey="AST prior" fill="#8ca99a" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Calibrated" fill="#56d3ae" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Estimated from code" fill="#a1a1a1" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Measured" fill="#0070f3" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </Card>
+          </>
+          ) : (
+            <div className="notice notice-neutral" role="status">
+              <span><strong>Not measured.</strong> This run has estimates from the code only.</span>
+            </div>
+          )}
           <Card>
             <div className="card-heading">
-              <div><p className="eyebrow">Stage 1 → Stage 3b</p><h2>Route weights</h2></div>
-              <span className="provenance-hash">SHA · {intelligence.calibration.artifact_sha256?.slice(0, 12) ?? "not available"}</span>
+              <h2>All routes</h2>
+              <span className="count-label">{routes.length} {routes.length === 1 ? "route" : "routes"}</span>
             </div>
             <DataTable label="Route intelligence and calibration values">
               <table className="data-table">
-                <thead><tr><th>Route</th><th>Handler</th><th>Static CPU</th><th>Calibrated CPU</th><th>Static memory</th><th>Calibrated memory</th></tr></thead>
+                <thead><tr><th>Route</th><th>Handler</th><th className="numeric">CPU, estimated</th>{measured && <th className="numeric">CPU, measured</th>}<th className="numeric">Memory, estimated</th>{measured && <th className="numeric">Memory, measured</th>}</tr></thead>
                 <tbody>
                   {routes.map((route) => (
                     <tr key={route.route_id}>
                       <td><span className="method-chip">{route.method}</span> <code>{route.path}</code></td>
                       <td>{route.handler_name}</td>
                       <td className="numeric">{formatNumber(route.w_cpu_static, 6)}</td>
-                      <td className="numeric">{formatNumber(route.w_cpu_cal, 6)}</td>
-                      <td className="numeric">{formatNumber(route.w_mem_static, 2)} B·s/req</td>
-                      <td className="numeric">{formatNumber(route.w_mem_cal, 2)} B·s/req</td>
+                      {measured && <td className="numeric">{formatNumber(route.w_cpu_cal, 6)}</td>}
+                      <td className="numeric">{formatNumber(route.w_mem_static, 2)}</td>
+                      {measured && <td className="numeric">{formatNumber(route.w_mem_cal, 2)}</td>}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </DataTable>
-            <p className="table-footnote">CPU values are CPU-seconds/request. Memory values are byte-seconds/request. Missing measurements are displayed as “—”, not inferred.</p>
+            <p className="table-footnote">
+              CPU is in CPU-seconds per request and memory in byte-seconds per request.
+              {measured && " A dash means that route wasn't measured."}
+              {intelligence.calibration.artifact_sha256 && <> Measurement file: <code>{intelligence.calibration.artifact_sha256.slice(0, 12)}</code></>}
+            </p>
           </Card>
         </>
       )}

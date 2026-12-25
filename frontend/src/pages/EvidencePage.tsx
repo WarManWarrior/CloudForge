@@ -12,19 +12,18 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Activity, Database, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useState } from "react";
+import { gateAFailureReason } from "../app/gateA";
 import { api } from "../api/client";
-import type { Simulation } from "../api/types";
+import type { GateSummary, Simulation } from "../api/types";
 import { Card, DataTable, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 
 const tone = {
-  forest: "#56d3ae",
-  sage: "#8ca99a",
-  amber: "#f5b545",
-  red: "#f07870",
-  ink: "#edf2f4",
-  grid: "#2b3842",
+  forest: "#0070f3",
+  sage: "#a1a1a1",
+  amber: "#c77700",
+  red: "#ee0000",
+  grid: "#ebebeb",
 };
 
 export function EvidencePage() {
@@ -33,7 +32,7 @@ export function EvidencePage() {
   const [app, setApp] = useState("fastapi");
   const [ticks, setTicks] = useState(16);
   const simulation = useMutation({ mutationFn: api.simulate });
-  if (query.isLoading) return <LoadingState label="Loading Gate A–C evidence" />;
+  if (query.isLoading) return <LoadingState label="Loading evidence…" />;
   if (query.isError) return <ErrorState error={query.error} />;
   const data = query.data!;
   const gateA = data.gate_a;
@@ -45,23 +44,16 @@ export function EvidencePage() {
   return (
     <div className="page-stack">
       <PageHeader
-        eyebrow="Research evidence"
-        title="Evidence explorer"
-        description="Gate outcomes retain their original execution modes, sources, hashes, and per-cell statistical meaning."
-        actions={<StatusBadge tone="simulated">Gate C · calibrated_simulation</StatusBadge>}
+        title="Evidence"
+        description="Research results behind CloudForge's autoscaler and route estimates. These are experiments, not measurements of your projects."
       />
-      <p className="mode-disclosure">
-        While Gate A&apos;s Q-13 uniform fallback is active, Tier 1&apos;s edge over
-        Tier 2 is static route discovery and zero-hop telemetry, not AST weight accuracy.
-        Phase 1-only and fallback artifacts are never presented as calibrated.
-      </p>
+      <PlainSummary data={data} />
       {gateA && (
-        <Card className="gate-card gate-card-warning">
-          <div className="gate-card-icon"><ShieldAlert size={20} aria-hidden="true" /></div>
+        <Card className={`gate-card ${gateA.passed ? "gate-card-success" : "gate-card-warning"}`}>
           <div className="gate-card-main">
             <div className="gate-card-title">
-              <div><p className="eyebrow">Layer 0 · Sprint 1</p><h2>Gate A · valid statistical FAIL</h2></div>
-              <StatusBadge tone="warning">Q-13 fallback active</StatusBadge>
+              <h2>Gate A: do the route estimates match reality?</h2>
+              <StatusBadge tone={gateA.passed ? "success" : "warning"}>{gateA.passed ? "Passed" : "Failed"}</StatusBadge>
             </div>
             <div className="gate-metrics">
               <span><small>Active attempt</small><code>{gateA.attempt_id}</code></span>
@@ -70,26 +62,25 @@ export function EvidencePage() {
               <span><small>Fallback</small><strong>CPU + memory</strong></span>
             </div>
             <p className="gate-note">
-              The rule requires ρ ≥ 0.60 and p &lt; 0.05. This valid statistical FAIL is not presented as a PASS.
+              To pass, ρ must be at least 0.60 and p must be below 0.05.
             </p>
           </div>
         </Card>
       )}
       {gateB && (
         <Card className="gate-card gate-card-success">
-          <div className="gate-card-icon"><ShieldCheck size={20} aria-hidden="true" /></div>
           <div className="gate-card-main">
             <div className="gate-card-title">
-              <div><p className="eyebrow">Live local cluster</p><h2>Gate B · k3d runtime loop</h2></div>
-              <StatusBadge tone={gateB.passed ? "success" : "warning"}>{gateB.passed ? "PASS" : "Evidence available"}</StatusBadge>
+              <h2>Gate B: does the control loop run on a real cluster?</h2>
+              <StatusBadge tone={gateB.passed ? "success" : "warning"}>{gateB.passed ? "Passed" : "Not passed"}</StatusBadge>
             </div>
             <p className="gate-note">
-              Cluster: <strong>{gateB.cluster}</strong>. This live smoke is separate from Gate C’s simulation.
+              Cluster: <strong>{gateB.cluster}</strong>. A local k3d cluster, separate from the simulation below.
             </p>
             <div className="check-list">
               {Object.entries(gateB.checks).map(([name, passed]) => (
                 <span key={name} className={passed ? "check-item check-passed" : "check-item"}>
-                  <i aria-hidden="true" /> {formatCheckName(name)}
+                  {passed ? "✓" : "✕"} {formatCheckName(name)}<span className="sr-only">{passed ? " passed" : " failed"}</span>
                 </span>
               ))}
             </div>
@@ -105,12 +96,12 @@ export function EvidencePage() {
           </section>
           <Card className="chart-card">
             <div className="card-heading">
-              <div><p className="eyebrow">Gate C · cost and performance</p><h2>480-run Pareto frontier</h2></div>
-              <StatusBadge tone="simulated">{gateC.execution_mode} · {gateC.metric_source}</StatusBadge>
+              <h2>Gate C: memory against response time</h2>
+              <StatusBadge tone="simulated">Simulated</StatusBadge>
             </div>
             <div className="chart-frame chart-frame-tall" role="img" aria-label="Scatter plot of allocated memory byte-seconds and p99 latency by arm">
               <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 16, right: 24, bottom: 24, left: 8 }}>
+                <ScatterChart margin={{ top: 8, right: 24, bottom: 28, left: 8 }}>
                   <CartesianGrid stroke={tone.grid} />
                   <XAxis
                     type="number"
@@ -130,19 +121,17 @@ export function EvidencePage() {
                     axisLine={false}
                   />
                   <Tooltip cursor={{ strokeDasharray: "4 4" }} content={<ParetoTooltip />} />
-                  <Legend />
+                  <Legend verticalAlign="top" align="right" height={32} />
                   <Scatter name="FastAPI" data={pareto.filter((point) => point.app_name === "fastapi")} fill={tone.forest} />
                   <Scatter name="Express" data={pareto.filter((point) => point.app_name === "express")} fill={tone.amber} />
                 </ScatterChart>
               </ResponsiveContainer>
             </div>
-            <p className="chart-footnote">Each dot is an app/scenario/arm point. Pareto data uses allocated memory byte-seconds versus p99; the full matrix remains calibrated simulation evidence.</p>
+            <p className="chart-footnote">Each dot is one autoscaler setup, app, and traffic pattern. Lower and further left is better.</p>
           </Card>
-          <Card>
-            <div className="card-heading">
-              <div><p className="eyebrow">Paired statistics</p><h2>Per-cell comparisons</h2></div>
-              <span className="table-count">{perCell.length} comparisons</span>
-            </div>
+          <details className="advanced advanced-card">
+            <summary>All statistical comparisons <span>{perCell.length} rows</span></summary>
+            <div className="advanced-body">
             <DataTable label="Gate C per-cell statistical comparisons">
               <table className="data-table evidence-table">
                 <thead><tr><th>Baseline</th><th>Metric</th><th>App</th><th>Scenario</th><th>n</th><th>Mean Δ</th><th>95% CI</th><th>Holm p</th></tr></thead>
@@ -163,7 +152,8 @@ export function EvidencePage() {
               </table>
             </DataTable>
             {perCell.length > 80 && <p className="table-footnote">Showing first 80 of {perCell.length} rows. Download the raw bundle for the complete analysis.</p>}
-          </Card>
+            </div>
+          </details>
         </>
       )}
       <SimulationExplorer
@@ -188,8 +178,7 @@ export function EvidencePage() {
       />
       <Card className="evidence-provenance">
         <div className="card-heading">
-          <div><p className="eyebrow">Integrity</p><h2>Evidence hashes</h2></div>
-          <Database size={18} aria-hidden="true" />
+          <h2>File hashes</h2>
         </div>
         <div className="hash-list">
           {Object.entries(data.evidence_hashes).map(([name, hash]) => (
@@ -202,6 +191,58 @@ export function EvidencePage() {
         Gate A/B outcomes are reported separately from the Gate C simulation bundle. No evidence source or mode is rewritten in the dashboard.
       </div>
     </div>
+  );
+}
+
+function PlainSummary({ data }: { data: GateSummary }) {
+  const { gate_a: gateA, gate_b: gateB, gate_c: gateC } = data;
+  // Arms A to C are the standard Kubernetes HPA and KEDA setups; the rest are CloudForge variants.
+  const standard = (gateC?.per_cell ?? []).filter((cell) => /^Arm-[ABC]-/.test(String(cell.baseline_arm)));
+  const tally = (metric: string) => {
+    const cells = standard.filter((cell) => cell.metric === metric);
+    const clear = cells.filter((cell) => Number(cell.holm_adjusted_p_value) < 0.05);
+    return {
+      total: cells.length,
+      lower: clear.filter((cell) => Number(cell.mean_delta) < 0).length,
+      higher: clear.filter((cell) => Number(cell.mean_delta) > 0).length,
+    };
+  };
+  const memory = tally("allocated_mem_byte_seconds");
+  const latency = tally("p99_latency_ms");
+  return (
+    <Card className="plain-summary" aria-labelledby="plain-summary-title">
+      <h2 id="plain-summary-title">What the results say</h2>
+      <ul>
+        {memory.total > 0 && (
+          <li>
+            <strong>{memory.lower > memory.higher ? "It uses less memory." : "It doesn't use less memory."}</strong> Against standard autoscaler setups, CloudForge reserved
+            less memory in {memory.lower} of {memory.total} comparisons.
+          </li>
+        )}
+        {latency.total > 0 && (
+          <li>
+            <strong>{latency.higher > latency.lower ? "It is usually slower." : "It is not usually slower."}</strong>{" "}
+            The slowest 1% of requests took longer with CloudForge in {latency.higher} of {latency.total} comparisons,
+            and less time in {latency.lower}.
+          </li>
+        )}
+        {gateC && (
+          <li>
+            <strong>Those numbers are simulated.</strong> All {gateC.total_runs} runs used a simulator built from
+            sandbox measurements, not a live cluster.
+          </li>
+        )}
+        {gateA && !gateA.passed && (
+          <li>
+            <strong>The route estimates haven&apos;t passed their accuracy test.</strong> {gateAFailureReason(gateA)}{" "}
+            CloudForge weights every route equally for now.
+          </li>
+        )}
+        {gateB?.passed && (
+          <li><strong>The control loop runs on a real local cluster.</strong> That test checks that it works, not how fast it is.</li>
+        )}
+      </ul>
+    </Card>
   );
 }
 
@@ -231,14 +272,14 @@ function SimulationExplorer({
   return (
     <Card className="chart-card">
       <div className="card-heading">
-        <div><p className="eyebrow">Interactive controller model</p><h2>Holt + EWMA simulator</h2></div>
-        <StatusBadge tone="simulated">calibrated_simulation</StatusBadge>
+        <h2>Try the autoscaler in a simulation</h2>
+        <StatusBadge tone="simulated">Simulated</StatusBadge>
       </div>
       <form className="simulator-controls" onSubmit={(event) => { event.preventDefault(); onRun(); }}>
         <label><span>Scenario</span><select value={scenario} onChange={(event) => onScenario(event.target.value)}>{["S1", "S2", "S3", "S4"].map((item) => <option key={item}>{item}</option>)}</select></label>
         <label><span>Application</span><select value={app} onChange={(event) => onApp(event.target.value)}><option value="fastapi">FastAPI</option><option value="express">Express</option></select></label>
         <label><span>Ticks</span><select value={ticks} onChange={(event) => onTicks(Number(event.target.value))}><option value={8}>8 ticks</option><option value={16}>16 ticks</option></select></label>
-        <button className="button button-primary" type="submit" disabled={isPending}>{isPending ? "Simulating…" : "Run simulation"} <Activity size={15} /></button>
+        <button className="button button-primary" type="submit" disabled={isPending}>{isPending ? "Simulating…" : "Run simulation"}</button>
       </form>
       {error && <p className="inline-error" role="alert">{error.message}</p>}
       {simulation ? (
@@ -257,7 +298,7 @@ function SimulationExplorer({
                 <YAxis yAxisId="replicas" orientation="right" tickLine={false} axisLine={false} allowDecimals={false} />
                 <Tooltip />
                 <Legend />
-                {scenario === "S3" && <ReferenceArea yAxisId="cpu" x1={4.5} x2={5.5} fill="#f5b545" fillOpacity={0.12} />}
+                {scenario === "S3" && <ReferenceArea yAxisId="cpu" x1={4.5} x2={5.5} fill={tone.amber} fillOpacity={0.12} />}
                 <Line yAxisId="cpu" type="monotone" dataKey="l_cpu" name="CPU level" stroke={tone.sage} dot={false} strokeWidth={2} />
                 <Line yAxisId="cpu" type="monotone" dataKey="l_hat_cpu" name="CPU forecast" stroke={tone.forest} dot={false} strokeWidth={2.5} />
                 <Line yAxisId="replicas" type="stepAfter" dataKey="active_replicas" name="Replicas" stroke={tone.amber} dot={false} strokeWidth={2} />
@@ -273,8 +314,7 @@ function SimulationExplorer({
         </>
       ) : (
         <div className="simulator-empty">
-          <p>Explore forecast, replica, boot-admission, and EWMA behavior using the packaged calibration artifacts.</p>
-          <p className="chart-footnote">Simulation output is labeled calibrated simulation; it is not live-cluster evidence.</p>
+          <p>Pick a traffic pattern to see how the autoscaler forecasts load and adds copies of the app.</p>
         </div>
       )}
     </Card>
@@ -296,7 +336,7 @@ function ParetoTooltip({ active, payload }: { active?: boolean; payload?: Array<
 }
 
 function formatCheckName(name: string): string {
-  return name.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+  return name.replaceAll("_", " ").replace(/^\w/, (letter) => letter.toUpperCase()).replace(/\b(ipv6|ewma)\b/gi, (word) => (word.toLowerCase() === "ipv6" ? "IPv6" : "EWMA"));
 }
 
 function number(value: unknown, digits: number): string {

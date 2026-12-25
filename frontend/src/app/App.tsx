@@ -5,15 +5,18 @@ import { Toaster } from "../components/toast";
 import { AuthProvider, useAuth } from "./auth";
 import { queryClient } from "./query";
 import { AdminLayout } from "../components/AdminLayout";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { LoadingState } from "../components/ui";
 import { LandingPage } from "../pages/LandingPage";
 import { LoginPage } from "../pages/LoginPage";
 import { SignupPage } from "../pages/SignupPage";
 import { AdminLoginPage } from "../pages/AdminLoginPage";
+import { NotFoundPage } from "../pages/NotFoundPage";
 import { ProjectsPage } from "../pages/ProjectsPage";
 import { ProjectWorkspacePage } from "../pages/ProjectWorkspacePage";
 import { AppShell } from "../components/AppShell";
 
+const NewProjectPage = lazy(() => import("../pages/NewProjectPage").then((module) => ({ default: module.NewProjectPage })));
 const AdminPage = lazy(() => import("../pages/AdminPage").then((module) => ({ default: module.AdminPage })));
 const AwsPage = lazy(() => import("../pages/AwsPage").then((module) => ({ default: module.AwsPage })));
 const DeployPage = lazy(() => import("../pages/DeployPage").then((module) => ({ default: module.DeployPage })));
@@ -56,7 +59,11 @@ function AuthGate() {
   if (loading) return <PageLoading label="Restoring secure session" />;
   if (!user && sessionUnavailable) return <SessionUnavailable />;
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
-  return <AppShell><Outlet /></AppShell>;
+  return (
+    <AppShell>
+      <ErrorBoundary key={location.pathname}><Outlet /></ErrorBoundary>
+    </AppShell>
+  );
 }
 
 function AdminGate() {
@@ -64,7 +71,7 @@ function AdminGate() {
   if (loading) return <PageLoading label="Checking operator session" />;
   if (!user && sessionUnavailable) return <SessionUnavailable />;
   if (!user || user.role !== "admin") return <Navigate to="/admin/login" replace />;
-  return <AdminLayout><Outlet /></AdminLayout>;
+  return <AdminLayout><ErrorBoundary><Outlet /></ErrorBoundary></AdminLayout>;
 }
 
 export function ResearchGate({ children }: { children: ReactNode }) {
@@ -102,6 +109,10 @@ function RouterView() {
       />
       <Route element={<AuthGate />}>
         <Route path="/projects" element={<ProjectsPage />} />
+        <Route
+          path="/projects/new"
+          element={<Suspense fallback={<PageLoading />}><NewProjectPage /></Suspense>}
+        />
         <Route path="/projects/:projectId" element={<ProjectWorkspacePage />} />
         <Route
           path="/projects/:projectId/deploy"
@@ -130,7 +141,7 @@ function RouterView() {
           element={<Suspense fallback={<PageLoading label="Loading operator console" />}><AdminPage /></Suspense>}
         />
       </Route>
-      <Route path="*" element={<Navigate to={user ? "/projects" : "/"} replace />} />
+      <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );
 }
@@ -140,7 +151,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
-          <RouterView />
+          <ErrorBoundary><RouterView /></ErrorBoundary>
           <Toaster />
         </BrowserRouter>
       </AuthProvider>

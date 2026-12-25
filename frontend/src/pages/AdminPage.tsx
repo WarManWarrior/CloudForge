@@ -14,6 +14,7 @@ import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
 import type { AdminDeployment, AdminProject, AdminUser, DeploymentStatus } from "../api/types";
 import { useAuth } from "../app/auth";
+import { usePageTitle } from "../app/pageTitle";
 import { StatusBadge } from "../components/ui";
 
 type AdminTab = "overview" | "users" | "projects" | "deployments";
@@ -26,6 +27,7 @@ const tabs: Array<{ id: AdminTab; label: string; icon: typeof Activity }> = [
 ];
 
 export function AdminPage() {
+  usePageTitle("Admin console");
   const [tab, setTab] = useState<AdminTab>("overview");
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search.trim().toLowerCase());

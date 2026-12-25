@@ -73,7 +73,7 @@ describe("Artifact Studio", () => {
       if (path === "/api/runs/run-1/artifacts") return jsonResponse(artifacts);
       return jsonResponse({}, 404);
     });
-    expect(await screen.findByRole("heading", { name: "Artifact studio" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Artifacts" })).toBeInTheDocument();
     expect(await screen.findByText("FROM python:3.12-slim")).toBeInTheDocument();
     expect(screen.getByText(/Hadolint: passed/i)).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Project views" })).toBeInTheDocument();

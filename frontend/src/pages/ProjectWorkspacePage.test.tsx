@@ -96,7 +96,7 @@ describe("Project workspace overview", () => {
     expect(screen.getAllByRole("link", { name: /Deploy to AWS/i }).some((link) =>
       link.getAttribute("href") === `/projects/${project.id}/deploy`,
     )).toBe(true);
-    expect(screen.getAllByRole("link", { name: /Route intelligence/i }).some((link) =>
+    expect(screen.getAllByRole("link", { name: "Routes" }).some((link) =>
       link.getAttribute("href") === `/projects/${project.id}/routes`,
     )).toBe(true);
     expect(screen.getAllByRole("link", { name: /Artifacts/i }).some((link) =>
@@ -120,7 +120,7 @@ describe("Project workspace overview", () => {
       return jsonResponse({}, 200);
     });
     await screen.findByRole("heading", { name: "Ledger API" });
-    await userEvent.click(screen.getAllByRole("button", { name: /Start pipeline/i })[0]);
+    await userEvent.click(screen.getByRole("button", { name: "Run pipeline again" }));
     expect(await screen.findByText("Run complete")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       `/api/projects/${project.id}/runs`,
@@ -139,7 +139,7 @@ describe("Project workspace overview", () => {
       return jsonResponse({});
     });
     expect(await screen.findByText("Live")).toBeInTheDocument();
-    expect(screen.getByText(/At least one deployment is live/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 live on AWS/)).toBeInTheDocument();
   });
 
   it("renders a project request failure without breaking the shell", async () => {

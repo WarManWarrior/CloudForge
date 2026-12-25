@@ -67,7 +67,6 @@ export function SignupPage() {
 
   return (
     <AuthShell
-      kind="signup"
       title="Create your workspace"
       subtitle="One user account opens the workspace, the AWS connection studio, and every project you own."
       footer={
@@ -80,6 +79,8 @@ export function SignupPage() {
         <label>
           <span>Username</span>
           <input
+            name="username"
+            spellCheck={false}
             autoComplete="username"
             value={username}
             onChange={(event) => setUsername(event.target.value)}
@@ -94,6 +95,8 @@ export function SignupPage() {
         <label>
           <span>Email</span>
           <input
+            name="email"
+            spellCheck={false}
             type="email"
             autoComplete="email"
             value={email}
@@ -105,6 +108,7 @@ export function SignupPage() {
         <label>
           <span>Full name <em>optional</em></span>
           <input
+            name="name"
             autoComplete="name"
             maxLength={120}
             value={fullName}
@@ -115,6 +119,7 @@ export function SignupPage() {
           <span>Password</span>
           <div className="password-field">
             <input
+            name="password"
               type={showPassword ? "text" : "password"}
               autoComplete="new-password"
               minLength={12}

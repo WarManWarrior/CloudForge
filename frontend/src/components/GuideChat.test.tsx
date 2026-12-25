@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GuideChat, isSafeDeepLink } from "./GuideChat";
+import { GuideChat, isSafeDeepLink, openGuide } from "./GuideChat";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -54,12 +54,13 @@ describe("CloudForge Guide", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={["/projects/project-1/routes"]}>
+          <button type="button" onClick={openGuide}>Help</button>
           <GuideChat />
         </MemoryRouter>
       </QueryClientProvider>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: /ask cloudforge guide/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Help" }));
     await userEvent.type(screen.getByLabelText("Ask CloudForge Guide"), "What next?");
     await userEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -74,11 +75,12 @@ describe("CloudForge Guide", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter initialEntries={["/projects/project-1/routes"]}>
+          <button type="button" onClick={openGuide}>Help</button>
           <GuideChat />
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    const launcher = screen.getByRole("button", { name: /ask cloudforge guide/i });
+    const launcher = screen.getByRole("button", { name: "Help" });
     await userEvent.click(launcher);
     expect(screen.getByRole("dialog", { name: "CloudForge Guide" })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
@@ -102,11 +104,12 @@ describe("CloudForge Guide", () => {
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter initialEntries={["/projects/one"]}>
           <Link to="/projects/two">Switch project</Link>
+          <button type="button" onClick={openGuide}>Help</button>
           <GuideChat />
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    await userEvent.click(screen.getByRole("button", { name: /ask cloudforge guide/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Help" }));
     await userEvent.type(screen.getByLabelText("Ask CloudForge Guide"), "First question");
     await userEvent.click(screen.getByRole("button", { name: "Send message" }));
     expect(await screen.findByText(/s-one/)).toBeInTheDocument();

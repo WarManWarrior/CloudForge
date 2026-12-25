@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowDownLeft, ArrowUpRight, Bot, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
+import { ArrowUpRight, LoaderCircle, Send, X } from "lucide-react";
 import {
   useEffect,
   useMemo,
@@ -28,6 +28,13 @@ export function isSafeDeepLink(value: string): boolean {
   }
 }
 
+const OPEN_EVENT = "cloudforge:open-guide";
+
+/** Opens the help panel from anywhere in the workspace. */
+export function openGuide() {
+  window.dispatchEvent(new Event(OPEN_EVENT));
+}
+
 export function GuideChat() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -39,7 +46,7 @@ export function GuideChat() {
   const listRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const launcherRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const projectId = useMemo(() => {
     const match = location.pathname.match(/^\/projects\/([^/]+)/);
     return match?.[1];
@@ -97,14 +104,18 @@ export function GuideChat() {
     }
   }, [messages, open]);
 
+  function close() {
+    setOpen(false);
+    openerRef.current?.focus();
+  }
+
   useEffect(() => {
     if (!open) return;
     inputRef.current?.focus();
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setOpen(false);
-        launcherRef.current?.focus();
+        close();
         return;
       }
       if (event.key !== "Tab" || !panelRef.current) return;
@@ -129,9 +140,12 @@ export function GuideChat() {
   }, [open]);
 
   useEffect(() => {
-    const openGuide = () => setOpen(true);
-    window.addEventListener("cloudforge:open-guide", openGuide);
-    return () => window.removeEventListener("cloudforge:open-guide", openGuide);
+    const handleOpen = () => {
+      openerRef.current = document.activeElement as HTMLElement | null;
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_EVENT, handleOpen);
+    return () => window.removeEventListener(OPEN_EVENT, handleOpen);
   }, []);
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -151,16 +165,15 @@ export function GuideChat() {
     setOpen(false);
   }
 
+  if (!open) return null;
+
   return (
-    <>
-      {open && (
         <div
           className="guide-scrim"
           role="presentation"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
-              setOpen(false);
-              launcherRef.current?.focus();
+              close();
             }
           }}
         >
@@ -173,21 +186,17 @@ export function GuideChat() {
           aria-labelledby="cloudforge-guide-title"
         >
           <header className="guide-header">
-            <div className="guide-identity">
-              <span className="guide-mark"><Bot size={18} aria-hidden="true" /></span>
-              <span><strong id="cloudforge-guide-title">CloudForge Guide</strong><small>Product and pipeline help</small></span>
-            </div>
-            <button type="button" className="icon-button" aria-label="Close guide" onClick={() => setOpen(false)}>
+            <h2 id="cloudforge-guide-title">CloudForge Guide</h2>
+            <button type="button" className="icon-button" aria-label="Close guide" onClick={close}>
               <X size={17} aria-hidden="true" />
             </button>
           </header>
           <div className="guide-thread" ref={listRef} aria-live="polite">
             {messages.length === 0 && (
               <div className="guide-welcome">
-                <span className="eyebrow">Context-aware help</span>
                 <p>
-                  I can explain pipeline stages, calibration, artifacts, and Gate A–D
-                  evidence. I never need your PAT or secret values.
+                  Ask about a pipeline stage, a generated file, or a deployment. Don&apos;t paste
+                  access tokens or secret values here.
                 </p>
                 {projectsQuery.isLoading && !projectId && <small>Finding a project…</small>}
                 {!projectForSession && !projectsQuery.isLoading && (
@@ -255,22 +264,9 @@ export function GuideChat() {
               <Send size={16} aria-hidden="true" />
             </button>
           </form>
-          <p className="guide-privacy"><ArrowDownLeft size={12} aria-hidden="true" /> Secrets and PATs stay out of chat context.</p>
+          <p className="guide-privacy">Answers can be wrong. Check them before a live deployment.</p>
         </section>
         </div>
-      )}
-      <button
-        ref={launcherRef}
-        type="button"
-        className={`guide-launcher${open ? " guide-launcher-open" : ""}`}
-        aria-expanded={open}
-        aria-controls="cloudforge-guide"
-        onClick={() => setOpen((value) => !value)}
-      >
-        {open ? <X size={19} aria-hidden="true" /> : <MessageCircle size={19} aria-hidden="true" />}
-        <span>{open ? "Close guide" : "Ask CloudForge Guide"}</span>
-      </button>
-    </>
   );
 }
 
