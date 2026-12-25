@@ -836,9 +836,14 @@ def _run_real_pipeline(
         )
         return RealPipelineOutcome(compiled=compiled, calibration=calibration)
     except SandboxBootError as exc:
+        summary = " | ".join(
+            line.strip() for line in exc.diagnostic.splitlines()[:4] if line.strip()
+        )[:400]
         logger.warning(
-            "sandbox boot failed; emitting Phase 1 fallback (%s)",
+            "sandbox boot failed; emitting Phase 1 fallback (%s, container=%s): %s",
             type(exc).__name__,
+            exc.container_name,
+            summary,
         )
         return RealPipelineOutcome(
             phase1_fallback=True,

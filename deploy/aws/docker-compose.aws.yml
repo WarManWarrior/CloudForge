@@ -286,5 +286,6 @@ networks:
   # Profiling workload containers join this internal network only. The runner
   # is attached to it as well so k6/probes run in-process without docker exec.
   cloudforge-sandbox-isolated:
+    name: cloudforge-sandbox-isolated
     driver: bridge
     internal: true

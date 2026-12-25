@@ -78,6 +78,24 @@ def redact_startup_diagnostic(text: str) -> str:
 
 
 def _capture_container_diagnostic(container_name: str, env: dict[str, str]) -> str:
+    exit_code = "unknown"
+    try:
+        inspect_proc = subprocess.run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.State.ExitCode}}",
+                container_name,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if inspect_proc.returncode == 0 and inspect_proc.stdout.strip():
+            exit_code = inspect_proc.stdout.strip()
+    except OSError:
+        pass
     try:
         proc = subprocess.run(
             ["docker", "logs", "--tail", "200", container_name],
@@ -86,8 +104,30 @@ def _capture_container_diagnostic(container_name: str, env: dict[str, str]) -> s
             text=True,
         )
     except OSError as exc:
-        return f"docker logs unavailable: {type(exc).__name__}"
-    return redact_startup_diagnostic((proc.stdout or "") + (proc.stderr or ""))
+        logs = f"docker logs unavailable: {type(exc).__name__}"
+        return redact_startup_diagnostic(f"Exit code: {exit_code}\nLogs:\n{logs}")
+    output = (proc.stdout or "") + (proc.stderr or "")
+    return redact_startup_diagnostic(f"Exit code: {exit_code}\nLogs:\n{output}")
+
+
+def _container_running(container_name: str, env: dict[str, str]) -> bool | None:
+    try:
+        proc = subprocess.run(
+            ["docker", "inspect", "--format", "{{.State.Running}}", container_name],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    value = proc.stdout.strip().lower()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    return None
 
 
 def build_image_in_context(
@@ -161,6 +201,8 @@ def _wait_for_probe_url(
     while time.monotonic() < deadline:
         if _http_status(url, timeout=1.0) == 200:
             return max(0.0, time.monotonic() - t_create)
+        if _container_running(container_name, env) is False:
+            break
         time.sleep(0.2)
     diagnostic = _capture_container_diagnostic(container_name, env)
     raise SandboxBootError(
@@ -188,7 +230,6 @@ def _start_isolated_container(
         "docker",
         "run",
         "-d",
-        "--rm",
         "--name",
         container_name,
         "--network",
