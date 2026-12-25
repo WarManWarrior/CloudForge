@@ -35,7 +35,9 @@ def validate_dockerfile_hadolint(
         return False, "hadolint not found on PATH; install it or call with validate=False"
     try:
         proc = subprocess.run(
-            [binary, "-"],
+            # Info and style hints vary between Hadolint releases and don't make an
+            # image unsafe, so they are reported without failing the run.
+            [binary, "--no-color", "--failure-threshold", "warning", "-"],
             input=dockerfile_text,
             capture_output=True,
             text=True,

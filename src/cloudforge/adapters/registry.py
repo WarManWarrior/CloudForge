@@ -67,7 +67,7 @@ def _python_install(manager: str) -> str:
         )
     if manager == "poetry":
         return (
-            "pip install --no-cache-dir poetry && "
+            "pip install --no-cache-dir poetry==2.1.3 && "
             "poetry config virtualenvs.create false && "
             "poetry install --only main --no-interaction"
         )
@@ -76,18 +76,23 @@ def _python_install(manager: str) -> str:
     return "pip install --no-cache-dir -r requirements.txt"
 
 
+# Used only when the repository doesn't choose its own version.
+_SERVER_VERSIONS = {"gunicorn": "23.0.0", "uvicorn": "0.34.0"}
+
+
 def _server_install(server: str, manager: str, root: Path | None) -> str | None:
     """Install the web server when the repository doesn't list it itself."""
 
     if root is not None and server in direct_dependencies(root) | locked_dependencies(root):
         return None
+    pinned = f"{server}=={_SERVER_VERSIONS[server]}"
     if manager == "uv":
         # A virtualenv synced by uv has no pip of its own.
         return (
             "/usr/local/bin/python -m pip --python /opt/venv/bin/python "
-            f"install --no-cache-dir {server}"
+            f"install --no-cache-dir {pinned}"
         )
-    return f"pip install --no-cache-dir {server}"
+    return f"pip install --no-cache-dir {pinned}"
 
 
 def _node_install(manager: str, root: Path | None = None) -> str:

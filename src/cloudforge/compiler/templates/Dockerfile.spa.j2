@@ -3,6 +3,8 @@ FROM {{ base_image }} AS builder
 WORKDIR /workspace
 COPY . .
 {% if native_addons %}
+# Debian removes old package versions, so a pinned one would stop building.
+# hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 make g++ \
     && rm -rf /var/lib/apt/lists/*

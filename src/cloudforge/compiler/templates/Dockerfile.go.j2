@@ -10,6 +10,6 @@ WORKDIR /app
 COPY --from=builder /out/server /app/server
 ENV PORT={{ port | int }}
 
-USER nonroot:nonroot
+USER 65532:65532
 EXPOSE {{ port | int }}
 CMD {{ cmd | tojson }}

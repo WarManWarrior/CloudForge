@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
 import pytest
 
-from cloudforge.compiler.compiler import compile_phase2
+from cloudforge.ast_intel.scorer import analyze_repository_full
+from cloudforge.compiler.compiler import compile_phase1, compile_phase2
 from cloudforge.compiler.validators import validate_k8s_kubeconform
 from cloudforge.contracts.models import (
     ANALYZER_VERSION,
@@ -15,6 +19,7 @@ from cloudforge.contracts.models import (
     RepositoryAnalysisResult,
     RouteRecord,
 )
+from cloudforge.onboarding import classify_repository
 from cloudforge.sandbox.isolation import generate_sandbox_network_policy
 
 _MIB = 1024 * 1024
@@ -79,6 +84,42 @@ def test_real_hadolint_and_kubeconform_pass_all_frameworks(
     compiled = compile_phase2(analysis, bounds, cfg, validate=True)
     assert compiled.hadolint_passed is True
     assert compiled.kubeconform_passed is True
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "03_python_uv",
+        "04_typescript_pnpm_native",
+        "05_vite_react_spa",
+        "06_django_no_dockerfile",
+        "07_spring_boot_no_dockerfile",
+        "08_go_http_no_dockerfile",
+        "09_nextjs_ssr",
+    ],
+)
+def test_every_stack_passes_real_hadolint(name: str) -> None:
+    """A lint failure stops the whole pipeline, so each template has to be clean."""
+
+    if shutil.which("hadolint") is None:
+        pytest.skip("hadolint is not installed")
+    root = Path(__file__).resolve().parents[1] / "fixtures" / "repo_corpus" / name
+    profile = classify_repository(root)
+    framework = "spa" if profile.framework == "react" else profile.framework
+    compiled = compile_phase1(
+        analyze_repository_full(root, framework_hint=framework),
+        CompilerConfig(
+            app_name="demo",
+            framework=framework,
+            manager=profile.manager,
+            native_addons=profile.native_addons,
+            runtime_entrypoint=profile.runtime_entrypoint,
+            entrypoint="app.js" if framework == "express" else "app:app",
+        ),
+        validate=True,
+        repo_path=root,
+    )
+    assert compiled.hadolint_passed
 
 
 def test_q12_network_policy_passes_kubeconform() -> None:

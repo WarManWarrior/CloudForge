@@ -29,7 +29,7 @@ def test_server_is_installed_only_when_the_repo_does_not_list_it(tmp_path: Path)
         tmp_path, framework="fastapi", entrypoint="shop.main:make", entrypoint_factory=True,
         python_path="src",
     )
-    assert "RUN pip install --no-cache-dir uvicorn" in text
+    assert "&& pip install --no-cache-dir uvicorn==" in text
     assert "ENV PYTHONPATH=/app/src" in text
     assert '"shop.main:make", "--factory"' in text
     (tmp_path / "requirements.txt").write_text("fastapi\nuvicorn[standard]\n")

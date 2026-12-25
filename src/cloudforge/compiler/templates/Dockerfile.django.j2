@@ -9,10 +9,8 @@ ENV VIRTUAL_ENV=/opt/venv
 {% if manager == "uv" %}
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 {% endif %}
-RUN {{ install_command }}
-{% if server_install %}
-RUN {{ server_install }}
-{% endif %}
+RUN {{ install_command }}{% if server_install %} && {{ server_install }}{% endif %}
+
 
 FROM python:{{ python_version }}-slim AS runtime
 
