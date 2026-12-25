@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
 
 from cloudforge.calibration.calibrator import calibrate_from_sandbox
 from cloudforge.contracts.models import (
@@ -12,6 +16,8 @@ from cloudforge.contracts.models import (
 )
 from cloudforge.control_plane import runner as runner_module
 from cloudforge.sandbox import cgroups
+from cloudforge.sandbox import runner as sandbox_runner
+from cloudforge.sandbox.runner import SandboxBootError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TARGET_ROUTES = [
@@ -158,3 +164,74 @@ def test_sandbox_runner_has_no_docker_exec_fallback() -> None:
     assert '"exec"' not in source
     assert "docker exec" not in source
     assert "prepare_sibling_k6_command" in source  # retained for host k6 tests
+
+
+def test_sandbox_boot_crash_captures_logs_before_removal(
+    tmp_path: Path, monkeypatch
+) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(list(command))
+        if command[:2] == ["docker", "run"]:
+            return SimpleNamespace(returncode=0, stdout="cid123\n", stderr="")
+        if command[:2] == ["docker", "inspect"] and "{{.State.Running}}" in command:
+            return SimpleNamespace(returncode=0, stdout="false\n", stderr="")
+        if command[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout="137\n", stderr="")
+        if command[:2] == ["docker", "logs"]:
+            return SimpleNamespace(returncode=0, stdout="fatal boom\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(sandbox_runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sandbox_runner, "ensure_isolated_docker_network", lambda *a, **k: True
+    )
+    monkeypatch.setattr(
+        sandbox_runner, "validate_local_docker_context", lambda *a, **k: None
+    )
+    monkeypatch.setattr(sandbox_runner, "_docker_env", lambda: {})
+    monkeypatch.setattr(
+        sandbox_runner,
+        "verify_container_cgroup_v2",
+        lambda *a, **k: ["cpu", "memory"],
+    )
+    monkeypatch.setattr(sandbox_runner, "_http_status", lambda *a, **k: None)
+    monkeypatch.setattr(
+        sandbox_runner, "generate_orthogonal_schedule", lambda *a, **k: []
+    )
+
+    with pytest.raises(SandboxBootError) as excinfo:
+        sandbox_runner.run_sandbox_profiling(
+            image_tag="img:test",
+            app_name="app",
+            framework="fastapi",
+            routes=[],
+            probe_path="/health",
+            k6_script=tmp_path / "k6.js",
+            network_name="cloudforge-sandbox-isolated",
+            use_container_dns=True,
+        )
+
+    assert "Exit code: 137" in excinfo.value.diagnostic
+    assert "fatal boom" in excinfo.value.diagnostic
+    run_command = next(command for command in commands if command[:2] == ["docker", "run"])
+    assert "--rm" not in run_command
+    logs_index = next(
+        index for index, command in enumerate(commands) if command[:2] == ["docker", "logs"]
+    )
+    rm_index = next(
+        index for index, command in enumerate(commands) if command[:2] == ["docker", "rm"]
+    )
+    assert logs_index < rm_index
+
+
+def test_compose_pins_sandbox_network_name() -> None:
+    compose = yaml.safe_load(
+        (REPO_ROOT / "deploy" / "aws" / "docker-compose.aws.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    network = compose["networks"]["cloudforge-sandbox-isolated"]
+    assert network["name"] == "cloudforge-sandbox-isolated"
+    assert network["internal"] is True
