@@ -118,4 +118,33 @@ describe("Route intelligence", () => {
     });
     expect(await screen.findByRole("alert")).toHaveTextContent("No report");
   });
+
+  it("renders Stage 1 priors and the startup diagnostic on Phase 1 fallback", async () => {
+    const fallbackIntelligence = {
+      ...intelligence,
+      execution_mode: "phase1_fallback",
+      metric_source: "not_measured",
+      phase1_fallback: true,
+      startup_diagnostic:
+        "Exit code: 1\nLogs:\nModuleNotFoundError: No module named 'cloudforge'",
+      calibration: {
+        ...intelligence.calibration,
+        source: "not_measured",
+      },
+    };
+    renderRoutes(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") return jsonResponse(project);
+      if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
+      if (path === "/api/gates/summary") return jsonResponse(gates);
+      if (path === "/api/runs/run-1/intelligence") return jsonResponse(fallbackIntelligence);
+      return jsonResponse({}, 404);
+    });
+    expect(await screen.findByText("/v1/charges")).toBeInTheDocument();
+    expect(screen.getByText("list_charges")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /ModuleNotFoundError: No module named 'cloudforge'/,
+    );
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
+  });
 });

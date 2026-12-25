@@ -85,3 +85,7 @@ def test_phase1_fallback_emits_no_calibration(monkeypatch, tmp_path: Path) -> No
     assert "phase1-fallback.txt" in names
     assert result.calibration_summary["available"] is False
     assert "postgresql://corpus" not in (result.startup_diagnostic or "")
+    assert result.route_intelligence
+    assert all(item["w_cpu_cal"] is None for item in result.route_intelligence)
+    assert all(item["w_mem_cal"] is None for item in result.route_intelligence)
+    assert any(item["w_cpu_static"] > 0 for item in result.route_intelligence)

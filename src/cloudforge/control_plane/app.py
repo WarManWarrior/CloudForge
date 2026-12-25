@@ -96,10 +96,12 @@ from cloudforge.control_plane.security import (
     verify_password,
 )
 from cloudforge.control_plane.services import (
+    GitHubPRError,
     GitHubPRService,
     clone_repository,
     compatibility_json,
     detect_repository,
+    refresh_repository,
 )
 from cloudforge.control_plane.settings import Settings, is_s3_cfn_template_url
 from cloudforge.deploy.deployer import DeploymentRequest, DeploymentRunner
@@ -169,9 +171,28 @@ def _authenticate_credentials(database: Database, payload: LoginRequest) -> dict
     return user
 
 
-_BYO_AWS_TEMPLATE = (
-    Path(__file__).resolve().parents[3] / "deploy" / "aws" / "cloudforge-byo-aws-role.yaml"
-)
+def _resolve_byo_aws_template(
+    module_file: Path | None = None,
+    *,
+    app_root: Path = Path("/app"),
+) -> Path:
+    filename = "cloudforge-byo-aws-role.yaml"
+    module_path = Path(module_file or __file__).resolve()
+    candidates = [
+        # Source/editable checkout: src/cloudforge/control_plane/app.py -> repo root.
+        module_path.parents[3] / "deploy" / "aws" / filename,
+        # Installed wheel in the API image: Dockerfile.api copies the template to
+        # /app/deploy/aws while the package lives under site-packages.
+        app_root / "deploy" / "aws" / filename,
+        Path.cwd() / "deploy" / "aws" / filename,
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
+_BYO_AWS_TEMPLATE = _resolve_byo_aws_template()
 _BYO_AWS_TEMPLATE_ENDPOINT = "/api/aws/cloudformation-template"
 _PLACEHOLDER_AWS_ACCOUNT_ID = "123456789012"
 
@@ -830,6 +851,7 @@ def create_app(
         timeout_seconds=settings.deploy_timeout_seconds,
     )
     app.state.clone_repository = clone_repository
+    app.state.refresh_repository = refresh_repository
     app.state.pr_service = GitHubPRService()
 
     autoscaler_manager = EcsAutoscalerManager(database, settings)
@@ -1799,6 +1821,23 @@ def create_app(
                     "message": "Project is not ready for a run.",
                 },
             )
+        if project.get("source_kind") == "github":
+            workspace = Path(settings.workspace_root) / project["id"]
+            try:
+                if workspace.exists():
+                    app.state.refresh_repository(project["repo_url"], workspace)
+                else:
+                    app.state.clone_repository(project["repo_url"], workspace)
+            except Exception as exc:
+                logger.warning(
+                    "project workspace refresh failed for %s (%s)",
+                    project["id"],
+                    type(exc).__name__,
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Repository refresh failed: {exc}",
+                ) from exc
         if support_tier == "tier3_phase1_only":
             execution_mode = "phase1_only"
             metric_source = "not_measured"
@@ -1860,6 +1899,8 @@ def create_app(
             metric_source=run["metric_source"],
             routes=report["routes"],
             calibration=report["calibration"],
+            phase1_fallback=bool(run.get("phase1_fallback", 0)),
+            startup_diagnostic=run.get("startup_diagnostic"),
         )
 
     @app.get("/api/runs/{run_id}/events")
@@ -1997,8 +2038,24 @@ def create_app(
                 body=pr_body,
                 head_branch=f"cloudforge/run-{run_id[:8]}",
             )
+        except GitHubPRError as exc:
+            logger.warning(
+                "GitHub pull request failed for run %s: %s", run_id, str(exc)[:400]
+            )
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=502, detail="GitHub pull request failed") from exc
+            logger.warning(
+                "GitHub pull request failed for run %s (%s)",
+                run_id,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "GitHub pull request failed "
+                    f"({type(exc).__name__}). Check the PAT permissions and repository URL."
+                ),
+            ) from exc
         database.log_audit(
             user["id"], "run.pr", run_id, request.client.host if request.client else None
         )

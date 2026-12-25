@@ -136,8 +136,11 @@ export function RunProgress({ runId }: { runId: string }) {
             ? "Sandbox boot failed; Phase 1 artifacts were emitted without calibration."
             : "Phase 1 artifacts only; no sandbox calibration was measured."}{" "}
           Metric source: <code>{runQuery.data?.metric_source ?? "not_measured"}</code>.
-          {runQuery.data?.startup_diagnostic && " A redacted startup diagnostic is attached."}
+          {runQuery.data?.startup_diagnostic && " Redacted startup diagnostic attached below."}
         </p>
+      )}
+      {runQuery.data?.startup_diagnostic && (
+        <pre className="code-content"><code>{runQuery.data.startup_diagnostic}</code></pre>
       )}
     </section>
   );

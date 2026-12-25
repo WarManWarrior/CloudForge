@@ -102,6 +102,7 @@ RUN python -m venv /opt/venv \
 
 COPY pyproject.toml README.md MANIFEST.in ./
 COPY src ./src
+COPY deploy/aws/cloudforge-byo-aws-role.yaml /app/deploy/aws/cloudforge-byo-aws-role.yaml
 RUN /opt/venv/bin/pip install --no-cache-dir .
 
 ENV PATH="/opt/venv/bin:$PATH"

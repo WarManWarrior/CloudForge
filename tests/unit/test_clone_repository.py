@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 import yaml
 
 from cloudforge.control_plane.security import validate_github_url
-from cloudforge.control_plane.services import clone_repository
+from cloudforge.control_plane.services import clone_repository, refresh_repository
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PUBLIC_URL = "https://github.com/neonmeta07/cloudforge-control-plane-api.git"
@@ -128,6 +129,76 @@ def test_clone_failure_logs_redacted_git_diagnostic(
     assert pat not in caplog.text
     assert "exit 128" in caplog.text
     assert "repository not found" in caplog.text
+    assert "***" in caplog.text
+
+
+def test_refresh_repository_fetches_remote_head_and_hard_resets(
+    tmp_path: Path, monkeypatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    (workspace / ".git").mkdir(parents=True)
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append((list(command), dict(kwargs)))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    result = refresh_repository(PUBLIC_URL, workspace)
+
+    assert result == CANONICAL
+    assert [command for command, _ in calls] == [
+        [
+            "git",
+            "-C",
+            str(workspace),
+            "fetch",
+            "--depth",
+            "1",
+            "--no-tags",
+            "origin",
+            "HEAD",
+        ],
+        ["git", "-C", str(workspace), "reset", "--hard", "FETCH_HEAD"],
+    ]
+    for _command, kwargs in calls:
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        assert env["GIT_TERMINAL_PROMPT"] == "0"
+        assert "GIT_CONFIG_COUNT" not in env
+        assert "Authorization" not in json.dumps(env)
+
+
+def test_refresh_repository_requires_existing_workspace(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="workspace is missing"):
+        refresh_repository(PUBLIC_URL, tmp_path / "missing")
+
+
+def test_refresh_failure_redacts_pat_and_reports_reason(
+    tmp_path: Path, monkeypatch, caplog
+) -> None:
+    workspace = tmp_path / "workspace"
+    (workspace / ".git").mkdir(parents=True)
+    pat = "ghp_" + "c" * 36
+
+    def fake_run(command, **kwargs):
+        return SimpleNamespace(
+            returncode=128,
+            stdout="",
+            stderr=f"fatal: Authentication failed\nAuthorization: Bearer {pat}\n",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with caplog.at_level(logging.WARNING, logger="cloudforge.control_plane.services"):
+        with pytest.raises(
+            ValueError, match="repository refresh failed during git fetch"
+        ) as excinfo:
+            refresh_repository(PUBLIC_URL, workspace, pat=pat)
+
+    assert pat not in str(excinfo.value)
+    assert pat not in caplog.text
+    assert "Authentication failed" in str(excinfo.value)
     assert "***" in caplog.text
 
 

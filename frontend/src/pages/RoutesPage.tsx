@@ -68,6 +68,19 @@ export function RoutesPage() {
         }
       />
       <ProjectTabs projectId={projectId} />
+      {intelligence?.startup_diagnostic && (
+        <div className="notice notice-danger" role="alert">
+          <ShieldAlert size={18} aria-hidden="true" />
+          <div>
+            <strong>Sandbox boot failed — Phase 1 fallback active</strong>
+            <p>
+              Stage 3a calibration could not run. Stage 1 AST route priors are still shown
+              below; calibrated columns are intentionally blank. Redacted startup diagnostic:
+            </p>
+            <pre className="code-content"><code>{intelligence.startup_diagnostic}</code></pre>
+          </div>
+        </div>
+      )}
       {gateA && (
         <div className="notice notice-warning">
           <ShieldAlert size={18} aria-hidden="true" />

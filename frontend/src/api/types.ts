@@ -168,6 +168,8 @@ export interface RouteIntelligenceResponse {
   metric_source: MetricSource;
   routes: RouteIntelligence[];
   calibration: CalibrationSummary;
+  phase1_fallback?: boolean;
+  startup_diagnostic?: string | null;
 }
 
 export interface GateEvidence {

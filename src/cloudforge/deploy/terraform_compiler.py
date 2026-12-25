@@ -101,7 +101,7 @@ _DEFAULT_CPU = 256
 _DEFAULT_MEMORY = 512
 _DEFAULT_CONTAINER_PORT = 8000
 _DEFAULT_HEALTH_PATH = "/health"
-_DEFAULT_LOG_RETENTION = 30
+_DEFAULT_LOG_RETENTION = 365
 _DEFAULT_IMAGE_TAG = "latest"
 
 # Public on-demand us-east-1 list prices used for a deterministic estimate.
@@ -434,10 +434,10 @@ def compile_terraform_bundle(
           }}
         }}
 
-        #checkov:skip=CKV_AWS_136:ECR uses the account AES-256 baseline
         resource "aws_ecr_repository" "app" {{
+          #checkov:skip=CKV_AWS_136:ECR uses AWS-managed AES-256 (KMS out of scope).
           name                 = local.name
-          image_tag_mutability = "MUTABLE"
+          image_tag_mutability = "IMMUTABLE"
           force_delete         = true
 
           image_scanning_configuration {{
@@ -452,6 +452,7 @@ def compile_terraform_bundle(
         }}
 
         resource "aws_cloudwatch_log_group" "app" {{
+          #checkov:skip=CKV_AWS_158:Starter uses CloudWatch-managed encryption (no KMS).
           name              = "/ecs/${{local.name}}"
           retention_in_days = {retention}
           tags              = local.tags
@@ -509,6 +510,7 @@ def compile_terraform_bundle(
         }}
 
         resource "aws_vpc_security_group_ingress_rule" "alb_http" {{
+          #checkov:skip=CKV_AWS_260:HTTP is exposed until ACM cert and HTTPS are set up.
           security_group_id = aws_security_group.alb.id
           description       = "Public HTTP"
           from_port         = 80
@@ -551,16 +553,22 @@ def compile_terraform_bundle(
         }}
 
         resource "aws_lb" "app" {{
-          name               = local.name
-          internal           = false
-          load_balancer_type = "application"
-          security_groups    = [aws_security_group.alb.id]
-          subnets            = data.aws_subnets.default.ids
+          #checkov:skip=CKV_AWS_91:Access logging bucket not provisioned in starter.
+          #checkov:skip=CKV_AWS_150:Deletion protection off enables 1-click teardown.
+          #checkov:skip=CKV2_AWS_20:HTTP listener runs until an ACM certificate exists.
+          #checkov:skip=CKV2_AWS_28:WAF association is out of scope for the starter.
+          name                       = local.name
+          internal                   = false
+          load_balancer_type         = "application"
+          security_groups            = [aws_security_group.alb.id]
+          subnets                    = data.aws_subnets.default.ids
+          drop_invalid_header_fields = true
 
           tags = local.tags
         }}
 
         resource "aws_lb_target_group" "app" {{
+          #checkov:skip=CKV_AWS_378:Target tasks run HTTP behind the ALB.
           name        = local.name
           port        = var.container_port
           protocol    = "HTTP"
@@ -582,6 +590,8 @@ def compile_terraform_bundle(
         }}
 
         resource "aws_lb_listener" "http" {{
+          #checkov:skip=CKV_AWS_2:HTTP listener runs until an ACM certificate exists.
+          #checkov:skip=CKV_AWS_103:HTTP listener; TLS policy applies after HTTPS.
           load_balancer_arn = aws_lb.app.arn
           port              = 80
           protocol          = "HTTP"
@@ -643,6 +653,7 @@ def compile_terraform_bundle(
         }}
 
         resource "aws_ecs_service" "app" {{
+          #checkov:skip=CKV_AWS_333:Tasks need a public IP to pull images (no NAT).
           name                               = local.name
           cluster                            = aws_ecs_cluster.app.id
           task_definition                    = aws_ecs_task_definition.app.arn

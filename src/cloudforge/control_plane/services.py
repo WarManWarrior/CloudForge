@@ -183,6 +183,176 @@ def clone_repository(
     return canonical
 
 
+def refresh_repository(
+    repo_url: str,
+    workspace: Path,
+    *,
+    pat: str | None = None,
+    timeout: int = 120,
+) -> str:
+    """Fetch and hard-reset an existing checkout to the remote default branch.
+
+    Clones are created shallow and single-branch, so the remote's current
+    default branch is fetched explicitly as ``HEAD`` and then checked out via
+    ``FETCH_HEAD``. This picks up pushes to GitHub without deleting the project
+    or its workspace.
+    """
+
+    _, _, canonical = validate_github_url(repo_url)
+    workspace = Path(workspace)
+    if not workspace.is_dir():
+        raise ValueError("repository workspace is missing")
+    if not (workspace / ".git").exists():
+        # Non-git workspaces (legacy fixtures/tests) have no remote to refresh.
+        return canonical
+    env = _clone_env(pat)
+    commands = (
+        (
+            "fetch",
+            [
+                "git",
+                "-C",
+                str(workspace),
+                "fetch",
+                "--depth",
+                "1",
+                "--no-tags",
+                "origin",
+                "HEAD",
+            ],
+        ),
+        (
+            "reset",
+            ["git", "-C", str(workspace), "reset", "--hard", "FETCH_HEAD"],
+        ),
+    )
+    for label, command in commands:
+        try:
+            proc = subprocess.run(
+                command,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            logger.error("git executable not found while refreshing %s", canonical)
+            raise ValueError("repository refresh failed: git is not installed") from exc
+        except subprocess.TimeoutExpired as exc:
+            logger.warning("repository refresh %s timed out for %s", label, canonical)
+            raise ValueError(f"repository refresh {label} timed out") from exc
+        except OSError as exc:
+            logger.error(
+                "git %s could not start for %s: %s",
+                label,
+                canonical,
+                type(exc).__name__,
+            )
+            raise ValueError("repository refresh failed") from exc
+        if proc.returncode != 0:
+            detail = _redact_clone_output(
+                ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip(), pat
+            )[:1000]
+            logger.warning(
+                "git %s failed for %s (exit %s): %s",
+                label,
+                canonical,
+                proc.returncode,
+                detail or "no output",
+            )
+            raise ValueError(
+                f"repository refresh failed during git {label}: "
+                f"{detail or 'no output'}"
+            )
+    return canonical
+
+
+class GitHubPRError(RuntimeError):
+    """User-safe GitHub pull request failure with an actionable reason."""
+
+
+def _github_pr_error_message(
+    response: httpx.Response,
+    pat: str,
+    *,
+    owner: str,
+    repo: str,
+) -> str:
+    payload: object = None
+    try:
+        payload = response.json()
+    except Exception:
+        payload = None
+    message = ""
+    details: list[str] = []
+    if isinstance(payload, dict):
+        raw_message = payload.get("message")
+        if isinstance(raw_message, str):
+            message = raw_message.strip()
+        errors = payload.get("errors")
+        if isinstance(errors, list):
+            for item in errors[:4]:
+                if isinstance(item, str) and item.strip():
+                    details.append(item.strip())
+                elif isinstance(item, dict):
+                    field = item.get("field")
+                    code = item.get("code")
+                    text = item.get("message")
+                    parts: list[str] = []
+                    if isinstance(text, str) and text.strip():
+                        parts.append(text.strip())
+                    elif isinstance(code, str) and code.strip():
+                        parts.append(code.strip())
+                    meta: list[str] = []
+                    if isinstance(field, str) and field.strip():
+                        meta.append(f"field={field.strip()}")
+                    if isinstance(code, str) and code.strip():
+                        meta.append(f"code={code.strip()}")
+                    if meta and parts:
+                        parts[-1] = f"{parts[-1]} ({', '.join(meta)})"
+                    if parts:
+                        details.append(" ".join(parts))
+    if not message:
+        excerpt = (response.text or "").strip()[:300]
+        message = excerpt or response.reason_phrase or f"HTTP {response.status_code}"
+    if details:
+        detail_text = "; ".join(details)
+        if detail_text.lower() not in message.lower():
+            message = f"{message} ({detail_text})"
+    status = response.status_code
+    if status == 401:
+        prefix = "GitHub authentication failed (401)"
+        hint = "Check that the PAT is valid and not expired."
+    elif status == 403:
+        prefix = "GitHub denied the pull request (403)"
+        hint = (
+            "Check that the PAT has repository contents and pull-request write "
+            "permissions and is authorized for SSO."
+        )
+    elif status == 404:
+        prefix = "GitHub repository not found or inaccessible (404)"
+        hint = (
+            f"Check that the project repository URL matches {owner}/{repo} and "
+            "that the PAT can access that repository."
+        )
+    elif status == 422:
+        prefix = "GitHub rejected the pull request (422)"
+        hint = (
+            "Check that the project repository URL matches the PAT's repository, "
+            "that the base branch exists, and that the head branch has commits "
+            "not yet in the base branch."
+        )
+    elif status == 429:
+        prefix = "GitHub rate-limited the pull request (429)"
+        hint = "Wait for the rate limit to reset and try again."
+    else:
+        prefix = f"GitHub pull request failed ({status})"
+        hint = "Check the PAT permissions and repository URL."
+    text = f"{prefix}: {message}. {hint}"
+    return _redact_clone_output(text, pat)[:2000]
+
+
 class GitHubPRService:
     """Create a pull request with a user-supplied PAT held only in memory."""
 
@@ -199,19 +369,50 @@ class GitHubPRService:
         head_branch: str,
         base_branch: str = "main",
     ) -> str:
-        owner, repo, _ = validate_github_url(repo_url)
-        response = self._client.post(
-            f"https://api.github.com/repos/{owner}/{repo}/pulls",
-            headers={
-                "Authorization": f"Bearer {pat}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-            json={"title": title, "body": body, "head": head_branch, "base": base_branch},
-        )
-        response.raise_for_status()
-        payload = response.json()
-        return str(payload["html_url"])
+        try:
+            owner, repo, _ = validate_github_url(repo_url)
+        except ValueError as exc:
+            raise GitHubPRError(
+                f"Cannot open a pull request for this project repository URL: {exc}"
+            ) from exc
+        try:
+            response = self._client.post(
+                f"https://api.github.com/repos/{owner}/{repo}/pulls",
+                headers={
+                    "Authorization": f"Bearer {pat}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+                json={
+                    "title": title,
+                    "body": body,
+                    "head": head_branch,
+                    "base": base_branch,
+                },
+            )
+        except httpx.HTTPError as exc:
+            raise GitHubPRError(
+                "GitHub API request failed "
+                f"({type(exc).__name__}). Check outbound network access to api.github.com."
+            ) from exc
+        if response.status_code >= 400:
+            raise GitHubPRError(
+                _github_pr_error_message(
+                    response, pat, owner=owner, repo=repo
+                )
+            )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise GitHubPRError(
+                "GitHub API returned an invalid JSON response while creating the pull request."
+            ) from exc
+        url = payload.get("html_url") if isinstance(payload, dict) else None
+        if not isinstance(url, str) or not url:
+            raise GitHubPRError(
+                "GitHub API response did not include a pull request URL."
+            )
+        return url
 
 
 def compatibility_json(report: dict[str, Any]) -> str:

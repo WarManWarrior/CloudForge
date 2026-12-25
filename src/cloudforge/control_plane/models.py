@@ -297,6 +297,8 @@ class RouteIntelligenceOut(BaseModel):
     metric_source: str
     routes: list[RouteIntelligenceItem]
     calibration: CalibrationSummaryOut
+    phase1_fallback: bool = False
+    startup_diagnostic: str | None = None
 
 
 class GateBSummary(BaseModel):

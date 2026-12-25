@@ -205,6 +205,15 @@ def build_phase1_only_artifacts(phase1: Any) -> list[RunnerArtifact]:
     ]
 
 
+def _phase1_validator_status(phase1: Any) -> dict[str, str]:
+    if _hadolint_available():
+        hadolint = "passed" if getattr(phase1, "hadolint_passed", False) else "failed"
+    else:
+        hadolint = "skipped"
+    kubeconform = "skipped"
+    return {"hadolint": hadolint, "kubeconform": kubeconform}
+
+
 def _report_stage(
     settings: Settings,
     request: RunnerRequest,
@@ -446,9 +455,10 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             support_tier="tier3_phase1_only",
             diagnostic_code="phase1_only",
             artifacts=artifacts,
+            route_intelligence=_route_intelligence(analysis.routes, None),
             calibration_summary=_calibration_summary(None),
             warnings=["Phase 1 only; no Stage 3a/3b calibration was measured."],
-            validator_status={"hadolint": "skipped", "kubeconform": "skipped"},
+            validator_status=_phase1_validator_status(phase1),
         )
 
     calibration = None
@@ -481,12 +491,13 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
                 startup_diagnostic=diagnostic,
                 diagnostic_code="phase1_fallback",
                 artifacts=artifacts,
+                route_intelligence=_route_intelligence(analysis.routes, None),
                 calibration_summary=_calibration_summary(None),
                 warnings=[
                     "Sandbox boot failed; Phase 1 fallback artifacts were emitted "
                     "without calibration."
                 ],
-                validator_status={"hadolint": "skipped", "kubeconform": "skipped"},
+                validator_status=_phase1_validator_status(phase1),
             )
         compiled = outcome.compiled
         calibration = outcome.calibration

@@ -35,7 +35,7 @@ from cloudforge.control_plane.security import (
     validate_username,
     verify_password,
 )
-from cloudforge.control_plane.services import detect_repository
+from cloudforge.control_plane.services import GitHubPRError, detect_repository
 from cloudforge.control_plane.settings import Settings
 from cloudforge.control_plane.simulations import simulate_holt_series
 
@@ -1024,6 +1024,45 @@ def test_phase1_only_run_is_labeled_without_calibration(tmp_path: Path) -> None:
     assert payload["support_tier"] == "tier3_phase1_only"
 
 
+def test_start_run_refreshes_existing_github_workspace_before_pipeline(
+    tmp_path: Path,
+) -> None:
+    client, app, _db, settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    refreshed: list[tuple[str, Path]] = []
+
+    def fake_refresh(repo_url: str, workspace: Path, **kwargs: Any) -> str:
+        refreshed.append((repo_url, Path(workspace)))
+        return repo_url
+
+    app.state.refresh_repository = fake_refresh
+    response = client.post(f"/api/projects/{project['id']}/runs", headers=headers)
+    assert response.status_code == 202, response.text
+    assert refreshed == [
+        (project["repo_url"], Path(settings.workspace_root) / project["id"])
+    ]
+
+
+def test_start_run_surfaces_workspace_refresh_failure(tmp_path: Path) -> None:
+    client, app, db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+
+    def failing_refresh(*args: Any, **kwargs: Any) -> str:
+        raise ValueError(
+            "repository refresh failed during git fetch: fatal: Authentication failed"
+        )
+
+    app.state.refresh_repository = failing_refresh
+    response = client.post(f"/api/projects/{project['id']}/runs", headers=headers)
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "Repository refresh failed" in detail
+    assert "Authentication failed" in detail
+    assert db.list_project_runs(project["id"], "alice") == []
+
+
 def test_phase1_fallback_result_is_persisted_with_redacted_diagnostic(
     tmp_path: Path,
 ) -> None:
@@ -1039,8 +1078,32 @@ def test_phase1_fallback_result_is_persisted_with_redacted_diagnostic(
                 metric_source="not_measured",
                 support_tier="phase1_fallback",
                 phase1_fallback=True,
-                startup_diagnostic="KeyError: DATABASE_URL\nDATABASE_URL=[REDACTED]",
+                startup_diagnostic=(
+                    "Exit code: 1\nLogs:\n"
+                    "ModuleNotFoundError: No module named 'cloudforge'"
+                ),
                 diagnostic_code="phase1_fallback",
+                route_intelligence=[
+                    {
+                        "route_id": "fastapi:GET:/health",
+                        "framework": "fastapi",
+                        "method": "GET",
+                        "path": "/health",
+                        "handler_name": "health",
+                        "static_cpu_score": 1.0,
+                        "static_mem_score": 1.0,
+                        "w_cpu_static": 0.001,
+                        "w_mem_static": 100.0,
+                        "w_cpu_cal": None,
+                        "w_mem_cal": None,
+                    }
+                ],
+                calibration_summary={
+                    "available": False,
+                    "source": "not_measured",
+                    "fallback_cpu": False,
+                    "fallback_memory": False,
+                },
                 artifacts=[
                     RunnerArtifact(
                         name="Dockerfile", content="FROM scratch\n", media_type="text/plain"
@@ -1059,8 +1122,50 @@ def test_phase1_fallback_result_is_persisted_with_redacted_diagnostic(
     assert payload["stage"] == "phase1_fallback"
     assert payload["support_tier"] == "phase1_fallback"
     assert payload["phase1_fallback"] is True
-    assert payload["startup_diagnostic"] == "KeyError: DATABASE_URL\nDATABASE_URL=[REDACTED]"
+    assert payload["startup_diagnostic"] == (
+        "Exit code: 1\nLogs:\nModuleNotFoundError: No module named 'cloudforge'"
+    )
     assert db.get_run(payload["id"], "alice", is_admin=True) is not None
+
+    intelligence = client.get(f"/api/runs/{payload['id']}/intelligence")
+    assert intelligence.status_code == 200, intelligence.text
+    report = intelligence.json()
+    assert report["phase1_fallback"] is True
+    assert report["execution_mode"] == "phase1_fallback"
+    assert report["startup_diagnostic"] == payload["startup_diagnostic"]
+    assert report["routes"][0]["route_id"] == "fastapi:GET:/health"
+    assert report["routes"][0]["w_cpu_static"] == 0.001
+    assert report["routes"][0]["w_cpu_cal"] is None
+    assert report["routes"][0]["w_mem_cal"] is None
+    assert report["calibration"]["available"] is False
+
+
+def test_pr_endpoint_surfaces_actionable_github_error(tmp_path: Path) -> None:
+    client, app, _db, _settings = build_client(tmp_path)
+    headers = login(client, "alice")
+    project = make_project(client, headers)
+    run = client.post(f"/api/projects/{project['id']}/runs", headers=headers).json()
+
+    class DeniedPRService:
+        def create_pull_request(self, *args: Any, **kwargs: Any) -> str:
+            raise GitHubPRError(
+                "GitHub denied the pull request (403): Resource not accessible "
+                "by personal access token. Check that the PAT has repository "
+                "contents and pull-request write permissions and is authorized for SSO."
+            )
+
+    app.state.pr_service = DeniedPRService()
+    response = client.post(
+        f"/api/runs/{run['id']}/pr",
+        json={"github_pat": "ghp_ephemeral", "title": "Review", "body": "Generated"},
+        headers=headers,
+    )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail != "GitHub pull request failed"
+    assert "403" in detail
+    assert "Resource not accessible by personal access token" in detail
+    assert "PAT" in detail
 
 
 def test_public_registration_assigns_user_role_and_session_cookies(tmp_path: Path) -> None:
@@ -1472,6 +1577,27 @@ def test_production_rejects_non_s3_cfn_template_url() -> None:
             env="production",
             cfn_template_url="https://example.com/cloudforge-byo-aws-role.yaml",
         ).validate()
+
+
+def test_byo_aws_template_resolves_when_package_is_installed(tmp_path: Path) -> None:
+    from cloudforge.control_plane.app import _resolve_byo_aws_template
+
+    app_root = tmp_path / "app"
+    expected = app_root / "deploy" / "aws" / "cloudforge-byo-aws-role.yaml"
+    expected.parent.mkdir(parents=True)
+    expected.write_text("Resources: {}\n", encoding="utf-8")
+    installed_module = (
+        tmp_path
+        / "venv"
+        / "lib"
+        / "python3.12"
+        / "site-packages"
+        / "cloudforge"
+        / "control_plane"
+        / "app.py"
+    )
+    resolved = _resolve_byo_aws_template(installed_module, app_root=app_root)
+    assert resolved == expected
 
 
 def test_byo_aws_onboarding_builds_quick_create_url_and_serves_template(

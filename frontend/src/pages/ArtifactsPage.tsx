@@ -177,6 +177,9 @@ export function ArtifactsPage() {
         <div className="notice notice-warning" role="status">
           Phase 1 fallback: sandbox boot failed and no calibration was measured.
           Review the redacted startup diagnostic before using these artifacts.
+          {selectedRunData.startup_diagnostic && (
+            <pre className="code-content"><code>{selectedRunData.startup_diagnostic}</code></pre>
+          )}
         </div>
       )}
       {safePrResult && (

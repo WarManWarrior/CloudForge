@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -232,6 +233,37 @@ def test_terraform_bundle_is_deterministic_and_complete() -> None:
         assert output in first.files["outputs.tf"]
     assert first.cpu == 256
     assert first.memory == 512
+
+
+def test_generated_deployer_terraform_satisfies_checkov_controls() -> None:
+    main = _bundle().files["main.tf"]
+    assert 'image_tag_mutability = "IMMUTABLE"' in main
+    assert "drop_invalid_header_fields = true" in main
+    assert "retention_in_days = 365" in main
+    # Checkov only honors inline skip comments placed inside the resource block.
+    for resource_type, check_id in (
+        ("aws_ecr_repository", "CKV_AWS_136"),
+        ("aws_cloudwatch_log_group", "CKV_AWS_158"),
+        ("aws_vpc_security_group_ingress_rule", "CKV_AWS_260"),
+        ("aws_lb", "CKV_AWS_91"),
+        ("aws_lb", "CKV_AWS_150"),
+        ("aws_lb", "CKV2_AWS_20"),
+        ("aws_lb", "CKV2_AWS_28"),
+        ("aws_lb_target_group", "CKV_AWS_378"),
+        ("aws_lb_listener", "CKV_AWS_2"),
+        ("aws_lb_listener", "CKV_AWS_103"),
+        ("aws_ecs_service", "CKV_AWS_333"),
+    ):
+        block = re.search(
+            rf'resource "{resource_type}" "[^"]+" \{{(.*?)\n\}}',
+            main,
+            re.DOTALL,
+        )
+        assert block, resource_type
+        assert f"#checkov:skip={check_id}:" in block.group(1), (
+            resource_type,
+            check_id,
+        )
 
 
 def test_fargate_pairs_are_valid_and_invalid_pairs_fall_back() -> None:

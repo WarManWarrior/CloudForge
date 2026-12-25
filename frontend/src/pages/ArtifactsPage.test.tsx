@@ -152,6 +152,56 @@ describe("Artifact Studio", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("surfaces the GitHub rejection reason instead of a generic PR error", async () => {
+    renderArtifacts(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") return jsonResponse(project);
+      if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
+      if (path === "/api/runs/run-1/artifacts") return jsonResponse(artifacts);
+      if (path === "/api/runs/run-1/pr") {
+        return jsonResponse(
+          {
+            detail:
+              "GitHub denied the pull request (403): Resource not accessible by personal access token. Check that the PAT has repository contents and pull-request write permissions and is authorized for SSO.",
+          },
+          502,
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+    await screen.findByText("FROM python:3.12-slim");
+    await userEvent.click(screen.getByRole("button", { name: /Open GitHub PR/i }));
+    const dialog = screen.getByRole("dialog", { name: "Open GitHub PR" });
+    await userEvent.type(within(dialog).getByLabelText("GitHub personal access token"), "ghp_bad_token");
+    await userEvent.type(within(dialog).getByLabelText("Pull request title"), "Deploy ledger");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create pull request" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("GitHub denied the pull request (403)");
+    expect(alert).toHaveTextContent("Resource not accessible by personal access token");
+    expect(alert.textContent).not.toBe("GitHub pull request failed");
+  });
+
+  it("shows the redacted startup diagnostic on a Phase 1 fallback run", async () => {
+    const fallbackRun: PipelineRun = {
+      ...run,
+      stage: "phase1_fallback",
+      execution_mode: "phase1_fallback",
+      metric_source: "not_measured",
+      phase1_fallback: true,
+      startup_diagnostic:
+        "Exit code: 1\nLogs:\nModuleNotFoundError: No module named 'cloudforge'",
+    };
+    renderArtifacts(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") return jsonResponse(project);
+      if (path === "/api/projects/p-1/runs") return jsonResponse([fallbackRun]);
+      if (path === "/api/runs/run-1/artifacts") return jsonResponse(artifacts);
+      return jsonResponse({}, 404);
+    });
+    expect(await screen.findByText(/Phase 1 fallback:/)).toBeInTheDocument();
+    expect(await screen.findByText(/ModuleNotFoundError: No module named 'cloudforge'/)).toBeInTheDocument();
+  });
+
   it("renders no-run, loading failure, and artifact failure states", async () => {
     renderArtifacts(async (input) => {
       if (String(input) === "/api/projects/p-1") return jsonResponse(project);
