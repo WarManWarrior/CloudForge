@@ -11,8 +11,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
+_SCHEMA_DOWNLOAD_ERROR = "failed downloading schema"
+# Seconds to wait before each kubeconform attempt.
+_RETRY_DELAYS_SECONDS = (0, 2, 5)
 _DEFAULT_TIMEOUT_SECONDS = 180
 _CACHE_DIR = Path(
     os.getenv(
@@ -75,7 +79,8 @@ def validate_k8s_kubeconform(
             command.extend(["-skip", ",".join(skip_kinds)])
         command.extend(files)
         last_error = ""
-        for attempt in range(2):
+        for attempt, retry_delay in enumerate(_RETRY_DELAYS_SECONDS):
+            time.sleep(retry_delay)
             try:
                 proc = subprocess.run(
                     command,
@@ -86,7 +91,14 @@ def validate_k8s_kubeconform(
                 )
             except subprocess.TimeoutExpired:
                 last_error = f"kubeconform timed out after {timeout}s (attempt {attempt + 1})"
+                if attempt >= 1:
+                    break
                 continue
             output = (proc.stdout + "\n" + proc.stderr).strip()
+            # A failed download says nothing about the manifest, so try again. Schemas
+            # already fetched stay in the cache. Invalid manifests are never retried.
+            if proc.returncode != 0 and _SCHEMA_DOWNLOAD_ERROR in output:
+                last_error = output
+                continue
             return proc.returncode == 0, output
         return False, last_error
