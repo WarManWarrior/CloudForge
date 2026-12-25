@@ -46,7 +46,7 @@ complete.
   persists controller state in SQLite across restarts, and records a live
   scaling timeline in the UI.
 - **Operator console and dashboard.** Regular users and platform operators are
-  separated at `/admin/login` and `/admin`. The dark-theme-only React/Vite SPA
+  separated at `/admin/login` and `/admin`. The React/Vite SPA (see `DESIGN.md`)
   is served by unprivileged Nginx with a strict, zero-violation CSP.
 - **Hardened build sandboxes.** BYOD builds run in an ephemeral rootless
   BuildKit container; supported universal stacks can use the pinned rootless

@@ -80,11 +80,11 @@ describe("Evidence Explorer", () => {
       if (String(input) === "/api/gates/summary") return jsonResponse(summary);
       return jsonResponse({}, 404);
     });
-    expect(await screen.findByRole("heading", { name: "Evidence explorer" })).toBeInTheDocument();
-    expect(screen.getByText("Gate A · valid statistical FAIL")).toBeInTheDocument();
-    expect(screen.getByText("Q-13 fallback active")).toBeInTheDocument();
-    expect(screen.getByText("Gate B · k3d runtime loop")).toBeInTheDocument();
-    expect(screen.getByText("480-run Pareto frontier")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Evidence" })).toBeInTheDocument();
+    expect(screen.getByText("Gate A: do the route estimates match reality?")).toBeInTheDocument();
+    expect(screen.getByText("Failed")).toBeInTheDocument();
+    expect(screen.getByText("Gate B: does the control loop run on a real cluster?")).toBeInTheDocument();
+    expect(screen.getByText("Gate C: memory against response time")).toBeInTheDocument();
     expect(screen.getByText("Arm A")).toBeInTheDocument();
     expect(screen.getByText("a".repeat(64))).toBeInTheDocument();
   });
@@ -99,7 +99,7 @@ describe("Evidence Explorer", () => {
       if (path === "/api/simulations/holt") return jsonResponse(simulation);
       return jsonResponse({}, 404);
     });
-    await screen.findByRole("heading", { name: "Holt + EWMA simulator" });
+    await screen.findByRole("heading", { name: "Try the autoscaler in a simulation" });
     await userEvent.selectOptions(screen.getByLabelText("Scenario"), "S3");
     await userEvent.selectOptions(screen.getByLabelText("Application"), "express");
     await userEvent.selectOptions(screen.getByLabelText("Ticks"), "8");
@@ -117,5 +117,30 @@ describe("Evidence Explorer", () => {
   it("renders evidence errors and empty evidence sections", async () => {
     renderEvidence(async () => jsonResponse({ detail: "Gate evidence unavailable" }, 503));
     expect(await screen.findByRole("alert")).toHaveTextContent("Gate evidence unavailable");
+  });
+
+  it("says plainly where CloudForge does and does not win", async () => {
+    const cell = {
+      baseline_arm: "Arm-A-hpa-default", app_name: "fastapi", scenario: "S1", n_pairs: 5,
+      ci_95_low: -2, ci_95_high: -1, holm_adjusted_p_value: 0.01,
+    };
+    renderEvidence(async () => jsonResponse({
+      ...summary,
+      gate_c: {
+        ...summary.gate_c,
+        per_cell: [
+          { ...cell, metric: "allocated_mem_byte_seconds", mean_delta: -5 },
+          { ...cell, metric: "p99_latency_ms", mean_delta: 12 },
+          { ...cell, metric: "p99_latency_ms", mean_delta: 9, scenario: "S2" },
+          // Not a standard autoscaler, so it must not count.
+          { ...cell, metric: "p99_latency_ms", mean_delta: -9, baseline_arm: "Arm-F-cloudforge-no-ewma" },
+        ],
+      },
+    }));
+    const results = await screen.findByRole("region", { name: "What the results say" });
+    expect(results).toHaveTextContent("less memory in 1 of 1 comparisons");
+    expect(results).toHaveTextContent("It is usually slower.");
+    expect(results).toHaveTextContent("longer with CloudForge in 2 of 2 comparisons");
+    expect(results).toHaveTextContent("simulated");
   });
 });

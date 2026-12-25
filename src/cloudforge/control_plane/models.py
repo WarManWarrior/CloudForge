@@ -3,12 +3,33 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from cloudforge.contracts.models import NetworkEgressRule
 from cloudforge.sanitize import validate_port, validate_probe_path
+
+# These reach generated Terraform and Helm files, so nothing but the plain form
+# is accepted.
+AwsRegion = Annotated[str, Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]$")]
+Hostname = Annotated[
+    str,
+    Field(
+        max_length=253,
+        pattern=(
+            r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+            r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$"
+        ),
+    ),
+]
+RoleArn = Annotated[
+    str,
+    Field(
+        max_length=2048,
+        pattern=r"^arn:aws(?:-[a-z]+)*:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$",
+    ),
+]
 
 
 class RegisterRequest(BaseModel):
@@ -47,6 +68,12 @@ class UserOut(BaseModel):
 
 class CapabilitiesOut(BaseModel):
     research_ui: bool = False
+    live_deployments_enabled: bool = False
+
+
+class PasswordChange(BaseModel):
+    current_password: SecretStr = Field(min_length=1, max_length=128)
+    new_password: SecretStr = Field(min_length=12, max_length=128)
 
 
 class ProjectCreate(BaseModel):
@@ -64,10 +91,10 @@ class ProjectCreate(BaseModel):
     port_override: int | None = None
     health_path_override: str | None = None
     iac_enabled: bool = True
-    aws_region: str = "us-east-1"
+    aws_region: AwsRegion = "us-east-1"
     environment: Literal["dev", "staging", "prod"] = "prod"
-    hostname: str | None = Field(default=None, max_length=253)
-    oidc_role_arn: str | None = Field(default=None, max_length=2048)
+    hostname: Hostname | None = None
+    oidc_role_arn: RoleArn | None = None
 
     @model_validator(mode="after")
     def validate_source(self) -> ProjectCreate:
@@ -87,16 +114,26 @@ class ProjectCreate(BaseModel):
 
 
 class ProjectUpdate(BaseModel):
+    """Omitted fields stay as they are.
+
+    An explicit null clears ``port_override``, ``health_path_override``,
+    ``hostname`` and ``oidc_role_arn``.
+    """
+
+    service_path: str | None = Field(default=None, min_length=1, max_length=300)
+    network_policy_egress_allowlist: list[NetworkEgressRule] | None = Field(
+        default=None, max_length=64
+    )
     stateless_confirmed: bool | None = None
     relaxed_security_context: bool | None = None
     acknowledge_relaxed_security: bool = False
     port_override: int | None = None
     health_path_override: str | None = None
     iac_enabled: bool | None = None
-    aws_region: str | None = None
+    aws_region: AwsRegion | None = None
     environment: Literal["dev", "staging", "prod"] | None = None
-    hostname: str | None = Field(default=None, max_length=253)
-    oidc_role_arn: str | None = Field(default=None, max_length=2048)
+    hostname: Hostname | None = None
+    oidc_role_arn: RoleArn | None = None
 
     @model_validator(mode="after")
     def validate_update(self) -> ProjectUpdate:

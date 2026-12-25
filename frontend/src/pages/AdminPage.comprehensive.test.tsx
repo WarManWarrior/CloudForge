@@ -191,6 +191,45 @@ describe("Operator Console", () => {
     expect(publicLink).toHaveAttribute("rel", "noopener noreferrer");
   });
 
+  it("lists every pipeline run with its owner and error ID", async () => {
+    renderAdmin(adminFetch((path) => {
+      if (path === "/api/admin/runs") {
+        return jsonResponse([
+          { id: "run-aaaaaaaa", project_id: "project-1", project_name: "Ledger API", owner_username: "long-ledger-member", status: "failed", stage: "failed", execution_mode: "calibrated_simulation", metric_source: "simulated_samples", error_id: "err-42", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:01:30Z" },
+          { id: "run-bbbbbbbb", project_id: "project-2", project_name: "Billing", owner_username: "operator", status: "completed", stage: "complete", execution_mode: "calibrated_simulation", metric_source: "simulated_samples", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:20Z" },
+        ]);
+      }
+      return jsonResponse({});
+    }));
+    await screen.findByText("Total users");
+    await userEvent.click(screen.getByRole("button", { name: "Runs" }));
+    const failed = (await screen.findByText("Ledger API")).closest("tr")!;
+    expect(within(failed).getByText("err-42")).toBeInTheDocument();
+    expect(within(failed).getByText("1 min 30 s")).toBeInTheDocument();
+    expect(within(screen.getByText("Billing").closest("tr")!).getByText("Simulated")).toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: "Search runs" }), "err-42");
+    expect(screen.queryByText("Billing")).not.toBeInTheDocument();
+  });
+
+  it("shows who did what in the audit log, and searches it", async () => {
+    renderAdmin(adminFetch((path) => {
+      if (path === "/api/admin/audit") {
+        return jsonResponse([
+          { id: "1", actor_id: "member-1", actor_username: "long-ledger-member", action: "project.delete", target: "project-9", ip: "192.0.2.4", created_at: "2026-12-01T10:00:00Z" },
+          { id: "2", actor_id: null, actor_username: null, action: "future.event", target: "thing", ip: null, created_at: "2026-12-01T09:00:00Z" },
+        ]);
+      }
+      return jsonResponse({});
+    }));
+    await screen.findByText("Total users");
+    await userEvent.click(screen.getByRole("button", { name: "Audit log" }));
+    const row = (await screen.findByText("Deleted a project")).closest("tr")!;
+    expect(within(row).getByText("long-ledger-member")).toBeInTheDocument();
+    expect(within(screen.getByText("future.event").closest("tr")!).getByText("System")).toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: "Search audit log" }), "192.0.2.4");
+    expect(screen.queryByText("future.event")).not.toBeInTheDocument();
+  });
+
   it("shows loading errors and empty search results", async () => {
     renderAdmin(adminFetch((path) => {
       if (path === "/api/admin/users") return jsonResponse([]);

@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Deployment, PipelineRun, Project } from "../api/types";
@@ -96,7 +96,7 @@ describe("Project workspace overview", () => {
     expect(screen.getAllByRole("link", { name: /Deploy to AWS/i }).some((link) =>
       link.getAttribute("href") === `/projects/${project.id}/deploy`,
     )).toBe(true);
-    expect(screen.getAllByRole("link", { name: /Route intelligence/i }).some((link) =>
+    expect(screen.getAllByRole("link", { name: "Routes" }).some((link) =>
       link.getAttribute("href") === `/projects/${project.id}/routes`,
     )).toBe(true);
     expect(screen.getAllByRole("link", { name: /Artifacts/i }).some((link) =>
@@ -120,13 +120,46 @@ describe("Project workspace overview", () => {
       return jsonResponse({}, 200);
     });
     await screen.findByRole("heading", { name: "Ledger API" });
-    await userEvent.click(screen.getAllByRole("button", { name: /Start pipeline/i })[0]);
+    await userEvent.click(screen.getByRole("button", { name: "Run pipeline again" }));
     expect(await screen.findByText("Run complete")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       `/api/projects/${project.id}/runs`,
       expect.objectContaining({ method: "POST" }),
     );
     expect(screen.getByLabelText("Pipeline stage progress")).toBeInTheDocument();
+  });
+
+  it("lists past runs with their steps and files", async () => {
+    const older = { ...run, id: "run-87654321", status: "failed" };
+    routes(async (input) => {
+      const path = String(input);
+      if (path === `/api/projects/${project.id}`) return jsonResponse(project);
+      if (path === `/api/projects/${project.id}/runs`) return jsonResponse([run, older]);
+      if (path === `/api/runs/${run.id}`) return jsonResponse(run);
+      if (path === `/api/runs/${older.id}`) return jsonResponse(older);
+      return jsonResponse([]);
+    });
+    const history = await screen.findByRole("region", { name: "Pipeline runs" });
+    expect(within(history).getByRole("link", { name: "Open files of run run-1234" })).toHaveAttribute(
+      "href",
+      `/projects/${project.id}/artifacts?run=${run.id}`,
+    );
+    const steps = within(history).getByRole("button", { name: "Show steps of run run-8765" });
+    expect(steps).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(steps);
+    expect(steps).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("sends a repository with several apps to the settings first", async () => {
+    const candidates = [{ framework: "fastapi", path: "services/api" }, { framework: "express", path: "services/web" }];
+    routes(async (input) => {
+      if (String(input) === `/api/projects/${project.id}`) {
+        return jsonResponse({ ...project, support_diagnostics: { ...project.compatibility, needs_selection: true, candidates } });
+      }
+      return jsonResponse([]);
+    });
+    expect(await screen.findByRole("link", { name: "Choose the one to deploy" })).toHaveAttribute("href", `/projects/${project.id}/settings`);
+    for (const button of screen.getAllByRole("button", { name: "Start pipeline" })) expect(button).toBeDisabled();
   });
 
   it("shows the live deployment signal", async () => {
@@ -139,7 +172,7 @@ describe("Project workspace overview", () => {
       return jsonResponse({});
     });
     expect(await screen.findByText("Live")).toBeInTheDocument();
-    expect(screen.getByText(/At least one deployment is live/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 live on AWS/)).toBeInTheDocument();
   });
 
   it("renders a project request failure without breaking the shell", async () => {
@@ -150,5 +183,35 @@ describe("Project workspace overview", () => {
       return jsonResponse([]);
     });
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("This project could not be loaded."));
+  });
+
+  it("shows the latest run after a reload and does not tick a failed pipeline", async () => {
+    const failed: PipelineRun = { ...run, status: "failed", stage: "failed", error_id: "err-9" };
+    routes(async (input) => {
+      const path = String(input);
+      if (path === `/api/projects/${project.id}`) return jsonResponse(project);
+      if (path === `/api/projects/${project.id}/runs`) return jsonResponse([failed]);
+      if (path === `/api/runs/${run.id}`) return jsonResponse(failed);
+      return jsonResponse([]);
+    });
+    expect(await screen.findByText("Run needs attention")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("err-9");
+    expect(document.querySelectorAll(".next-step-done")).toHaveLength(0);
+    expect(screen.getByText("Tier 1 · native")).toBeInTheDocument();
+  });
+
+  it("closes the event stream once the server reports the run is done", async () => {
+    routes();
+    const listeners = new Map<string, () => void>();
+    const close = vi.fn();
+    vi.stubGlobal("EventSource", class {
+      onerror: (() => void) | null = null;
+      addEventListener(name: string, listener: () => void) { listeners.set(name, listener); }
+      close() { close(); }
+    });
+    await waitFor(() => expect(listeners.has("done")).toBe(true));
+    expect(close).not.toHaveBeenCalled();
+    listeners.get("done")!();
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

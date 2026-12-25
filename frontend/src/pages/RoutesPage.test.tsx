@@ -86,14 +86,15 @@ describe("Route intelligence", () => {
       if (path === "/api/gates/summary") return jsonResponse(gates);
       return jsonResponse({}, 404);
     });
-    expect(await screen.findByRole("heading", { name: "Route intelligence" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Routes" })).toBeInTheDocument();
     expect(await screen.findByText("/v1/charges")).toBeInTheDocument();
     expect(screen.getByText("list_charges")).toBeInTheDocument();
-    expect(screen.getByText("Not measured")).toBeInTheDocument();
+    expect(screen.getByText("Not measured.")).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: /Artifacts/i }).some((link) =>
       link.getAttribute("href") === "/projects/p-1/artifacts",
     )).toBe(true);
-    expect(screen.getByText(/simulated_samples/)).toBeInTheDocument();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "CPU, measured" })).not.toBeInTheDocument();
   });
 
   it("renders empty and unavailable report states", async () => {
@@ -145,6 +146,17 @@ describe("Route intelligence", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       /ModuleNotFoundError: No module named 'cloudforge'/,
     );
-    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole("columnheader", { name: "CPU, measured" })).not.toBeInTheDocument();
+  });
+
+  it("reports a failed run list instead of claiming there are no runs", async () => {
+    renderRoutes(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") return jsonResponse(project);
+      if (path === "/api/projects/p-1/runs") return jsonResponse({ detail: "Too Many Requests" }, 429);
+      return jsonResponse({}, 404);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Too Many Requests");
+    expect(screen.queryByText("No pipeline run yet")).not.toBeInTheDocument();
   });
 });

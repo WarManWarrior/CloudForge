@@ -9,6 +9,7 @@ import re
 import secrets
 import shutil
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -49,6 +50,7 @@ from cloudforge.control_plane.models import (
     DeploymentOut,
     DeploymentScalingEventOut,
     LoginRequest,
+    PasswordChange,
     PRCreateOut,
     PRCreateRequest,
     ProjectCreate,
@@ -113,6 +115,8 @@ from cloudforge.deploy.terraform_compiler import (
 from cloudforge.sanitize import validate_probe_path
 
 logger = logging.getLogger("cloudforge.control_plane")
+
+_STALE_RUN_AGE = timedelta(hours=2)
 
 UserDep = Annotated[dict[str, Any], Depends(require_user)]
 AdminDep = Annotated[dict[str, Any], Depends(require_admin)]
@@ -306,7 +310,7 @@ def _deployment_request(
         role_arn=account.get("role_arn"),
         external_id=account.get("external_id"),
         aws_account_id=account.get("aws_account_id"),
-        source_dir=Path(settings.workspace_root) / project["id"],
+        source_dir=_service_root(settings, project),
         workspace_dir=Path(settings.deploy_workspace_root) / deployment["id"],
         validate_external=(
             settings.deploy_external_validation and deployment["mode"] == "dry_run"
@@ -485,6 +489,38 @@ def _resolve_cloudforge_account_id(
     if detected:
         return detected, True
     return None, False
+
+
+def _status_from_report(report: dict[str, Any]) -> str:
+    code = report.get("diagnostic_code", "unsupported")
+    if code in {"blocked_unsafe", "requires_builder_or_dockerfile", "unsupported"}:
+        return str(code)
+    return "ready"
+
+
+def _project_diagnostics(project: dict[str, Any]) -> dict[str, Any]:
+    try:
+        value = json.loads(project.get("support_diagnostics_json") or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _service_root(settings: Settings, project: dict[str, Any]) -> Path:
+    """Folder of the chosen service, or the repository root.
+
+    Checked on every use: a refreshed repository could have replaced the
+    folder with a symlink that points outside this project.
+    """
+
+    root = Path(settings.workspace_root) / project["id"]
+    service_path = _project_diagnostics(project).get("service_path")
+    if not service_path or service_path == ".":
+        return root
+    service_root = root / str(service_path)
+    if not service_root.resolve().is_relative_to(root.resolve()):
+        raise ValueError("the chosen service folder leaves the repository")
+    return service_root
 
 
 def _project_container_port(project: dict[str, Any]) -> int:
@@ -684,7 +720,6 @@ def _execute_run(
     db: Database = app.state.db
     settings: Settings = app.state.settings
     db.update_run(run_id, status="running", stage="analyzing")
-    repo_path = Path(settings.workspace_root) / project["id"]
     try:
         diagnostics = json.loads(project.get("support_diagnostics_json") or "{}")
     except json.JSONDecodeError:
@@ -698,6 +733,25 @@ def _execute_run(
         iac_config = json.loads(project.get("iac_config_json") or "{}")
     except json.JSONDecodeError:
         iac_config = {}
+    try:
+        repo_path = _service_root(settings, project)
+    except ValueError as exc:
+        db.update_run(
+            run_id,
+            status="failed",
+            stage="failed",
+            startup_diagnostic=str(exc),
+        )
+        db.add_pipeline_event(
+            run_id,
+            user["id"],
+            "failed",
+            "failed",
+            "The chosen service folder is no longer inside the repository.",
+            "phase1_only",
+            "not_measured",
+        )
+        return
     request = RunnerRequest(
         run_id=run_id,
         project_id=project["id"],
@@ -1038,8 +1092,6 @@ def create_app(
         row = database.get_refresh_token(hash_token(token))
         if row is None or row["revoked"]:
             raise HTTPException(status_code=401, detail="Invalid refresh token")
-        from datetime import datetime
-
         if datetime.fromisoformat(row["expires_at"]) <= datetime.now().astimezone():
             raise HTTPException(status_code=401, detail="Refresh token expired")
         user = database.get_user_by_id(row["user_id"])
@@ -1079,7 +1131,49 @@ def create_app(
 
     @app.get("/api/capabilities", response_model=CapabilitiesOut)
     def capabilities(user: UserDep) -> CapabilitiesOut:
-        return CapabilitiesOut(research_ui=settings.research_ui)
+        return CapabilitiesOut(
+            research_ui=settings.research_ui,
+            live_deployments_enabled=settings.deploy_mode == "live",
+        )
+
+    @app.post("/api/auth/password")
+    def change_password(
+        payload: PasswordChange,
+        request: Request,
+        response: Response,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> dict[str, str]:
+        """Change the password and sign out every other session."""
+        current = payload.current_password.get_secret_value()
+        new = payload.new_password.get_secret_value()
+        row = database.get_user_by_id(user["id"])
+        if row is None or not verify_password(row["password_hash"], current):
+            # Not a 401: the session is fine, so the client must not sign out.
+            raise HTTPException(status_code=403, detail="Current password is incorrect")
+        if new == current:
+            raise HTTPException(
+                status_code=422, detail="Choose a password you are not using now"
+            )
+        try:
+            password_hash = hash_password(new)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        database.update_user_password(user["id"], password_hash)
+        database.bump_token_version(user["id"])
+        database.revoke_all_refresh_tokens(user["id"])
+        refreshed = database.get_user_by_id(user["id"])
+        access, refresh_token, csrf = create_session_tokens(
+            database, refreshed or row, settings
+        )
+        set_auth_cookies(response, access, refresh_token, csrf, settings)
+        database.log_audit(
+            user["id"],
+            "user.password_change",
+            user["username"],
+            request.client.host if request.client else None,
+        )
+        return {"status": "updated"}
 
     @app.get("/api/aws/onboarding", response_model=AwsOnboardingOut)
     def aws_onboarding(
@@ -1236,6 +1330,8 @@ def create_app(
         cpu: int | None = Query(default=None, ge=256, le=16384),
         memory: int | None = Query(default=None, ge=512, le=122880),
         desired_count: int = Query(default=1, ge=1, le=10),
+        max_tasks: int | None = Query(default=None, ge=1, le=10),
+        aws_account_id: str | None = Query(default=None, max_length=128),
         container_port: int | None = Query(default=None, ge=1, le=65535),
         health_check_path: str = Query(default="/health", min_length=1, max_length=200),
     ) -> dict[str, Any]:
@@ -1256,11 +1352,18 @@ def create_app(
             iac_config = json.loads(project.get("iac_config_json") or "{}")
         except json.JSONDecodeError:
             iac_config = {}
+        # A deployment always runs in the account's region, so preview that one.
+        region = iac_config.get("aws_region", "us-east-1")
+        if aws_account_id is not None:
+            account = database.get_aws_account(aws_account_id, user["id"])
+            if account is None:
+                raise HTTPException(status_code=404, detail="AWS account not found")
+            region = account["region"]
         bundle = compile_terraform_bundle(
             project_name=project["name"],
             project_id=project["id"],
             deployment_id=deployment_id or project["id"],
-            aws_region=iac_config.get("aws_region", "us-east-1"),
+            aws_region=region,
             cpu=resolved_cpu,
             memory=resolved_memory,
             desired_count=desired_count,
@@ -1269,7 +1372,9 @@ def create_app(
             environment=iac_config.get("environment", "prod"),
         )
         return build_preflight_summary(
-            bundle, starter_credit_usd=settings.deploy_starter_credits_usd
+            bundle,
+            starter_credit_usd=settings.deploy_starter_credits_usd,
+            max_tasks=max_tasks,
         ).as_dict()
 
     @app.post(
@@ -1290,6 +1395,11 @@ def create_app(
             raise HTTPException(
                 status_code=409,
                 detail="Project is not ready for deployment.",
+            )
+        if _project_diagnostics(project).get("diagnostic_code") == "requires_selection":
+            raise HTTPException(
+                status_code=409,
+                detail="Choose which service to deploy in the project settings first.",
             )
         account = database.get_aws_account(payload.aws_account_id, user["id"])
         if account is None:
@@ -1647,15 +1757,7 @@ def create_app(
                     raise FileNotFoundError("built-in benchmark source unavailable")
                 shutil.copytree(source, workspace)
             report = detect_repository(workspace)
-            diagnostic_code = report.get("diagnostic_code", "unsupported")
-            if diagnostic_code == "blocked_unsafe":
-                status = "blocked_unsafe"
-            elif diagnostic_code == "requires_builder_or_dockerfile":
-                status = "requires_builder_or_dockerfile"
-            elif diagnostic_code == "unsupported":
-                status = "unsupported"
-            else:
-                status = "ready"
+            status = _status_from_report(report)
             database.update_project(
                 project["id"],
                 framework=report["framework"],
@@ -1710,7 +1812,27 @@ def create_app(
                 "oidc_role_arn": payload.oidc_role_arn,
             }.items()
             if value is not None
+            or (key in {"hostname", "oidc_role_arn"} and key in payload.model_fields_set)
         }
+        service: dict[str, Any] = {}
+        if payload.service_path is not None:
+            workspace = Path(settings.workspace_root) / project_id
+            if not workspace.is_dir():
+                raise HTTPException(
+                    status_code=409,
+                    detail="The repository copy is missing. Add the project again.",
+                )
+            try:
+                report = detect_repository(workspace, payload.service_path)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            service = {
+                "status": _status_from_report(report),
+                "framework": report["framework"],
+                "compatibility_json": compatibility_json(report),
+                "support_tier": report.get("support_tier", "tier1_native"),
+                "support_diagnostics_json": json.dumps(report, sort_keys=True),
+            }
         iac_config.update(iac_changes)
         database.update_project(
             project_id,
@@ -1718,6 +1840,22 @@ def create_app(
             relaxed_security_context=payload.relaxed_security_context,
             port_override=payload.port_override,
             health_path_override=payload.health_path_override,
+            clear_port_override="port_override" in payload.model_fields_set
+            and payload.port_override is None,
+            clear_health_path_override="health_path_override" in payload.model_fields_set
+            and payload.health_path_override is None,
+            network_policy_egress_json=(
+                json.dumps(
+                    [
+                        rule.model_dump()
+                        for rule in payload.network_policy_egress_allowlist
+                    ],
+                    sort_keys=True,
+                )
+                if payload.network_policy_egress_allowlist is not None
+                else None
+            ),
+            **service,
             iac_enabled=payload.iac_enabled,
             iac_config_json=json.dumps(iac_config, sort_keys=True) if iac_changes else None,
         )
@@ -1730,6 +1868,66 @@ def create_app(
         return _project_out(
             database.get_project(project_id, user["id"], is_admin=True)  # type: ignore[arg-type]
         )
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(
+        project_id: str,
+        request: Request,
+        user: UserDep,
+        _: CsrfDep,
+    ) -> dict[str, str]:
+        project = _project_or_404(database, project_id, user)
+        deployments = database.list_deployments(
+            project["owner_id"], project_id=project_id, is_admin=True, limit=-1
+        )
+        # A failed live deployment can still own resources, and its Terraform
+        # state goes with the project, so it has to be settled first.
+        if any(
+            row["status"] not in {"planned", "failed"}
+            if row["mode"] == "dry_run"
+            else row["status"] != "destroyed"
+            for row in deployments
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This project still has a live or running deployment. Tear it "
+                    "down, or delete its record, before deleting the project."
+                ),
+            )
+        runs = database.list_project_runs(
+            project_id, project["owner_id"], is_admin=True, limit=-1
+        )
+        # A run orphaned by a server restart keeps its status forever, so an old
+        # one doesn't block the delete.
+        cutoff = datetime.now(UTC) - _STALE_RUN_AGE
+        if any(
+            run["status"] in {"queued", "running"}
+            and datetime.fromisoformat(run["updated_at"]) > cutoff
+            for run in runs
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Wait for the current pipeline run to finish first.",
+            )
+        if not database.delete_project(project_id):
+            raise HTTPException(status_code=404, detail="Project not found")
+        for folder in (
+            Path(settings.workspace_root) / project_id,
+            *(Path(settings.deploy_workspace_root) / row["id"] for row in deployments),
+        ):
+            shutil.rmtree(folder, ignore_errors=True)
+            if folder.exists():
+                logger.warning(
+                    "project files were not fully removed", extra={"folder": str(folder)}
+                )
+        database.log_audit(
+            user["id"],
+            "project.delete",
+            project_id,
+            request.client.host if request.client else None,
+        )
+        return {"status": "deleted"}
 
     @app.get("/api/projects", response_model=list[ProjectOut])
     def list_projects(user: UserDep) -> list[ProjectOut]:
@@ -2204,7 +2402,7 @@ def create_app(
 
     @app.get("/api/admin/runs")
     def admin_runs(admin: AdminDep, _: AdminRateLimitDep) -> list[dict[str, Any]]:
-        return database.list_runs(admin["id"], is_admin=True)
+        return database.list_admin_runs()
 
     @app.get("/api/admin/deployments")
     def admin_deployments(

@@ -3,7 +3,8 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
-import { LoaderCircle } from "lucide-react";
+import { Box, LoaderCircle } from "lucide-react";
+import { usePageTitle } from "../app/pageTitle";
 
 export function Button({
   variant = "primary",
@@ -33,20 +34,21 @@ export function Card({
 }
 
 export function PageHeader({
-  eyebrow,
   title,
+  context,
   description,
   actions,
 }: {
-  eyebrow?: string;
   title: string;
+  /** Added to the browser tab title, such as the project name. */
+  context?: string;
   description?: string;
   actions?: ReactNode;
 }) {
+  usePageTitle(title, context);
   return (
     <header className="page-header">
       <div>
-        {eyebrow && <p className="eyebrow">{eyebrow}</p>}
         <h1>{title}</h1>
         {description && <p className="page-description">{description}</p>}
       </div>
@@ -65,7 +67,7 @@ export function StatusBadge({
   return <span className={`badge badge-${tone}`}>{children}</span>;
 }
 
-export function LoadingState({ label = "Loading CloudForge data" }: { label?: string }) {
+export function LoadingState({ label = "Loading…" }: { label?: string }) {
   return (
     <div className="loading-state" role="status" aria-live="polite">
       <LoaderCircle aria-hidden="true" className="icon-spin" size={18} />
@@ -96,7 +98,7 @@ export function EmptyState({
   return (
     <div className="empty-state">
       <span className="empty-mark" aria-hidden="true">
-        CF
+        <Box size={18} />
       </span>
       <h2>{title}</h2>
       <p>{description}</p>

@@ -178,3 +178,18 @@ def test_buckets_are_keyed_per_user(tmp_path: Path) -> None:
     assert alice.get(f"/api/runs/{alice_run['id']}").status_code == 429
     # Bob has his own bucket and is not throttled by Alice's traffic.
     assert bob.get(f"/api/runs/{bob_run['id']}").status_code == 200
+
+def test_reads_do_not_use_the_login_or_project_write_buckets(tmp_path: Path) -> None:
+    app, _db = _build(tmp_path, auth_rate_limit=3, project_rate_limit=1)
+    client = TestClient(app)
+    _login(client)
+    for _ in range(5):
+        assert client.get("/api/auth/me").status_code == 200
+        assert client.get("/api/projects").status_code == 200
+
+    bad = {"username": "alice", "password": "wrong password here"}
+    assert client.post("/api/auth/login", json=bad).status_code == 401
+    assert client.post("/api/auth/login", json=bad).status_code == 429
+    headers = _csrf(client)
+    assert client.post("/api/projects", json={}, headers=headers).status_code == 422
+    assert client.post("/api/projects", json={}, headers=headers).status_code == 429

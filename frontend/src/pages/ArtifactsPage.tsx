@@ -4,44 +4,38 @@ import {
   Clipboard,
   Download,
   ExternalLink,
-  FileCode2,
   LockKeyhole,
   ShieldAlert,
   X,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import { ProjectTabs } from "../components/ProjectTabs";
 import { toast } from "../components/toast";
 import { Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 import { BackingServiceBadges, TierBadge } from "../components/TierBadge";
 
-const artifactTabs = [
-  ["Dockerfile", "Dockerfile"],
-  [".dockerignore", ".dockerignore"],
-  ["deployment.yaml", "Deployment"],
-  ["service.yaml", "Service"],
-  ["configmap.yaml", "ConfigMap"],
-  ["secret.yaml", "Secret"],
-  ["networkpolicy.yaml", "NetworkPolicy"],
-  ["ci.yml", "CI workflow"],
-  ["startup-diagnostic.txt", "Startup diagnostic"],
-  ["phase1-fallback.txt", "Phase 1 fallback"],
+const artifactGroups = [
+  { label: "Container", names: ["Dockerfile", ".dockerignore"] },
+  { label: "Terraform", prefix: "infra/" },
+  { label: "Helm chart", prefix: "deploy/helm/" },
+  { label: "Kubernetes", names: ["deployment.yaml", "service.yaml", "configmap.yaml", "secret.yaml", "networkpolicy.yaml"] },
+  { label: "CI/CD", prefix: ".github/", names: ["ci.yml"] },
+  { label: "Validation", prefix: "validation/" },
+  { label: "Other", names: [] },
 ] as const;
 
-const artifactGroups = [
-  { label: "Infrastructure", prefix: "infra/" },
-  { label: "Helm chart", prefix: "deploy/helm/" },
-  { label: "Kubernetes (flat)", names: ["deployment.yaml", "service.yaml", "configmap.yaml", "secret.yaml", "networkpolicy.yaml"] },
-  { label: "CI/CD", names: ["ci.yml", ".github/workflows/cd.yml"] },
-  { label: "Validation", prefix: "validation/" },
+/** Files people look for that some runs leave out, with the reason. */
+const optionalFiles = [
+  { name: "networkpolicy.yaml", reason: "a network policy is added only when its configuration is available and valid" },
+  { name: "secret.yaml", reason: "CloudForge never fills in secret values, so use a secret manager" },
 ] as const;
 
 function groupFor(name: string, path: string): string {
   for (const group of artifactGroups) {
-    if ("prefix" in group && group.prefix && path.startsWith(group.prefix)) return group.label;
-    if ("names" in group && group.names?.includes(name as never)) return group.label;
+    if ("prefix" in group && path.startsWith(group.prefix)) return group.label;
+    if ("names" in group && (!path || path === name) && group.names.some((item) => item === name)) return group.label;
   }
   return "Other";
 }
@@ -67,7 +61,6 @@ export function ArtifactsPage() {
     queryFn: () => api.artifacts(selectedRun!),
     enabled: Boolean(selectedRun),
   });
-  const [tab, setTab] = useState<string>("Dockerfile");
   const [copied, setCopied] = useState(false);
   const [prOpen, setPrOpen] = useState(false);
   const [pat, setPat] = useState("");
@@ -77,25 +70,22 @@ export function ArtifactsPage() {
   const [prError, setPrError] = useState<string | null>(null);
   const [prBusy, setPrBusy] = useState(false);
 
-  const artifact = useMemo(
-    () => artifactQuery.data?.find((item) => item.name === tab),
-    [artifactQuery.data, tab],
-  );
+  const files = artifactQuery.data ?? [];
+  const artifact =
+    files.find((item) => (item.path || item.name) === search.get("file")) ??
+    files.find((item) => item.name === "Dockerfile") ??
+    files[0];
   const iacValidation = useMemo(
     () => artifactQuery.data?.find((item) => item.name === "iac-validation.json"),
     [artifactQuery.data],
   );
-  const groupedArtifacts = useMemo(() => {
-    const groups = new Map<string, typeof artifactQuery.data>();
-    for (const item of artifactQuery.data ?? []) {
-      if (!item.path) continue;
-      const label = groupFor(item.name, item.path);
-      const existing = groups.get(label) ?? [];
-      existing.push(item);
-      groups.set(label, existing);
-    }
-    return groups;
-  }, [artifactQuery.data]);
+  const groups = artifactGroups
+    .map(({ label }) => ({
+      label,
+      items: files.filter((item) => groupFor(item.name, item.path ?? "") === label),
+    }))
+    .filter((group) => group.items.length > 0);
+  const missingFiles = optionalFiles.filter(({ name }) => !files.some((item) => item.name === name));
   const safePrResult = useMemo(() => {
     if (!prResult) return null;
     try {
@@ -111,6 +101,7 @@ export function ArtifactsPage() {
   }, [prResult]);
   if (projectQuery.isLoading || runsQuery.isLoading) return <LoadingState />;
   if (projectQuery.isError) return <ErrorState error={projectQuery.error} />;
+  if (runsQuery.isError) return <ErrorState error={runsQuery.error} />;
   const project = projectQuery.data!;
 
   async function copyArtifact() {
@@ -159,20 +150,15 @@ export function ArtifactsPage() {
 
   return (
     <div className="page-stack">
+      <ProjectTabs projectId={projectId} name={project.name} />
       <PageHeader
-        eyebrow={project.name}
-        title="Artifact studio"
-        description="Review generated deployment files, validation status, and calibration provenance before opening a PR."
+        title="Artifacts"
+        context={project.name}
+        description="The files CloudForge wrote for this project. Review them here, then open a pull request."
         actions={
-          <span className="badge-row">
-            <TierBadge tier={project.support_tier} />
-            <Link className="button button-secondary" to={`/projects/${projectId}/routes`}>
-              <FileCode2 size={15} /> Route intelligence
-            </Link>
-          </span>
+          <Button onClick={() => setPrOpen(true)} disabled={!files.length}>Open GitHub PR</Button>
         }
       />
-      <ProjectTabs projectId={projectId} />
       {selectedRunData?.phase1_fallback && (
         <div className="notice notice-warning" role="status">
           Phase 1 fallback: sandbox boot failed and no calibration was measured.
@@ -214,21 +200,13 @@ export function ArtifactsPage() {
               <span>Pipeline run</span>
               <select
                 value={selectedRun}
-                onChange={(event) => {
-                  setSearch({ run: event.target.value });
-                  setTab("Dockerfile");
-                }}
+                onChange={(event) => setSearch({ run: event.target.value })}
               >
                 {(runsQuery.data ?? []).map((run) => (
-                  <option value={run.id} key={run.id}>{run.id.slice(0, 8)} · {run.status}</option>
+                  <option value={run.id} key={run.id}>{new Date(run.created_at).toLocaleString()} · {run.status}</option>
                 ))}
               </select>
             </label>
-            <div className="artifact-actions">
-              <Button variant="secondary" onClick={() => setPrOpen(true)} disabled={!artifactQuery.data?.length}>
-                <ExternalLink size={15} aria-hidden="true" /> Open GitHub PR
-              </Button>
-            </div>
           </div>
           <div className="artifact-validation-row">
             <ValidatorBadge label="Hadolint" status={artifactQuery.data?.[0]?.validator_status?.hadolint ?? "skipped"} />
@@ -241,27 +219,7 @@ export function ArtifactsPage() {
                 <ValidatorBadge label="Helm" status={(iacValidation.validator_status?.helm_lint ?? "skipped") as "passed" | "failed" | "skipped" | "unavailable" | "warned"} />
               </>
             )}
-            <span className="provenance-inline">Phase 2 provenance attached to deployment manifest</span>
           </div>
-          {groupedArtifacts.size > 0 && (
-            <nav className="artifact-tree" aria-label="Generated bundle tree">
-              {Array.from(groupedArtifacts.entries()).map(([group, items]) => (
-                <div key={group} className="artifact-tree-group">
-                  <strong>{group}</strong>
-                  {(items ?? []).map((item) => (
-                    <button
-                      key={`${item.path}-${item.name}`}
-                      type="button"
-                      className={`artifact-tree-file${tab === item.name ? " artifact-tree-file-active" : ""}`}
-                      onClick={() => setTab(item.name)}
-                    >
-                      {item.path ?? item.name}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </nav>
-          )}
           {artifactQuery.data?.find((item) => item.name === "hadolint-warnings.txt") && (
             <div className="notice notice-warning" role="status">
               <strong>Hadolint style warnings (advisory)</strong>
@@ -271,28 +229,33 @@ export function ArtifactsPage() {
             </div>
           )}
           <div className="artifact-layout">
-            <nav className="artifact-tabs" aria-label="Generated artifacts" role="tablist">
-              {artifactTabs.map(([name, label]) => {
-                const exists = artifactQuery.data?.some((item) => item.name === name);
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === name}
-                    aria-controls="artifact-preview"
-                    className={`artifact-tab${tab === name ? " artifact-tab-active" : ""}${!exists ? " artifact-tab-unavailable" : ""}`}
-                    onClick={() => setTab(name)}
-                  >
-                    <span>{label}</span>
-                    {!exists && <span className="tab-state">not emitted</span>}
-                  </button>
-                );
-              })}
+            <nav className="artifact-files" aria-label="Generated files">
+              {groups.map(({ label, items }) => (
+                <details key={label} open={items.length <= 12 || items.some((item) => item === artifact) || undefined}>
+                  <summary>{label} <span>{items.length}</span></summary>
+                  {items.map((item) => {
+                    const file = item.path || item.name;
+                    return (
+                      <button
+                        key={file}
+                        type="button"
+                        aria-current={item === artifact ? "true" : undefined}
+                        className={`artifact-file${item === artifact ? " artifact-file-active" : ""}`}
+                        onClick={() => setSearch({ run: selectedRun, file }, { replace: true })}
+                      >
+                        {file}
+                      </button>
+                    );
+                  })}
+                </details>
+              ))}
+              {missingFiles.map(({ name, reason }) => (
+                <p className="artifact-missing" key={name}><code>{name}</code> isn&apos;t in this run: {reason}.</p>
+              ))}
             </nav>
-            <section id="artifact-preview" className="artifact-preview" role="tabpanel" aria-label={`${tab} preview`}>
+            <section className="artifact-preview" aria-label="File preview">
               <div className="code-toolbar">
-                <div><span className="file-dot" aria-hidden="true" /><strong>{tab}</strong></div>
+                <h2>{artifact?.path || artifact?.name || "No file selected"}</h2>
                 <div className="code-actions">
                   <Button variant="ghost" className="button-small" onClick={() => void copyArtifact()} disabled={!artifact}>
                     {copied ? <Check size={14} /> : <Clipboard size={14} />}
@@ -305,8 +268,8 @@ export function ArtifactsPage() {
               </div>
               {artifact ? (
                 <>
-                  {tab === "networkpolicy.yaml" && artifactQuery.data?.find((item) => item.name === "networkpolicy-warning.txt") && (
-                    <div className="notice notice-warning policy-warning">
+                  {artifact.name === "networkpolicy.yaml" && artifactQuery.data?.find((item) => item.name === "networkpolicy-warning.txt") && (
+                    <div className="notice notice-warning">
                       <ShieldAlert size={16} aria-hidden="true" />
                       <span>
                         {artifactQuery.data.find((item) => item.name === "networkpolicy-warning.txt")?.content}
@@ -316,16 +279,7 @@ export function ArtifactsPage() {
                   <pre className="code-content"><code>{artifact.content}</code></pre>
                 </>
               ) : (
-                <div className="artifact-unavailable">
-                  <ShieldAlert size={20} aria-hidden="true" />
-                  <strong>{tab} was not emitted for this run.</strong>
-                  {tab === "networkpolicy.yaml" && (
-                    <p>The workload policy is added only when its declared policy configuration is available and validated. No sandbox policy is substituted.</p>
-                  )}
-                  {tab === "secret.yaml" && (
-                    <p>Secret values are never populated by CloudForge. Use a secret manager or your approved deployment process.</p>
-                  )}
-                </div>
+                <div className="artifact-unavailable"><p>This run didn&apos;t produce any files.</p></div>
               )}
               {artifact && (
                 <p className="artifact-hash">SHA-256 · <code>{artifact.sha256}</code></p>
@@ -343,7 +297,7 @@ export function ArtifactsPage() {
         }}>
           <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="pr-modal-title">
             <header className="modal-header">
-              <div><p className="eyebrow">One-time credential</p><h2 id="pr-modal-title">Open GitHub PR</h2></div>
+              <h2 id="pr-modal-title">Open GitHub PR</h2>
               <button className="icon-button" type="button" aria-label="Close dialog" onClick={() => { setPat(""); setPrOpen(false); }}><X size={17} /></button>
             </header>
             <p className="modal-copy">Your GitHub PAT is sent once over HTTPS for this request. It is not stored in CloudForge or the browser.</p>
@@ -378,6 +332,6 @@ function ValidatorBadge({
         ? "danger"
         : status === "warned"
           ? "warning"
-          : "warning";
+          : "neutral";
   return <StatusBadge tone={tone}>{label}: {status}</StatusBadge>;
 }

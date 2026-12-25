@@ -1,7 +1,7 @@
 import type { BackingService, SupportTier } from "../api/types";
 import { StatusBadge } from "./ui";
 
-const tierLabels: Record<SupportTier, string> = {
+export const tierLabels: Record<SupportTier, string> = {
   tier1_native: "Tier 1 · native",
   tier2_universal: "Tier 2 · universal/BYOD",
   tier3_phase1_only: "Tier 3 · Phase 1 only",

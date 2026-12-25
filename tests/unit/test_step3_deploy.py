@@ -845,6 +845,23 @@ def test_preflight_endpoint_is_read_only_and_lists_resources(tmp_path: Path) -> 
     assert client.get(f"/api/projects/{project['id']}/deployments").json() == []
 
 
+def test_preflight_uses_account_region_and_autoscaler_ceiling(tmp_path: Path) -> None:
+    client, _runner, _db, _settings = build_client(tmp_path, aws_verify_mode="mock")
+    headers = login(client, "alice")
+    account = connect_aws(client, headers)
+    project = make_project(client, headers)
+    url = f"/api/projects/{project['id']}/deployments/preflight"
+    body = client.get(
+        url,
+        params={"aws_account_id": account["id"], "max_tasks": 10, "cpu": 1024, "memory": 2048},
+    ).json()
+    assert body["aws_region"] == account["region"]
+    assert body["estimated_monthly_usd"] < 100 < body["estimated_monthly_max_usd"]
+    assert body["within_starter_credits"] is False
+    assert client.get(url).json()["estimated_monthly_max_usd"] is None
+    assert client.get(url, params={"aws_account_id": "someone-elses"}).status_code == 404
+
+
 @pytest.mark.parametrize("mode", ["dry_run", "live"])
 def test_create_deployment_records_owner_scoped_result(
     tmp_path: Path, mode: str

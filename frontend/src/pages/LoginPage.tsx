@@ -45,9 +45,8 @@ export function LoginPage() {
 
   return (
     <AuthShell
-      kind="login"
       title="Sign in to your workspace"
-      subtitle="Use your username or email. Your session is an HttpOnly cookie, never a browser token."
+      subtitle="Use your username or email."
       footer={
         <p className="auth-switch">
           New to CloudForge? <Link to="/signup">Create an account</Link>
@@ -58,6 +57,8 @@ export function LoginPage() {
         <label>
           <span>Username or email</span>
           <input
+            name="username"
+            spellCheck={false}
             autoComplete="username"
             value={identifier}
             onChange={(event) => setIdentifier(event.target.value)}
@@ -68,6 +69,7 @@ export function LoginPage() {
           <span>Password</span>
           <div className="password-field">
             <input
+            name="password"
               type={showPassword ? "text" : "password"}
               autoComplete="current-password"
               value={password}
@@ -95,10 +97,6 @@ export function LoginPage() {
           {!busy ? <ArrowRight size={16} aria-hidden="true" /> : null}
         </button>
       </form>
-      <p className="auth-fineprint">
-        Sessions rotate on refresh. Signing out revokes the refresh token.{" "}
-        <Link to="/signup">Create a member account</Link>.
-      </p>
     </AuthShell>
   );
 }

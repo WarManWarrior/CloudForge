@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GuideChat, isSafeDeepLink } from "./GuideChat";
+import { GuideChat, isSafeDeepLink, openGuide } from "./GuideChat";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -54,12 +54,13 @@ describe("CloudForge Guide", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={["/projects/project-1/routes"]}>
+          <button type="button" onClick={openGuide}>Help</button>
           <GuideChat />
         </MemoryRouter>
       </QueryClientProvider>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: /ask cloudforge guide/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Help" }));
     await userEvent.type(screen.getByLabelText("Ask CloudForge Guide"), "What next?");
     await userEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -74,15 +75,51 @@ describe("CloudForge Guide", () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter initialEntries={["/projects/project-1/routes"]}>
+          <button type="button" onClick={openGuide}>Help</button>
           <GuideChat />
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    const launcher = screen.getByRole("button", { name: /ask cloudforge guide/i });
+    const launcher = screen.getByRole("button", { name: "Help" });
     await userEvent.click(launcher);
     expect(screen.getByRole("dialog", { name: "CloudForge Guide" })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(launcher).toHaveFocus();
+  });
+
+  it("starts a new session when the project changes and keeps the user's message", async () => {
+    const created: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      if (String(input) === "/api/chat/sessions") {
+        const id = (JSON.parse(String(init?.body)) as { project_id: string }).project_id;
+        created.push(id);
+        return json({ id: `s-${id}`, project_id: id, provider: "fallback", created_at: "" });
+      }
+      return json({ reply: `via ${String(input)}`, suggested_prompts: [], deep_links: [], provider: "fallback" });
+    }));
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/projects/one"]}>
+          <Link to="/projects/two">Switch project</Link>
+          <button type="button" onClick={openGuide}>Help</button>
+          <GuideChat />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Help" }));
+    await userEvent.type(screen.getByLabelText("Ask CloudForge Guide"), "First question");
+    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText(/s-one/)).toBeInTheDocument();
+    expect(screen.getByText("First question")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByText("Switch project"));
+    await waitFor(() => expect(screen.queryByText("First question")).not.toBeInTheDocument());
+    await userEvent.type(screen.getByLabelText("Ask CloudForge Guide"), "Second question");
+    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText(/s-two/)).toBeInTheDocument();
+    expect(created).toEqual(["one", "two"]);
   });
 });

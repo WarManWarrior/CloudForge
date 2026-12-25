@@ -169,6 +169,8 @@ class PreflightSummary:
     remaining_starter_credit_usd: float
     within_starter_credits: bool
     notes: list[str]
+    max_tasks: int | None = None
+    estimated_monthly_max_usd: float | None = None
 
     @property
     def resource_addresses(self) -> list[str]:
@@ -198,6 +200,8 @@ class PreflightSummary:
             "within_starter_credits": self.within_starter_credits,
             "credits_sufficient": self.within_starter_credits,
             "notes": list(self.notes),
+            "max_tasks": self.max_tasks,
+            "estimated_monthly_max_usd": self.estimated_monthly_max_usd,
         }
 
 
@@ -780,21 +784,33 @@ def build_preflight_summary(
     bundle: TerraformBundle,
     *,
     starter_credit_usd: float = _DEFAULT_STARTER_CREDIT_USD,
+    max_tasks: int | None = None,
 ) -> PreflightSummary:
     """Summarize resources and cost without touching AWS or the filesystem.
 
     The readiness check compares the deterministic monthly estimate against the
     AWS ``$100`` starter-credit budget. It is deliberately conservative and
     does not claim that a credit balance has been queried.
+
+    ``max_tasks`` is the autoscaler's upper bound. When it is above the starting
+    task count, the credit check uses the cost of running at that bound.
     """
     credit = round(float(starter_credit_usd), 2)
     estimate = round(float(bundle.estimated_monthly_usd), 2)
     remaining = round(max(0.0, credit - estimate), 2)
-    within = estimate <= credit
+    ceiling = None
+    if max_tasks is not None and max_tasks > bundle.desired_count:
+        ceiling = _estimate_monthly_cost(bundle.cpu, bundle.memory, max_tasks)
+    within = (estimate if ceiling is None else ceiling) <= credit
     notes = [
         "Estimate uses us-east-1 on-demand list prices and one ALB LCU.",
         "It excludes data transfer, NAT gateways, and unexpected task restarts.",
     ]
+    if ceiling is not None:
+        notes.append(
+            f"Autoscaling can run up to {max_tasks} tasks, about ${ceiling:.2f} "
+            "for a full month at that size."
+        )
     if within:
         notes.append("Estimated first-month cost fits within the $100 starter credit budget.")
     else:
@@ -812,6 +828,8 @@ def build_preflight_summary(
         remaining_starter_credit_usd=remaining,
         within_starter_credits=within,
         notes=notes,
+        max_tasks=max_tasks,
+        estimated_monthly_max_usd=ceiling,
     )
 
 

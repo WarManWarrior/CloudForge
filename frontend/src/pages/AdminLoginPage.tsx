@@ -46,7 +46,6 @@ export function AdminLoginPage() {
 
   return (
     <AuthShell
-      kind="admin"
       title="Operator sign-in"
       subtitle="This console is separate from the customer workspace. Credentials are checked by the admin login endpoint only."
       footer={
@@ -60,6 +59,8 @@ export function AdminLoginPage() {
         <label>
           <span>Operator username or email</span>
           <input
+            name="username"
+            spellCheck={false}
             autoComplete="username"
             value={identifier}
             onChange={(event) => setIdentifier(event.target.value)}
@@ -69,6 +70,7 @@ export function AdminLoginPage() {
         <label>
           <span>Password</span>
           <input
+            name="password"
             type="password"
             autoComplete="current-password"
             value={password}

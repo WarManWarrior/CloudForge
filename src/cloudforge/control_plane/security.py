@@ -395,10 +395,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         limit: int | None = None
         name = ""
-        if path.startswith("/api/auth/") or path == "/api/admin/login":
+        read = request.method in {"GET", "HEAD"}
+        if read and path == "/api/auth/me":
+            # Every page load reads the session; keep it out of the login bucket.
+            limit, name = settings.run_poll_rate_limit, "session-read"
+        elif path.startswith("/api/auth/") or path == "/api/admin/login":
             limit, name = settings.auth_rate_limit, "auth"
         elif path.startswith("/api/chat/"):
             limit, name = settings.chat_rate_limit, "chat"
+        elif read and (path == "/api/projects" or path.endswith("/runs")):
+            # Listing is cheap; cloning and starting runs keep the strict bucket.
+            limit, name = settings.run_poll_rate_limit, "projects-read"
         elif path == "/api/projects" or path.endswith("/runs"):
             limit, name = settings.project_rate_limit, "projects"
         if limit is not None:

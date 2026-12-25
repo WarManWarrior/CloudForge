@@ -32,7 +32,8 @@ describe("public routing", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Get started/i })).toHaveAttribute("href", "/signup");
     expect(screen.getAllByRole("link", { name: /Sign in/i }).some((link) => link.getAttribute("href") === "/login")).toBe(true);
-    expect(screen.getByRole("link", { name: /Operator console/i })).toHaveAttribute("href", "/admin/login");
+    expect(screen.queryByRole("link", { name: /Operator console/i })).not.toBeInTheDocument();
+    expect(document.title).toMatch(/CloudForge$/);
     expect(screen.getByRole("heading", { name: /From repository to your account/i })).toBeInTheDocument();
   });
 
@@ -83,5 +84,14 @@ describe("public routing", () => {
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Operator sign-in" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Admin console" })).not.toBeInTheDocument();
+  });
+
+  it("shows a not-found page instead of silently redirecting", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    window.history.pushState({}, "", "/no-such-page");
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+    expect(screen.getByText("/no-such-page")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/no-such-page");
   });
 });

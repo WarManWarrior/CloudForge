@@ -67,14 +67,22 @@ def _detect_dir(path: Path) -> list[str]:
     return sorted(set(frameworks))
 
 
-def detect_repository(repo_path: Path) -> dict[str, Any]:
+def detect_repository(
+    repo_path: Path, service_path: str | None = None
+) -> dict[str, Any]:
     """Return deterministic compatibility plus tier/diagnostic data.
 
     The legacy keys (``supported``, ``framework``, ``candidates``,
     ``needs_selection``, ``reason``) remain present; the onboarding profile adds
-    ``support_tier``, manager, ports, backing services, and diagnostics.
+    ``support_tier``, manager, ports, backing services, and diagnostics. A
+    chosen service is recorded as ``service_path``.
     """
-    return classify_repository(Path(repo_path)).to_compatibility()
+    report = classify_repository(
+        Path(repo_path), service_path=service_path
+    ).to_compatibility()
+    if service_path is not None:
+        report["service_path"] = service_path
+    return report
 
 
 def _redact_clone_output(text: str, pat: str | None) -> str:

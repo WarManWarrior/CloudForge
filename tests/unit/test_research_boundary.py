@@ -131,7 +131,10 @@ def _authenticated_client(tmp_path: Path, *, research_ui: bool) -> TestClient:
 
 def test_research_routes_return_404_when_disabled(tmp_path: Path) -> None:
     client = _authenticated_client(tmp_path, research_ui=False)
-    assert client.get("/api/capabilities").json() == {"research_ui": False}
+    assert client.get("/api/capabilities").json() == {
+        "research_ui": False,
+        "live_deployments_enabled": False,
+    }
     assert client.get("/api/gates/summary").status_code == 404
     assert client.get("/api/projects/project-1/gates/A").status_code == 404
     assert (
@@ -145,7 +148,10 @@ def test_research_routes_return_404_when_disabled(tmp_path: Path) -> None:
 
 def test_research_routes_are_available_when_enabled(tmp_path: Path) -> None:
     client = _authenticated_client(tmp_path, research_ui=True)
-    assert client.get("/api/capabilities").json() == {"research_ui": True}
+    assert client.get("/api/capabilities").json() == {
+        "research_ui": True,
+        "live_deployments_enabled": False,
+    }
     assert client.get("/api/gates/summary").status_code == 200
 
 

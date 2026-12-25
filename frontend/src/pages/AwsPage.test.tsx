@@ -166,7 +166,7 @@ describe("AWS connection studio", () => {
 
     const field = await screen.findByLabelText(/AWS Account ID/i);
     expect(field).toHaveValue("");
-    expect(screen.getByText("AWS Account ID required")).toBeInTheDocument();
+    expect(screen.getByText(/Enter the account ID above/)).toBeInTheDocument();
     const disabledLaunch = screen.getByText(/Launch AWS CloudFormation Stack/i).closest("a");
     expect(disabledLaunch).toHaveAttribute("aria-disabled", "true");
     expect(disabledLaunch).not.toHaveAttribute("href");
