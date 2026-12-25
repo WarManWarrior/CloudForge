@@ -85,8 +85,9 @@ app.register_blueprint(bp, url_prefix="/api")
     assert "flask" in res.frameworks
     assert "FLASK_MODE" in res.env_keys
     rids = {r.route_id for r in res.routes}
-    assert "flask:GET:/api/items" in rids
-    assert "flask:POST:/api/items" in rids
+    # Flask replaces the blueprint's own url_prefix with the one given at
+    # registration; it doesn't join the two.
+    assert {"flask:GET:/api", "flask:POST:/api"} <= rids
 
 
 def test_python_recursive_helper_cycle_safe(tmp_path: Path) -> None:

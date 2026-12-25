@@ -1,15 +1,14 @@
 FROM golang:{{ go_version }}-alpine AS builder
 
 WORKDIR /build
-COPY go.mod ./
-RUN go mod download || true
 COPY . .
-RUN CGO_ENABLED=0 go build -o /out/app .
+RUN CGO_ENABLED=0 go build -o /out/server {{ go_package }}
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
 WORKDIR /app
-COPY --from=builder /out/app /app
+COPY --from=builder /out/server /app/server
+ENV PORT={{ port | int }}
 
 USER nonroot:nonroot
 EXPOSE {{ port | int }}

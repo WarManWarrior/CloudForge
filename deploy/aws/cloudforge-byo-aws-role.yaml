@@ -77,15 +77,11 @@ Resources:
                   - ecs:DescribeClusters
                   - ecs:UpdateCluster
                   - ecs:DeleteCluster
-                  - ecs:ListClusters
                   - ecs:RegisterTaskDefinition
-                  - ecs:DeregisterTaskDefinition
-                  - ecs:DescribeTaskDefinition
                   - ecs:CreateService
                   - ecs:UpdateService
                   - ecs:DeleteService
                   - ecs:DescribeServices
-                  - ecs:ListServices
                   - ecs:ListTagsForResource
                   - ecs:TagResource
                   - ecs:UntagResource
@@ -93,6 +89,16 @@ Resources:
                   - !Sub "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:cluster/cloudforge-*"
                   - !Sub "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:service/cloudforge-*/cloudforge-*"
                   - !Sub "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/cloudforge-*:*"
+              # AWS defines no resource types for these actions, so a statement
+              # scoped to an ARN never matches and Terraform would be denied.
+              - Sid: EcsActionsWithoutResourceScope
+                Effect: Allow
+                Action:
+                  - ecs:DeregisterTaskDefinition
+                  - ecs:DescribeTaskDefinition
+                  - ecs:ListClusters
+                  - ecs:ListServices
+                Resource: "*"
               - Sid: CreateEcsServiceLinkedRole
                 Effect: Allow
                 Action:

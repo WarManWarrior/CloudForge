@@ -413,6 +413,9 @@ class CompilerConfig(BaseModel):
     image_repo: str = "cloudforge/workload"
     image_tag: str = "latest"
     entrypoint: str = "app:app"
+    entrypoint_factory: bool = False
+    # Folder, relative to the repository, that Python imports from.
+    python_path: str = Field(default=".", pattern=r"^(?:\.|\w[\w.-]*(?:/\w[\w.-]*)*)$")
     port: int = 8000
     health_path: str | None = None
     namespace: str = "default"
@@ -459,6 +462,11 @@ class CompilerConfig(BaseModel):
     @classmethod
     def _validate_app_name(cls, value: str) -> str:
         return validate_dns_label(value, "app_name")
+
+    @field_validator("runtime_entrypoint")
+    @classmethod
+    def _validate_runtime_entrypoint(cls, value: str | None) -> str | None:
+        return None if value is None else validate_entrypoint(value, "express")
 
     @field_validator("namespace")
     @classmethod

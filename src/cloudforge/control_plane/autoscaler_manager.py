@@ -49,7 +49,7 @@ class EcsAutoscalerManager:
         *,
         scaler_factory: Callable[..., Any] | None = None,
         reader_factory: Callable[..., Any] | None = None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.time,
         interval_seconds: int | None = None,
     ) -> None:
         self._db = database
@@ -155,8 +155,23 @@ class EcsAutoscalerManager:
         except ScalingError as exc:
             return self._record_error(deployment, str(exc))
 
+        if metrics.cpu_pct is None or metrics.mem_pct is None:
+            # No datapoint isn't zero load. Treating it as zero would scale in a
+            # service that is busy or has only just started.
+            return self._record_event(
+                deployment,
+                current=current,
+                desired=current,
+                metrics=metrics,
+                forecast=None,
+                action="hold",
+                reason="CloudWatch has no recent CPU and memory data yet; keeping the task count.",
+            )
+
         now = self._clock()
-        state = self._state(deployment, current, now)
+        state = self._with_task_limits(
+            self._state(deployment, current, now), deployment
+        )
         task_cpu_cores = float(deployment["cpu"]) / 1024.0
         task_mem_bytes = int(deployment["memory"]) * 1024 * 1024
         tasks = max(running, 1)
@@ -275,6 +290,24 @@ class EcsAutoscalerManager:
             )
         return state.model_copy(update={"current_replicas": max(1, current)})
 
+    def _with_task_limits(
+        self, state: RuntimeAutoscalerState, deployment: dict[str, Any]
+    ) -> RuntimeAutoscalerState:
+        """Cap measured capacity at what one Fargate task actually has.
+
+        Calibration runs on a full core. Assuming a smaller task can do the same
+        work would ask for too few tasks, however busy they are.
+        """
+
+        task_cpu = float(deployment["cpu"]) / 1024.0
+        measured = self._calibration(deployment).get("c_max_cpu_cores", task_cpu)
+        return state.model_copy(
+            update={
+                "c_max_cpu_cores": min(measured, task_cpu),
+                "c_max_mem_bytes": int(deployment["memory"]) * 1024 * 1024,
+            }
+        )
+
     def _load_state(self, deployment_id: str) -> RuntimeAutoscalerState | None:
         row = self._db.get_deployment_autoscaler_state(deployment_id)
         if row is None:
@@ -321,18 +354,19 @@ class EcsAutoscalerManager:
                 deployment["project_id"],
                 deployment["owner_id"],
                 is_admin=True,
-                limit=1,
+                limit=5,
             )
-            if not runs:
-                return {}
-            report = self._db.get_route_report(
-                runs[0]["id"], deployment["owner_id"], is_admin=True
-            )
+            calibration: dict[str, Any] = {}
+            for run in runs:
+                # A newer failed or simulated run doesn't undo a real measurement.
+                report = self._db.get_route_report(
+                    run["id"], deployment["owner_id"], is_admin=True
+                )
+                calibration = (report or {}).get("calibration") or {}
+                if calibration.get("c_max_cpu_cores"):
+                    break
         except Exception:  # noqa: BLE001 - calibration is advisory only
             return {}
-        if not report:
-            return {}
-        calibration = report.get("calibration") or {}
         values: dict[str, float] = {}
         for key in ("c_max_cpu_cores", "c_max_mem_bytes", "delta_t_boot_seconds"):
             raw = calibration.get(key)
@@ -420,8 +454,8 @@ class EcsAutoscalerManager:
     ) -> dict[str, Any]:
         return self._db.add_scaling_event(
             deployment["id"],
-            observed_cpu_pct=None if metrics is None else round(metrics.cpu_pct, 2),
-            observed_mem_pct=None if metrics is None else round(metrics.mem_pct, 2),
+            observed_cpu_pct=_rounded(metrics.cpu_pct if metrics else None),
+            observed_mem_pct=_rounded(metrics.mem_pct if metrics else None),
             observed_rps=None if metrics is None else metrics.rps,
             forecast_load=forecast,
             previous_tasks=current,
@@ -429,6 +463,10 @@ class EcsAutoscalerManager:
             action=action,
             reason=reason[:1000],
         )
+
+
+def _rounded(value: float | None) -> float | None:
+    return None if value is None else round(value, 2)
 
 
 def _json_object(raw: str | None) -> dict[str, Any]:

@@ -29,22 +29,31 @@ jobs:
         with:
           distribution: temurin
           java-version: {{ java_version | tojson }}
+{% if build_tool == "gradle" %}
+      - uses: gradle/actions/setup-gradle@v4
+      - run: gradle bootJar --no-daemon
+{% else %}
       - run: mvn -q -DskipTests package
+{% endif %}
 {% elif framework == "go" %}
       - uses: actions/setup-go@v5
         with:
           go-version: {{ go_version | tojson }}
       - run: go build ./...
 {% elif framework == "byod" %}
-      - run: docker build -t {{ image_ref | tojson }} .
+      - run: docker build -t {{ image_ref }} .
 {% else %}
       - uses: actions/setup-python@v7
         with:
           python-version: {{ python_version | default("3.12") | tojson }}
 {% if install_command %}
-      - run: {{ install_command | tojson }}
+      - run: {{ install_command.replace("/usr/local/bin/python", "python").replace("/usr/local/bin/uv", "uv") | tojson }}
 {% endif %}
-      - run: if [ -d tests ]; then python -m pytest -q; else echo "no tests directory"; fi
+{% if manager == "uv" %}
+      - run: if [ -d tests ]; then uv run --with pytest python -m pytest -q; else echo "no tests directory"; fi
+{% else %}
+      - run: if [ -d tests ]; then python -m pip install pytest && python -m pytest -q; else echo "no tests directory"; fi
+{% endif %}
 {% endif %}
 {% if framework != "byod" and build_strategy != "paketo" %}
       - uses: docker/setup-buildx-action@v3

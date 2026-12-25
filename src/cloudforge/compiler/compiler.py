@@ -322,7 +322,7 @@ def compile_phase2(
         secret_warning = (
             "Secret env keys were detected: "
             + ", ".join(secret_keys)
-            + ". CloudForge emitted an empty Secret manifest with placeholder keys only; "
+            + ". CloudForge emitted a Secret manifest without values; "
             "populate values through your secret manager or `kubectl create secret` "
             "before deployment."
         )

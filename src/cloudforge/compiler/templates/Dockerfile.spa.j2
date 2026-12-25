@@ -12,5 +12,5 @@ RUN {{ build_command }}
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
 
-COPY --from=builder /workspace/dist/ /usr/share/nginx/html/
+COPY --from=builder /workspace/{{ output_dir }}/ /usr/share/nginx/html/
 EXPOSE 8080

@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import shutil
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -64,6 +65,10 @@ class RunnerRequest(BaseModel):
     health_path: str = "/healthz"
     typescript_build: bool = False
     runtime_entrypoint: str | None = None
+    app_entrypoint: str | None = None
+    entrypoint_factory: bool = False
+    python_path: str = "."
+    startup_warnings: list[str] = Field(default_factory=list)
     adapter_id: str = "legacy"
     adapter_version: str = "0"
     build_strategy: Literal["native_template", "byod", "paketo"] = "native_template"
@@ -308,6 +313,72 @@ def _calibration_summary(calibration: Any | None) -> dict[str, Any]:
 
 
 def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult:
+    """Run the pipeline and carry the start-up warnings from detection with it."""
+
+    result = _execute_stages(settings, request)
+    return result.model_copy(
+        update={"warnings": [*request.startup_warnings, *result.warnings]}
+    )
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """A bounded, redacted reason the owner can act on."""
+
+    from cloudforge.sandbox.runner import redact_startup_diagnostic
+
+    text = redact_startup_diagnostic(str(exc)).strip() or type(exc).__name__
+    return text if len(text) <= 2000 else "… " + text[-2000:]
+
+
+def _validation_detail(prefix: str, statuses: dict[str, str]) -> str:
+    """Say which validators ran, because an absent tool checks nothing."""
+
+    groups: dict[str, list[str]] = {}
+    for name, status in statuses.items():
+        groups.setdefault(status, []).append(_VALIDATOR_NAMES.get(name, name))
+    parts = [
+        f"{label}: {', '.join(groups[status])}"
+        for status, label in (
+            ("passed", "Passed"),
+            ("failed", "Failed"),
+            ("skipped", "Not run"),
+        )
+        if groups.get(status)
+    ]
+    return f"{prefix} {'. '.join(parts)}." if parts else prefix
+
+
+_VALIDATOR_NAMES = {
+    "hadolint": "Hadolint",
+    "kubeconform": "Kubeconform",
+    "helm_kubeconform": "Kubeconform on the Helm chart",
+    "terraform": "Terraform",
+    "tflint": "TFLint",
+    "checkov": "Checkov",
+    "helm": "Helm",
+}
+
+
+def _compiled_validator_status(compiled: Any) -> dict[str, str]:
+    status = {
+        "hadolint": (
+            "passed"
+            if compiled.hadolint_passed
+            else ("failed" if _hadolint_available() else "skipped")
+        ),
+        "kubeconform": (
+            "passed"
+            if compiled.kubeconform_passed
+            else ("failed" if _kubeconform_available() else "skipped")
+        ),
+    }
+    for name, item in compiled.iac_validation.items():
+        key = "helm_kubeconform" if name == "kubeconform" else name
+        status[key] = str(item.get("status", "skipped"))
+    return status
+
+
+def _execute_stages(settings: Settings, request: RunnerRequest) -> RunnerResult:
     """Execute Stage 1 -> 2 -> (3a/3b) -> 2 in the isolated runner."""
     repo_path = Path(request.repo_path)
     workspace_root = Path(settings.workspace_root).resolve()
@@ -377,7 +448,10 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             }
         )
 
-    entrypoint = "app.js" if request.framework == "express" else "app:app"
+    if request.framework == "express":
+        entrypoint = request.runtime_entrypoint or "app.js"
+    else:
+        entrypoint = request.app_entrypoint or "app:app"
     if request.framework == "django":
         from cloudforge.adapters.python_web import django_wsgi_module
 
@@ -395,6 +469,8 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         stateless_confirmed=request.stateless_confirmed,
         relaxed_security_context=request.relaxed_security_context,
         runtime_entrypoint=request.runtime_entrypoint,
+        entrypoint_factory=request.entrypoint_factory,
+        python_path=request.python_path,
         network_policy_egress_allowlist=request.network_policy_egress_allowlist,
         adapter_id=request.adapter_id,
         adapter_version=request.adapter_version,
@@ -436,7 +512,9 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         request,
         stage="stage2_phase1",
         status="completed",
-        detail="Initial artifacts compiled; Hadolint validation completed.",
+        detail=_validation_detail(
+            "Initial artifacts compiled.", _phase1_validator_status(phase1)
+        ),
         execution_mode=execution_mode,
         metric_source=metric_source,
     )
@@ -464,9 +542,34 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
     calibration = None
     compiled = None
     if request.mode == "real":
-        outcome = _run_real_pipeline(
-            settings, repo_path, analysis, phase1, config, request
-        )
+        try:
+            outcome = _run_real_pipeline(
+                settings, repo_path, analysis, phase1, config, request
+            )
+        except Exception as exc:  # noqa: BLE001 - the owner needs the reason
+            error_id = str(uuid.uuid4())
+            logger.exception(
+                "real pipeline failed (run_id=%s, error_id=%s)", request.run_id, error_id
+            )
+            reason = _failure_reason(exc)
+            return RunnerResult(
+                status="failed",
+                stage="failed",
+                execution_mode="phase1_validation_only",
+                metric_source="not_measured",
+                support_tier=request.support_tier,
+                startup_diagnostic=reason,
+                artifacts=[
+                    _artifact("Dockerfile", phase1.dockerfile),
+                    _artifact(".dockerignore", phase1.dockerignore),
+                    _artifact("ci.yml", phase1.ci_workflow),
+                    _artifact("failure.txt", reason + "\n"),
+                ],
+                route_intelligence=_route_intelligence(analysis.routes, None),
+                calibration_summary=_calibration_summary(None),
+                validator_status=_phase1_validator_status(phase1),
+                error_id=error_id,
+            )
         if outcome.phase1_fallback:
             diagnostic = outcome.startup_diagnostic or "Sandbox boot failed."
             artifacts = [
@@ -543,30 +646,15 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             request,
             stage="stage2_phase2",
             status="completed",
-            detail=(
-                "Manifest bundle rendered; Hadolint, Kubeconform, Terraform, "
-                "TFLint, Checkov, and Helm validations completed."
+            detail=_validation_detail(
+                "Manifest bundle rendered.", _compiled_validator_status(compiled)
             ),
             execution_mode=execution_mode,
             metric_source=metric_source,
         )
     if compiled is None:
         raise RunnerError("pipeline produced no compiled artifacts")
-    validator_status = {
-        "hadolint": (
-            "passed"
-            if compiled.hadolint_passed
-            else ("failed" if _hadolint_available() else "skipped")
-        ),
-        "kubeconform": (
-            "passed"
-            if compiled.kubeconform_passed
-            else ("failed" if _kubeconform_available() else "skipped")
-        ),
-    }
-    for name, item in compiled.iac_validation.items():
-        key = "helm_kubeconform" if name == "kubeconform" else name
-        validator_status[key] = str(item.get("status", "skipped"))
+    validator_status = _compiled_validator_status(compiled)
     artifacts = [
         _artifact("Dockerfile", compiled.dockerfile, validator_status),
         _artifact(".dockerignore", compiled.dockerignore, validator_status),
@@ -838,9 +926,8 @@ def _run_real_pipeline(
             request,
             stage="stage2_phase2",
             status="completed",
-            detail=(
-                "Calibrated manifest bundle rendered; Hadolint, Kubeconform, "
-                "Terraform, TFLint, Checkov, and Helm validations completed."
+            detail=_validation_detail(
+                "Calibrated manifest bundle rendered.", _compiled_validator_status(compiled)
             ),
             execution_mode="stage3a_docker_cgroups",
             metric_source="live_k6_prometheus_cgroup",

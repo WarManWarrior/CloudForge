@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
+from typing import Any
 
 from cloudforge.adapters.base import Adapter, BuildPlan
 from cloudforge.adapters.byod import build_byod_adapter, build_paketo_adapter
-from cloudforge.adapters.go_http import build_go_adapter, go_version
+from cloudforge.adapters.go_http import build_go_adapter, go_main_package, go_version
 from cloudforge.adapters.node_web import (
     build_express_adapter,
     build_fastify_adapter,
@@ -22,6 +25,7 @@ from cloudforge.adapters.python_web import (
 )
 from cloudforge.adapters.spring_boot import build_spring_adapter, spring_java_version
 from cloudforge.adapters.versions import adapter_version
+from cloudforge.app_startup import direct_dependencies, locked_dependencies
 from cloudforge.contracts.models import CompiledArtifacts, CompilerConfig, Phase1Artifacts
 
 _ADAPTERS: tuple[Adapter, ...] = (
@@ -56,7 +60,11 @@ def resolve_adapter(framework: str) -> Adapter:
 
 def _python_install(manager: str) -> str:
     if manager == "uv":
-        return "pip install --no-cache-dir uv && uv sync --frozen --no-dev"
+        # uv lives outside the virtualenv: `uv sync` removes what the lock omits.
+        return (
+            "/usr/local/bin/python -m pip install --no-cache-dir uv && "
+            "/usr/local/bin/uv sync --frozen --no-dev"
+        )
     if manager == "poetry":
         return (
             "pip install --no-cache-dir poetry && "
@@ -68,17 +76,58 @@ def _python_install(manager: str) -> str:
     return "pip install --no-cache-dir -r requirements.txt"
 
 
-def _node_install(manager: str) -> str:
+def _server_install(server: str, manager: str, root: Path | None) -> str | None:
+    """Install the web server when the repository doesn't list it itself."""
+
+    if root is not None and server in direct_dependencies(root) | locked_dependencies(root):
+        return None
+    if manager == "uv":
+        # A virtualenv synced by uv has no pip of its own.
+        return (
+            "/usr/local/bin/python -m pip --python /opt/venv/bin/python "
+            f"install --no-cache-dir {server}"
+        )
+    return f"pip install --no-cache-dir {server}"
+
+
+def _node_install(manager: str, root: Path | None = None) -> str:
     if manager == "pnpm":
         return "corepack enable && pnpm install --frozen-lockfile"
     if manager == "yarn":
         return "corepack enable && yarn install --frozen-lockfile"
     if manager == "npm":
-        return "npm ci"
+        locked = root is None or any(
+            (root / name).is_file() for name in ("package-lock.json", "npm-shrinkwrap.json")
+        )
+        # `npm ci` refuses to run without a lockfile.
+        return "npm ci" if locked else "npm install --no-audit --no-fund"
     return "npm install --omit=dev --no-audit --no-fund"
 
 
-def _node_build(manager: str) -> str:
+def _node_dependencies(root: Path | None) -> set[str]:
+    package = _package_json(root)
+    names: set[str] = set()
+    for section in ("dependencies", "devDependencies"):
+        if isinstance(package.get(section), dict):
+            names.update(package[section])
+    return names
+
+
+def _package_json(root: Path | None) -> dict[str, Any]:
+    try:
+        value = json.loads((root / "package.json").read_text("utf-8-sig")) if root else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _node_build(manager: str, root: Path | None = None) -> str | None:
+    """The build command, or None when package.json has no build script."""
+
+    if root is not None and (root / "package.json").is_file():
+        scripts = _package_json(root).get("scripts")
+        if not isinstance(scripts, dict) or not scripts.get("build"):
+            return None
     if manager == "pnpm":
         return "pnpm run build"
     if manager == "yarn":
@@ -86,19 +135,57 @@ def _node_build(manager: str) -> str:
     return "npm run build"
 
 
-def _python_version(root: Path) -> str:
-    import re
+_PYTHON_IMAGES = ("3.12", "3.13", "3.11", "3.10", "3.14", "3.9")
 
-    text = ""
-    for name in ("pyproject.toml", "runtime.txt"):
+
+def _version_tuple(text: str) -> tuple[int, int]:
+    major, minor = text.split(".")[:2]
+    return int(major), int(minor)
+
+
+def _satisfies(version: str, constraint: str) -> bool:
+    current = _version_tuple(version)
+    for operator, value in re.findall(r"(>=|<=|==|~=|!=|>|<|\^|~)?\s*(\d+(?:\.\d+)+)", constraint):
+        wanted = _version_tuple(value)
+        # `<3.13.5` and `>3.12.1` still allow later or earlier patches of that minor.
+        patched = len(value.split(".")) > 2
+        allowed = {
+            ">=": current >= wanted,
+            ">": current > wanted or (patched and current == wanted),
+            "<=": current <= wanted,
+            "<": current < wanted or (patched and current == wanted),
+            "!=": patched or current != wanted,
+            "^": current >= wanted and current[0] == wanted[0],
+            "~=": current >= wanted and current[0] == wanted[0]
+            if not patched
+            else current == wanted,
+        }.get(operator, current == wanted)
+        if not allowed:
+            return False
+    return True
+
+
+def _python_version(root: Path) -> str:
+    """An exact pin when there is one, else the newest-tested version allowed."""
+
+    def read(name: str) -> str:
         path = root / name
-        if path.is_file():
-            text += path.read_text(encoding="utf-8-sig", errors="ignore")
-    match = re.search(r"(?:requires-python|python-version)\s*=\s*[\"']?[^\d]*(\d+\.\d+)", text)
+        return path.read_text(encoding="utf-8-sig", errors="ignore") if path.is_file() else ""
+
+    pinned = re.match(r"\s*(?:python-)?(\d+\.\d+)", read(".python-version")) or re.search(
+        r"python-(\d+\.\d+)", read("runtime.txt")
+    )
+    if pinned:
+        return pinned.group(1)
+    text = read("pyproject.toml")
+    match = re.search(r"^\s*requires-python\s*=\s*[\"']([^\"']+)", text, re.M) or re.search(
+        r"^\s*python\s*=\s*[\"']([^\"']+)", text, re.M
+    )
     if match:
-        return match.group(1)
-    match = re.search(r"python-(\d+\.\d+)", text)
-    return match.group(1) if match else "3.12"
+        return next(
+            (item for item in _PYTHON_IMAGES if _satisfies(item, match.group(1))), "3.12"
+        )
+    return "3.12"
 
 
 def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPlan:
@@ -115,18 +202,23 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
         "native_addons": config.native_addons,
         "base_image": config.base_image,
         "build_command": config.build_command,
+        "python_path": None if config.python_path == "." else f"/app/{config.python_path}",
+        "server_install": None,
     }
 
     if framework == "spa":
         template = "Dockerfile.spa.j2"
         build_command = config.build_command
         if build_command is None and config.manager in {"npm", "pnpm", "yarn"}:
-            build_command = _node_build(config.manager)
+            build_command = _node_build(config.manager, repo_path)
+        # Create React App writes to build/; Vite and most others write to dist/.
+        output_dir = "build" if "react-scripts" in _node_dependencies(repo_path) else "dist"
         context.update(
             {
                 "cmd": [],
-                "install_command": _node_install(config.manager),
-                "build_command": build_command,
+                "output_dir": output_dir,
+                "install_command": _node_install(config.manager, repo_path),
+                "build_command": build_command or "npm run build",
                 "base_image": config.base_image
                 or ("node:22-slim" if config.native_addons else "node:22-alpine"),
             }
@@ -135,11 +227,11 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
         template = adapter.build.template_name or "Dockerfile.express.j2"
         build_command = config.build_command
         if build_command is None and config.manager in {"npm", "pnpm", "yarn"}:
-            build_command = _node_build(config.manager)
+            build_command = _node_build(config.manager, repo_path)
         context.update(
             {
                 "cmd": ["node", config.runtime_entrypoint or config.entrypoint],
-                "install_command": _node_install(config.manager),
+                "install_command": _node_install(config.manager, repo_path),
                 "build_command": build_command,
                 "base_image": config.base_image
                 or ("node:22-slim" if config.native_addons else "node:22-alpine"),
@@ -153,6 +245,7 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
             {
                 "cmd": ["gunicorn", wsgi, "--bind", f"0.0.0.0:{port}", "--workers", "1"],
                 "entrypoint": wsgi,
+                "server_install": _server_install("gunicorn", config.manager, repo_path),
                 "install_command": _python_install(config.manager),
                 "python_version": _python_version(repo_path or Path(".")),
             }
@@ -167,8 +260,9 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
                     f"0.0.0.0:{port}",
                     "--workers",
                     "1",
-                    config.entrypoint,
+                    f"{config.entrypoint}()" if config.entrypoint_factory else config.entrypoint,
                 ],
+                "server_install": _server_install("gunicorn", config.manager, repo_path),
                 "install_command": _python_install(config.manager),
                 "python_version": _python_version(repo_path or Path(".")),
             }
@@ -193,7 +287,8 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
         template = "Dockerfile.go.j2"
         context.update(
             {
-                "cmd": ["/app"],
+                "cmd": ["/app/server"],
+                "go_package": go_main_package(repo_path or Path(".")),
                 "go_version": go_version(repo_path or Path(".")),
                 "server_port": port,
             }
@@ -203,8 +298,8 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
         context.update(
             {
                 "cmd": ["npx", "next", "start", "-p", str(port)],
-                "install_command": _node_install(config.manager),
-                "build_command": "npm run build",
+                "install_command": _node_install(config.manager, repo_path),
+                "build_command": _node_build(config.manager, repo_path) or "npx next build",
                 "base_image": config.base_image or "node:22-slim",
                 "buildpacks": adapter.build.buildpacks,
                 "builder": "paketobuildpacks/builder-jammy-base",
@@ -234,6 +329,7 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
                 "cmd": [
                     "uvicorn",
                     config.entrypoint,
+                    *(["--factory"] if config.entrypoint_factory else []),
                     "--host",
                     "0.0.0.0",
                     "--port",
@@ -242,6 +338,7 @@ def build_plan(config: CompilerConfig, repo_path: Path | None = None) -> BuildPl
                     "1",
                     "--no-access-log",
                 ],
+                "server_install": _server_install("uvicorn", config.manager, repo_path),
                 "install_command": _python_install(config.manager),
                 "python_version": _python_version(repo_path or Path(".")),
             }

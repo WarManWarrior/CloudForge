@@ -319,6 +319,7 @@ def _edge_module(config: CompilerConfig) -> dict[str, str]:
           rule {
             id     = "expire-logs"
             status = "Enabled"
+            filter {}
             expiration {
               days = 365
             }

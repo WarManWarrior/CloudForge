@@ -56,6 +56,7 @@ export interface CompatibilityReport {
   support_tier?: SupportTier;
   diagnostic_code?: string;
   diagnostic_message?: string;
+  startup_warnings?: string[];
   manager?: string;
   native_addons?: string[];
   port?: number | null;

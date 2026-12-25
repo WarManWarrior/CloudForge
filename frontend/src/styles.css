@@ -216,6 +216,7 @@ main:focus { outline: none; }
 }
 .notice > svg { flex: 0 0 auto; margin-top: 1px; }
 .notice p { margin: 4px 0 0; }
+.notice ul { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 .notice-warning { color: var(--amber); background: var(--amber-soft); border-color: var(--amber-line); }
 .notice-success { color: var(--link); background: var(--link-soft); border-color: var(--link-line); }
 .notice-danger { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import subprocess
@@ -100,7 +101,8 @@ def test_pat_is_passed_only_through_ephemeral_git_config(
     env = kwargs["env"]
     assert env["GIT_CONFIG_COUNT"] == "1"
     assert env["GIT_CONFIG_KEY_0"] == "http.extraHeader"
-    assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Bearer {pat}"
+    token = base64.b64encode(f"x-access-token:{pat}".encode()).decode()
+    assert env["GIT_CONFIG_VALUE_0"] == f"Authorization: Basic {token}"
     assert env["GIT_CONFIG_VALUE_0"] != "Authorization: Bearer inherited"
 
 

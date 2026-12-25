@@ -10,6 +10,9 @@ RUN apt-get update \
 RUN {{ install_command }}
 {% if build_command %}
 RUN {{ build_command }}
+{% if manager == "npm" %}
+RUN npm prune --omit=dev
+{% endif %}
 {% endif %}
 
 FROM {{ base_image }} AS runtime
@@ -17,13 +20,7 @@ FROM {{ base_image }} AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT={{ port | int }}
-{% if build_command %}
-COPY --from=builder /build/node_modules ./node_modules
-COPY --from=builder /build/dist ./dist
-COPY --from=builder /build/package.json ./package.json
-{% else %}
 COPY --from=builder /build/ ./
-{% endif %}
 
 USER 1000
 EXPOSE {{ port | int }}

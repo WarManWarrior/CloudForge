@@ -102,6 +102,7 @@ def test_pr_creation_bucket_returns_429_after_burst(tmp_path: Path) -> None:
     user_id = _login(client)
     run = _project_and_run(db, user_id)
     headers = _csrf(client)
+    db.add_artifact(run["id"], user_id, "Dockerfile", "FROM x\n", "0" * 64, "text/plain")
     payload = {"github_pat": "p" * 20, "title": "CloudForge PR"}
     assert (
         client.post(f"/api/runs/{run['id']}/pr", json=payload, headers=headers).status_code
