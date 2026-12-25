@@ -42,6 +42,7 @@ export function RoutesPage() {
 
   if (projectQuery.isLoading || runsQuery.isLoading) return <LoadingState />;
   if (projectQuery.isError) return <ErrorState error={projectQuery.error} />;
+  if (runsQuery.isError) return <ErrorState error={runsQuery.error} />;
   const project = projectQuery.data!;
   const intelligence = intelligenceQuery.data;
   const routes = intelligence?.routes ?? [];
@@ -97,8 +98,8 @@ export function RoutesPage() {
         <Card>
           <EmptyState
             title="No pipeline run yet"
-            description="Start a run from Projects to populate Stage 1 route scores and Stage 3b calibration."
-            action={<Link className="button button-primary" to="/projects"><ArrowLeft size={15} /> Projects</Link>}
+            description="Start a run from the project overview to populate Stage 1 route scores and Stage 3b calibration."
+            action={<Link className="button button-primary" to={`/projects/${projectId}`}><ArrowLeft size={15} /> Project overview</Link>}
           />
         </Card>
       ) : intelligenceQuery.isLoading ? (

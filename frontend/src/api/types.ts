@@ -335,6 +335,8 @@ export interface PreflightSummary {
   desired_count: number;
   estimated_monthly_usd: number;
   estimated_monthly_cost_usd?: number;
+  max_tasks?: number | null;
+  estimated_monthly_max_usd?: number | null;
   starter_credit_usd: number;
   remaining_starter_credit_usd: number;
   within_starter_credits: boolean;

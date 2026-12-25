@@ -151,4 +151,34 @@ describe("Project workspace overview", () => {
     });
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("This project could not be loaded."));
   });
+
+  it("shows the latest run after a reload and does not tick a failed pipeline", async () => {
+    const failed: PipelineRun = { ...run, status: "failed", stage: "failed", error_id: "err-9" };
+    routes(async (input) => {
+      const path = String(input);
+      if (path === `/api/projects/${project.id}`) return jsonResponse(project);
+      if (path === `/api/projects/${project.id}/runs`) return jsonResponse([failed]);
+      if (path === `/api/runs/${run.id}`) return jsonResponse(failed);
+      return jsonResponse([]);
+    });
+    expect(await screen.findByText("Run needs attention")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("err-9");
+    expect(document.querySelectorAll(".next-step-done")).toHaveLength(0);
+    expect(screen.getByText("Tier 1 · native")).toBeInTheDocument();
+  });
+
+  it("closes the event stream once the server reports the run is done", async () => {
+    routes();
+    const listeners = new Map<string, () => void>();
+    const close = vi.fn();
+    vi.stubGlobal("EventSource", class {
+      onerror: (() => void) | null = null;
+      addEventListener(name: string, listener: () => void) { listeners.set(name, listener); }
+      close() { close(); }
+    });
+    await waitFor(() => expect(listeners.has("done")).toBe(true));
+    expect(close).not.toHaveBeenCalled();
+    listeners.get("done")!();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
 });

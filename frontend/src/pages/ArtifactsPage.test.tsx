@@ -210,4 +210,17 @@ describe("Artifact Studio", () => {
     });
     expect(await screen.findByText("No run artifacts yet")).toBeInTheDocument();
   });
+
+  it("makes pathless files that have no tab reachable", async () => {
+    const extra = { ...artifacts[0], id: "extra", name: "controller-config.env", path: "", content: "TAU=15" };
+    renderArtifacts(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") return jsonResponse(project);
+      if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
+      if (path === "/api/runs/run-1/artifacts") return jsonResponse([...artifacts, extra]);
+      return jsonResponse({}, 404);
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "controller-config.env" }));
+    expect(await screen.findByText("TAU=15")).toBeInTheDocument();
+  });
 });

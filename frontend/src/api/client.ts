@@ -50,17 +50,23 @@ function isSessionBearingPath(path: string): boolean {
   return !AUTH_PATHS.some((prefix) => path === prefix || path.startsWith(prefix));
 }
 
-let refreshPromise: Promise<boolean> | null = null;
+type RefreshResult = "refreshed" | "expired" | "unavailable";
 
-async function refreshSession(): Promise<boolean> {
+let refreshPromise: Promise<RefreshResult> | null = null;
+
+async function refreshSession(): Promise<RefreshResult> {
   if (!refreshPromise) {
     refreshPromise = fetch("/api/auth/refresh", {
       method: "POST",
       credentials: "include",
       redirect: "error",
     })
-      .then((response) => response.ok)
-      .catch(() => false)
+      .then((response): RefreshResult => {
+        if (response.ok) return "refreshed";
+        // Rate limits and server faults say nothing about the session itself.
+        return response.status === 429 || response.status >= 500 ? "unavailable" : "expired";
+      })
+      .catch((): RefreshResult => "unavailable")
       .finally(() => {
         refreshPromise = null;
       });
@@ -106,9 +112,9 @@ export async function apiFetch<T>(
   let response = await perform();
   if (response.status === 401 && isSessionBearingPath(path)) {
     const refreshed = await refreshSession();
-    if (refreshed) {
+    if (refreshed === "refreshed") {
       response = await perform();
-    } else {
+    } else if (refreshed === "expired") {
       window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
     }
   }
@@ -223,6 +229,8 @@ export const api = {
       cpu?: number;
       memory?: number;
       desired_count?: number;
+      max_tasks?: number;
+      aws_account_id?: string;
       container_port?: number;
       health_check_path?: string;
     },

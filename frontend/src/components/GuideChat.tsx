@@ -33,7 +33,7 @@ export function GuideChat() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState("");
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [session, setSession] = useState<{ id: string; projectId: string } | null>(null);
   const [messages, setMessages] = useState<VisibleMessage[]>([]);
   const [error, setError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -50,16 +50,17 @@ export function GuideChat() {
     enabled: open && !projectId,
     staleTime: 30_000,
   });
-  const projectForSession = projectId ?? projectsQuery.data?.[0]?.id;
+  const projectForSession = projectId ?? session?.projectId ?? projectsQuery.data?.[0]?.id;
   const searchParams = new URLSearchParams(location.search);
   const sendMutation = useMutation({
     mutationFn: async (text: string) => {
-      let activeSession = sessionId;
+      // The server binds each session to one project and rejects context from another.
+      let activeSession = session?.projectId === projectForSession ? session?.id : undefined;
       if (!activeSession) {
         if (!projectForSession) throw new Error("Open a project to start a guided conversation.");
-        const session = await api.createChatSession(projectForSession);
-        activeSession = session.id;
-        setSessionId(session.id);
+        const created = await api.createChatSession(projectForSession);
+        activeSession = created.id;
+        setSession({ id: created.id, projectId: projectForSession });
       }
       const context: { page: string; project_id?: string; run_id?: string } = {
         page: location.pathname,
@@ -70,19 +71,24 @@ export function GuideChat() {
       if (runId) context.run_id = runId;
       return api.sendChat(activeSession, text, context);
     },
-    onSuccess: (reply, text) => {
+    onSuccess: (reply) => {
       setError(null);
       setMessages((current) => [
-        ...current.filter(
-          (item, index) =>
-            !(index === current.length - 1 && item.role === "user" && item.content === text),
-        ),
+        ...current,
         { id: crypto.randomUUID(), role: "assistant", content: reply.reply, reply },
       ]);
       setMessage("");
     },
     onError: (cause) => setError(cause instanceof Error ? cause.message : "The Guide is unavailable."),
   });
+
+  useEffect(() => {
+    if (projectId && session && session.projectId !== projectId) {
+      setSession(null);
+      setMessages([]);
+      setError(null);
+    }
+  }, [projectId, session]);
 
   useEffect(() => {
     const list = listRef.current;

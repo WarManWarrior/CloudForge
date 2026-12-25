@@ -34,6 +34,7 @@ import type {
   DeploymentMode,
   DeploymentScalingEvent,
   DeploymentStatus,
+  PreflightSummary,
   ValidationCheck,
 } from "../api/types";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -63,6 +64,7 @@ export function DeployPage() {
   const [healthPath, setHealthPath] = useState("/health");
   const [envRows, setEnvRows] = useState<EnvRow[]>([emptyRow()]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [confirmLive, setConfirmLive] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState("main.tf");
   const [confirm, setConfirm] = useState<{ kind: "destroy" | "delete"; deployment: Deployment } | null>(null);
@@ -115,15 +117,27 @@ export function DeployPage() {
     setContainerPort(detectedPort);
   }, [detectedPort]);
 
+  const detectedHealthPath =
+    projectQuery.data?.health_path_override ||
+    projectQuery.data?.support_diagnostics?.health_path ||
+    "/health";
+  useEffect(() => {
+    setHealthPath(detectedHealthPath);
+  }, [detectedHealthPath]);
+
+  const costMaxTasks = autoscalingEnabled ? maxTasks : undefined;
+
   const preflight = useQuery({
-    queryKey: ["deployment-preflight", projectId, desiredCount, containerPort, deferredHealth],
+    queryKey: ["deployment-preflight", projectId, accountId, desiredCount, costMaxTasks, containerPort, deferredHealth],
     queryFn: () =>
       api.deploymentPreflight(projectId, {
+        aws_account_id: accountId || undefined,
         desired_count: desiredCount,
+        max_tasks: costMaxTasks,
         container_port: containerPort,
         health_check_path: deferredHealth || "/health",
       }),
-    enabled: Boolean(projectId),
+    enabled: Boolean(projectId) && !accountsQuery.isLoading && (Boolean(accountId) || verifiedAccounts.length === 0),
     staleTime: 10_000,
     retry: false,
   });
@@ -148,6 +162,7 @@ export function DeployPage() {
         health_check_path: healthPath,
         env_vars: envObject(envRows).value ?? {},
       }),
+    onSettled: () => setConfirmLive(false),
     onSuccess: async (deployment) => {
       await queryClient.invalidateQueries({ queryKey: ["deployments", projectId] });
       setSelectedId(deployment.id);
@@ -211,6 +226,10 @@ export function DeployPage() {
       setFormError(env.error);
       return;
     }
+    if (mode === "live") {
+      setConfirmLive(true);
+      return;
+    }
     createDeployment.mutate();
   }
 
@@ -224,6 +243,7 @@ export function DeployPage() {
   }
   const project = projectQuery.data!;
   const env = envObject(envRows);
+  const targetAccount = verifiedAccounts.find((account) => account.id === accountId);
 
   return (
     <div className="page-stack deploy-page">
@@ -463,6 +483,17 @@ export function DeployPage() {
       ) : null}
 
       <ConfirmDialog
+        open={confirmLive}
+        title="Create these resources in AWS?"
+        description={`CloudForge will create billable resources in ${targetAccount?.label ?? "your AWS account"} (${targetAccount?.aws_account_id ?? "account ID unknown"}), region ${targetAccount?.region ?? "unknown"}. ${costSentence(preflight.data)} Charges continue until you tear the deployment down.`}
+        confirmLabel="Create resources"
+        busy={createDeployment.isPending}
+        destructive={false}
+        onClose={() => setConfirmLive(false)}
+        onConfirm={() => createDeployment.mutate()}
+      />
+
+      <ConfirmDialog
         open={confirm?.kind === "destroy"}
         title="Tear down this live deployment?"
         description="CloudForge will assume your role and run terraform destroy. The public URL will stop serving, and the ECS service, ALB, ECR repository, logs, and security groups will be removed."
@@ -525,6 +556,7 @@ function AutoscalerPanel({ deployment }: { deployment: Deployment }) {
   const nextMax = draftMax ?? maxTasks;
   const latest: DeploymentScalingEvent | null = data?.latest ?? null;
   const events = data?.events ?? [];
+  const currentTasks = latestTaskCount(events, deployment.desired_count);
   const status = !live ? "Dry Run" : enabled ? "Active" : "Paused";
 
   return (
@@ -544,7 +576,7 @@ function AutoscalerPanel({ deployment }: { deployment: Deployment }) {
       ) : null}
 
       <div className="autoscaler-summary">
-        <div><small>Current tasks</small><strong>{deployment.desired_count}</strong></div>
+        <div><small>Current tasks</small><strong>{currentTasks}</strong></div>
         <div><small>Bounds</small><strong>{minTasks}–{maxTasks}</strong></div>
         <div><small>Interval</small><strong>{data?.interval_sec ?? 60}s</strong></div>
         <div><small>Last action</small><strong>{latest ? latest.action.replace("_", " ") : "—"}</strong></div>
@@ -622,7 +654,23 @@ function AutoscalerPanel({ deployment }: { deployment: Deployment }) {
   );
 }
 
-function envObject(rows: EnvRow[]): { value?: Record<string, string>; error?: string } {  const value: Record<string, string> = {};
+/** Error events carry the configured count, not an observation, so skip them. */
+function latestTaskCount(events: DeploymentScalingEvent[], fallback: number): number {
+  const observed = events.find((event) => event.action !== "error");
+  if (!observed) return fallback;
+  return observed.action === "hold" ? observed.previous_tasks : observed.desired_tasks;
+}
+
+function costSentence(summary: PreflightSummary | undefined): string {
+  if (!summary) return "The cost estimate is unavailable right now.";
+  const base = `Estimated cost is ${money(summary.estimated_monthly_usd)} a month`;
+  return summary.estimated_monthly_max_usd
+    ? `${base}, up to ${money(summary.estimated_monthly_max_usd)} if autoscaling holds ${summary.max_tasks} tasks.`
+    : `${base}.`;
+}
+
+function envObject(rows: EnvRow[]): { value?: Record<string, string>; error?: string } {
+  const value: Record<string, string> = {};
   for (const row of rows) {
     const key = row.key.trim();
     if (!key && !row.value) continue;
@@ -644,7 +692,7 @@ function PreflightPanel({ query }: { query: ReturnType<typeof useQuery> }) {
     return <div className="notice notice-warning" role="status">Preflight preview is unavailable. The deployment gate will still run server-side.</div>;
   }
   if (!query.data) return null;
-  const data = query.data as import("../api/types").PreflightSummary;
+  const data = query.data as PreflightSummary;
   return (
     <section className="card preflight-card" aria-labelledby="preflight-title">
       <header className="studio-head">
@@ -658,6 +706,9 @@ function PreflightPanel({ query }: { query: ReturnType<typeof useQuery> }) {
           <span className="preflight-icon"><CircleDollarSign size={19} /></span>
           <small>Estimated monthly</small>
           <strong>{money(data.estimated_monthly_usd)}</strong>
+          {data.estimated_monthly_max_usd ? (
+            <span>Up to {money(data.estimated_monthly_max_usd)} at {data.max_tasks} tasks</span>
+          ) : null}
           <span>{money(data.remaining_starter_credit_usd)} left of {money(data.starter_credit_usd)}</span>
           <div className="credit-track"><span style={{ width: `${Math.min(100, (data.estimated_monthly_usd / Math.max(1, data.starter_credit_usd)) * 100)}%` }} /></div>
         </div>
@@ -745,7 +796,7 @@ function DeploymentInspector({
         <div className="card deploy-gates-card">
           <header className="studio-head">
             <div><p className="eyebrow">Validation gate</p><h2>Deterministic IaC checks</h2></div>
-            <StatusBadge tone={validation?.status === "failed" ? "danger" : "success"}>
+            <StatusBadge tone={validation?.status === "failed" ? "danger" : validation?.status === "passed" ? "success" : "neutral"}>
               {validation?.status ?? "pending"}
             </StatusBadge>
           </header>

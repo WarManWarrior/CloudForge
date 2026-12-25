@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Circle, LoaderCircle, Radio } from "lucide-react";
 import { api } from "../api/client";
 import type { RunEvent } from "../api/types";
@@ -13,6 +13,7 @@ const stages = [
 ];
 
 export function RunProgress({ runId }: { runId: string }) {
+  const queryClient = useQueryClient();
   const [events, setEvents] = useState<RunEvent[]>([]);
   const runQuery = useQuery({
     queryKey: ["run", runId],
@@ -41,12 +42,29 @@ export function RunProgress({ runId }: { runId: string }) {
       }
     };
     stream.addEventListener("progress", handle as EventListener);
+    // Without this, EventSource treats the finished stream as a drop and reconnects forever.
+    stream.addEventListener("done", () => {
+      stream.close();
+      void runQuery.refetch();
+    });
     stream.onerror = () => {
       // EventSource reconnects automatically; the query keeps the view current if it cannot.
       void runQuery.refetch();
     };
     return () => stream.close();
   }, [runId, runQuery.refetch]);
+
+  const status = runQuery.data?.status;
+  const projectId = runQuery.data?.project_id;
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (!status) return;
+    const active = !["completed", "failed"].includes(status);
+    if (wasActive.current && !active) {
+      void queryClient.invalidateQueries({ queryKey: ["project-runs", projectId] });
+    }
+    wasActive.current = active;
+  }, [status, projectId, queryClient]);
 
   const currentStage = runQuery.data?.stage ?? events.at(-1)?.stage ?? "queued";
   const completed = runQuery.data?.status === "completed";

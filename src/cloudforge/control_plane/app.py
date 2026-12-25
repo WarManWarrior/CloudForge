@@ -1236,6 +1236,8 @@ def create_app(
         cpu: int | None = Query(default=None, ge=256, le=16384),
         memory: int | None = Query(default=None, ge=512, le=122880),
         desired_count: int = Query(default=1, ge=1, le=10),
+        max_tasks: int | None = Query(default=None, ge=1, le=10),
+        aws_account_id: str | None = Query(default=None, max_length=128),
         container_port: int | None = Query(default=None, ge=1, le=65535),
         health_check_path: str = Query(default="/health", min_length=1, max_length=200),
     ) -> dict[str, Any]:
@@ -1256,11 +1258,18 @@ def create_app(
             iac_config = json.loads(project.get("iac_config_json") or "{}")
         except json.JSONDecodeError:
             iac_config = {}
+        # A deployment always runs in the account's region, so preview that one.
+        region = iac_config.get("aws_region", "us-east-1")
+        if aws_account_id is not None:
+            account = database.get_aws_account(aws_account_id, user["id"])
+            if account is None:
+                raise HTTPException(status_code=404, detail="AWS account not found")
+            region = account["region"]
         bundle = compile_terraform_bundle(
             project_name=project["name"],
             project_id=project["id"],
             deployment_id=deployment_id or project["id"],
-            aws_region=iac_config.get("aws_region", "us-east-1"),
+            aws_region=region,
             cpu=resolved_cpu,
             memory=resolved_memory,
             desired_count=desired_count,
@@ -1269,7 +1278,9 @@ def create_app(
             environment=iac_config.get("environment", "prod"),
         )
         return build_preflight_summary(
-            bundle, starter_credit_usd=settings.deploy_starter_credits_usd
+            bundle,
+            starter_credit_usd=settings.deploy_starter_credits_usd,
+            max_tasks=max_tasks,
         ).as_dict()
 
     @app.post(

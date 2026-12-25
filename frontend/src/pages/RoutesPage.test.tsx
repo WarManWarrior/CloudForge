@@ -147,4 +147,15 @@ describe("Route intelligence", () => {
     );
     expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
   });
+
+  it("reports a failed run list instead of claiming there are no runs", async () => {
+    renderRoutes(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") return jsonResponse(project);
+      if (path === "/api/projects/p-1/runs") return jsonResponse({ detail: "Too Many Requests" }, 429);
+      return jsonResponse({}, 404);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Too Many Requests");
+    expect(screen.queryByText("No pipeline run yet")).not.toBeInTheDocument();
+  });
 });

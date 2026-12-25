@@ -38,6 +38,8 @@ const artifactGroups = [
   { label: "Validation", prefix: "validation/" },
 ] as const;
 
+const tabNames = new Set<string>(artifactTabs.map(([name]) => name));
+
 function groupFor(name: string, path: string): string {
   for (const group of artifactGroups) {
     if ("prefix" in group && group.prefix && path.startsWith(group.prefix)) return group.label;
@@ -88,8 +90,9 @@ export function ArtifactsPage() {
   const groupedArtifacts = useMemo(() => {
     const groups = new Map<string, typeof artifactQuery.data>();
     for (const item of artifactQuery.data ?? []) {
-      if (!item.path) continue;
-      const label = groupFor(item.name, item.path);
+      // Pathless files already in the tab list are reachable there; list the rest here.
+      if (!item.path && tabNames.has(item.name)) continue;
+      const label = groupFor(item.name, item.path ?? "");
       const existing = groups.get(label) ?? [];
       existing.push(item);
       groups.set(label, existing);
@@ -111,6 +114,7 @@ export function ArtifactsPage() {
   }, [prResult]);
   if (projectQuery.isLoading || runsQuery.isLoading) return <LoadingState />;
   if (projectQuery.isError) return <ErrorState error={projectQuery.error} />;
+  if (runsQuery.isError) return <ErrorState error={runsQuery.error} />;
   const project = projectQuery.data!;
 
   async function copyArtifact() {
@@ -255,7 +259,7 @@ export function ArtifactsPage() {
                       className={`artifact-tree-file${tab === item.name ? " artifact-tree-file-active" : ""}`}
                       onClick={() => setTab(item.name)}
                     >
-                      {item.path ?? item.name}
+                      {item.path || item.name}
                     </button>
                   ))}
                 </div>

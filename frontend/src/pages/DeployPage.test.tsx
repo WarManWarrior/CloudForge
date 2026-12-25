@@ -129,12 +129,14 @@ function setupDeploy({
   accounts = [awsAccount],
   initialDeployments = [] as Deployment[],
   failPreflight = false,
+  preflightOverride,
   projectOverride,
   autoscalingOverride,
 }: {
   accounts?: AwsAccount[];
   initialDeployments?: Deployment[];
   failPreflight?: boolean;
+  preflightOverride?: Partial<PreflightSummary>;
   projectOverride?: Project;
   autoscalingOverride?: Partial<DeploymentAutoscaling>;
 } = {}) {
@@ -161,7 +163,7 @@ function setupDeploy({
     if (path === "/api/aws/accounts") return jsonResponse(accounts);
     if (path.startsWith(`/api/projects/${project.id}/deployments/preflight`)) {
       if (failPreflight) return jsonResponse({ detail: "preflight unavailable" }, 503);
-      return jsonResponse(preflight);
+      return jsonResponse({ ...preflight, ...preflightOverride });
     }
     if (path === `/api/projects/${project.id}/deployments` && method === "GET") {
       return jsonResponse(deployments);
@@ -429,5 +431,74 @@ describe("Deploy Studio", () => {
     setupDeploy({ failPreflight: true });
     expect(await screen.findByText(/Preflight preview is unavailable/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Run preflight/i })).toBeEnabled();
+  });
+
+  it("asks before a live deployment and names the account, region, and cost", async () => {
+    const { calls } = setupDeploy({
+      preflightOverride: { max_tasks: 4, estimated_monthly_max_usd: 73.46 },
+    });
+    expect(await screen.findByText(/Up to \$73\.46 at 4 tasks/)).toBeInTheDocument();
+    expect(
+      calls.some((call) => call.path.includes("aws_account_id=aws-1") && call.path.includes("max_tasks=4")),
+    ).toBe(true);
+    const posted = () =>
+      calls.some((call) => call.method === "POST" && call.path.endsWith("/deployments"));
+
+    await userEvent.selectOptions(screen.getAllByRole("combobox")[1], "live");
+    await userEvent.click(screen.getByRole("button", { name: /Deploy live/i }));
+    const dialog = screen.getByRole("dialog", { name: /Create these resources in AWS/i });
+    expect(dialog).toHaveTextContent("123456789012");
+    expect(dialog).toHaveTextContent("ap-southeast-2");
+    expect(dialog).toHaveTextContent("up to $73.46 if autoscaling holds 4 tasks");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(posted()).toBe(false);
+
+    await userEvent.click(screen.getByRole("button", { name: /Deploy live/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Create resources" }));
+    await waitFor(() => expect(posted()).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("pre-fills the project's health check path", async () => {
+    setupDeploy({ projectOverride: { ...project, health_path_override: "/ready" } });
+    expect(await screen.findByDisplayValue("/ready")).toBeInTheDocument();
+  });
+
+  it("shows the task count from the last observation, not the starting count", async () => {
+    const live = makeDeployment({ mode: "live", status: "live" });
+    const base: DeploymentScalingEvent = {
+      id: "event-2",
+      deployment_id: live.id,
+      timestamp: "2026-12-09T10:00:00Z",
+      observed_cpu_pct: 82.5,
+      observed_mem_pct: 41.2,
+      observed_rps: 12.5,
+      forecast_load: 91.0,
+      previous_tasks: 1,
+      desired_tasks: 3,
+      action: "scale_out",
+      reason: "scale",
+    };
+    const failed: DeploymentScalingEvent = {
+      ...base,
+      id: "event-3",
+      action: "error",
+      previous_tasks: 1,
+      desired_tasks: 1,
+      reason: "throttled",
+    };
+    setupDeploy({
+      initialDeployments: [live],
+      autoscalingOverride: { latest: failed, events: [failed, base] },
+    });
+    const panel = await screen.findByRole("region", { name: "Holt + EWMA control loop" });
+    await waitFor(() =>
+      expect(within(panel).getByText("Current tasks").nextSibling).toHaveTextContent("3"),
+    );
+  });
+
+  it("does not show a pending validation gate as passed", async () => {
+    setupDeploy({ initialDeployments: [makeDeployment({ status: "queued", plan_summary: {} })] });
+    expect(await screen.findByText("pending", { selector: ".badge" })).toHaveClass("badge-neutral");
   });
 });

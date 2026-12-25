@@ -7,12 +7,14 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, SESSION_EXPIRED_EVENT } from "../api/client";
+import { ApiError, api, SESSION_EXPIRED_EVENT } from "../api/client";
 import type { RegisterInput, User } from "../api/types";
 
 interface AuthValue {
   user: User | null;
   loading: boolean;
+  /** The session could not be checked; the user may still be signed in. */
+  sessionUnavailable: boolean;
   researchUi: boolean;
   capabilitiesLoading: boolean;
   login: (identifier: string, password: string) => Promise<User>;
@@ -24,13 +26,21 @@ interface AuthValue {
 
 const AuthContext = createContext<AuthValue | null>(null);
 
+/** Only a client error other than a rate limit means there is no session. */
+function isSignedOut(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.status >= 400 && error.status < 500 && error.status !== 429;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const [researchUi, setResearchUi] = useState(false);
   const [capabilitiesUserId, setCapabilitiesUserId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
+    setSessionUnavailable(false);
     try {
       const current = await api.me();
       setUser(current);
@@ -42,11 +52,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const current = await api.me();
           setUser(current);
           return current;
-        } catch {
+        } catch (refreshError) {
+          setSessionUnavailable(!isSignedOut(refreshError));
           setUser(null);
           return null;
         }
       }
+      setSessionUnavailable(!isSignedOut(error));
       setUser(null);
       return null;
     }
@@ -115,8 +127,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const capabilitiesLoading = Boolean(user) && capabilitiesUserId !== user?.id;
   const value = useMemo(
-    () => ({ user, loading, researchUi, capabilitiesLoading, login, adminLogin, register, logout, reload }),
-    [user, loading, researchUi, capabilitiesLoading, login, adminLogin, register, logout, reload],
+    () => ({ user, loading, sessionUnavailable, researchUi, capabilitiesLoading, login, adminLogin, register, logout, reload }),
+    [user, loading, sessionUnavailable, researchUi, capabilitiesLoading, login, adminLogin, register, logout, reload],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

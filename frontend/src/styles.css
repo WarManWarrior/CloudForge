@@ -793,14 +793,14 @@ label small, .field-hint { color: var(--muted-2); font-size: 10px; line-height: 
   justify-content: center;
   gap: 7px;
   margin-top: 24px;
-  color: #fff;
+  color: var(--canvas);
   background: var(--ink);
   border-radius: 8px;
   font-size: 11px;
   font-weight: 700;
   transition: transform 150ms var(--ease-out), background-color 150ms ease;
 }
-.sidebar-new:hover { background: #27303a; }
+.sidebar-new:hover { background: var(--ink-soft); }
 .sidebar-new:active { transform: scale(0.97); }
 .nav-label { margin: 26px 9px 9px; color: var(--muted-2); font-size: 9px; font-weight: 760; letter-spacing: 0.15em; text-transform: uppercase; }
 .primary-nav { display: grid; gap: 3px; }
@@ -1257,10 +1257,10 @@ label small, .field-hint { color: var(--muted-2); font-size: 10px; line-height: 
 .admin-frame .notice { border-radius: 8px; }
 
 /* Guide chat -------------------------------------------------------- */
-.guide-launcher { position: fixed; z-index: 51; right: 22px; bottom: 20px; display: inline-flex; min-height: 44px; align-items: center; gap: 8px; padding: 0 15px; color: #fff; background: var(--ink); border: 1px solid var(--ink); border-radius: 99px; box-shadow: 0 10px 30px rgb(16 20 25 / 22%); cursor: pointer; font-size: 10.5px; font-weight: 700; transition: transform 150ms var(--ease-out), background-color 150ms ease; }
-.guide-launcher:hover { background: #29333d; }
+.guide-launcher { position: fixed; z-index: 51; right: 22px; bottom: 20px; display: inline-flex; min-height: 44px; align-items: center; gap: 8px; padding: 0 15px; color: var(--canvas); background: var(--ink); border: 1px solid var(--ink); border-radius: 99px; box-shadow: 0 10px 30px rgb(16 20 25 / 22%); cursor: pointer; font-size: 10.5px; font-weight: 700; transition: transform 150ms var(--ease-out), background-color 150ms ease; }
+.guide-launcher:hover { background: var(--ink-soft); }
 .guide-launcher:active { transform: scale(0.97); }
-.guide-launcher-open { background: #345047; border-color: #345047; }
+.guide-launcher-open, .guide-launcher-open:hover { color: #fff; background: #345047; border-color: #345047; }
 .guide-scrim { position: fixed; z-index: 49; inset: 0; background: rgb(16 20 25 / 18%); }
 .guide-panel { position: fixed; z-index: 50; right: 22px; bottom: 74px; display: flex; width: min(390px, calc(100vw - 28px)); height: min(560px, calc(100vh - 108px)); flex-direction: column; overflow: hidden; background: #121820; border: 1px solid #34414d; border-radius: 13px; box-shadow: 0 20px 60px rgb(0 0 0 / 55%); }
 .guide-header { display: flex; min-height: 60px; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; background: var(--surface-2); border-bottom: 1px solid var(--line); }
@@ -1274,7 +1274,7 @@ label small, .field-hint { color: var(--muted-2); font-size: 10px; line-height: 
 .guide-welcome p { margin: 8px 0; color: #c1ccd1; font-size: 10px; line-height: 1.6; }
 .guide-welcome small { color: var(--muted-2); font-size: 9px; }
 .guide-message { display: grid; max-width: 90%; gap: 6px; padding: 10px 11px; border-radius: 9px; }
-.guide-message-user { align-self: flex-end; color: #fff; background: var(--ink); border-bottom-right-radius: 3px; }
+.guide-message-user { align-self: flex-end; color: var(--canvas); background: var(--ink); border-bottom-right-radius: 3px; }
 .guide-message-assistant { align-self: flex-start; color: #d3ddda; background: #1a242c; border: 1px solid #2c3944; border-bottom-left-radius: 3px; }
 .guide-message > p { margin: 0; font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
 .guide-message-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding-top: 5px; border-top: 1px solid rgb(100 120 107 / 18%); }
@@ -1285,7 +1285,7 @@ label small, .field-hint { color: var(--muted-2); font-size: 10px; line-height: 
 .guide-pending { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 9px; }
 .guide-compose { display: flex; align-items: flex-end; gap: 8px; padding: 10px 11px 7px; border-top: 1px solid var(--line); }
 .guide-compose textarea { min-height: 43px; max-height: 105px; padding: 9px; font-size: 10px; }
-.send-button { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; color: #fff; background: var(--ink); border: 0; border-radius: 8px; cursor: pointer; }
+.send-button { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; color: var(--canvas); background: var(--ink); border: 0; border-radius: 8px; cursor: pointer; }
 .send-button:disabled { cursor: not-allowed; opacity: 0.45; }
 .guide-privacy { display: flex; align-items: center; justify-content: center; gap: 4px; margin: 0; padding: 0 10px 9px; color: var(--muted-2); font-size: 8px; }
 

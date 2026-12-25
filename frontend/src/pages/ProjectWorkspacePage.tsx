@@ -15,6 +15,7 @@ import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
 import { ProjectTabs } from "../components/ProjectTabs";
 import { RunProgress } from "../components/RunProgress";
+import { tierLabels } from "../components/TierBadge";
 import { StatusBadge } from "../components/ui";
 
 export function ProjectWorkspacePage() {
@@ -56,6 +57,8 @@ export function ProjectWorkspacePage() {
   }
   const project = projectQuery.data!;
   const latestRun = runsQuery.data?.[0];
+  const pipelineDone = latestRun?.status === "completed";
+  const shownRun = activeRun ?? latestRun?.id;
   const deployments = deploymentsQuery.data ?? [];
   const liveDeployments = deployments.filter((item) => item.status === "live");
   const verifiedAccounts = (accountsQuery.data ?? []).filter((item) => item.status === "verified");
@@ -93,11 +96,11 @@ export function ProjectWorkspacePage() {
 
       <ProjectTabs projectId={projectId} />
 
-      {activeRun ? <RunProgress runId={activeRun} /> : null}
+      {shownRun ? <RunProgress key={shownRun} runId={shownRun} /> : null}
 
       <section className="project-kpi-grid" aria-label="Project summary">
-        <ProjectKpi icon={<ServerCog size={17} />} label="Framework" value={project.framework ?? "Needs review"} hint={`Tier ${project.support_tier?.replace("tier", "") ?? "1"}`} />
-        <ProjectKpi icon={<Route size={17} />} label="Latest pipeline" value={latestRun?.status ?? "Not run"} hint={latestRun ? latestRun.stage.replaceAll("_", " ") : "Start a pipeline to populate routes"} />
+        <ProjectKpi icon={<ServerCog size={17} />} label="Framework" value={project.framework ?? "Needs review"} hint={tierLabels[project.support_tier ?? "tier1_native"]} />
+        <ProjectKpi icon={<Route size={17} />} label="Latest pipeline" value={runsQuery.isError ? "Unavailable" : latestRun?.status ?? "Not run"} hint={runsQuery.isError ? "Runs could not be loaded. Try again shortly." : latestRun ? latestRun.stage.replaceAll("_", " ") : "Start a pipeline to populate routes"} />
         <ProjectKpi icon={<Rocket size={17} />} label="Deployments" value={String(deployments.length)} hint={`${liveDeployments.length} live on AWS`} />
         <ProjectKpi icon={<CloudCog size={17} />} label="AWS accounts" value={String(verifiedAccounts.length)} hint={verifiedAccounts.length ? "Verified for deployment" : "Connect an account first"} />
       </section>
@@ -119,8 +122,8 @@ export function ProjectWorkspacePage() {
                 <Link to="/aws">Open AWS connection studio <ArrowRight size={13} /></Link>
               </div>
             </li>
-            <li className={latestRun ? "next-step next-step-done" : "next-step"}>
-              <span className="next-index">{latestRun ? "✓" : "2"}</span>
+            <li className={pipelineDone ? "next-step next-step-done" : "next-step"}>
+              <span className="next-index">{pipelineDone ? "✓" : "2"}</span>
               <div>
                 <strong>Run the repository pipeline</strong>
                 <p>Route intelligence and calibration stay attached to every artifact.</p>

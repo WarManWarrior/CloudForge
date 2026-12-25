@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Suspense, lazy, type ReactNode } from "react";
+import { Suspense, lazy, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { Toaster } from "../components/toast";
 import { AuthProvider, useAuth } from "./auth";
@@ -25,6 +25,25 @@ function PageLoading({ label = "Loading workspace" }: { label?: string }) {
   return <LoadingState label={label} />;
 }
 
+function SessionUnavailable() {
+  const { reload } = useAuth();
+  const [retrying, setRetrying] = useState(false);
+  async function retry() {
+    setRetrying(true);
+    await reload();
+    setRetrying(false);
+  }
+  return (
+    <main className="empty-state" role="alert">
+      <h2>We couldn&apos;t check your session</h2>
+      <p>CloudForge is busy or unreachable right now. You haven&apos;t been signed out.</p>
+      <button className="button button-primary" type="button" onClick={() => void retry()} disabled={retrying}>
+        {retrying ? "Checking…" : "Try again"}
+      </button>
+    </main>
+  );
+}
+
 function PublicOnly({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) return <PageLoading label="Checking session" />;
@@ -32,16 +51,18 @@ function PublicOnly({ children }: { children: ReactNode }) {
 }
 
 function AuthGate() {
-  const { user, loading } = useAuth();
+  const { user, loading, sessionUnavailable } = useAuth();
   const location = useLocation();
   if (loading) return <PageLoading label="Restoring secure session" />;
+  if (!user && sessionUnavailable) return <SessionUnavailable />;
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   return <AppShell><Outlet /></AppShell>;
 }
 
 function AdminGate() {
-  const { user, loading } = useAuth();
+  const { user, loading, sessionUnavailable } = useAuth();
   if (loading) return <PageLoading label="Checking operator session" />;
+  if (!user && sessionUnavailable) return <SessionUnavailable />;
   if (!user || user.role !== "admin") return <Navigate to="/admin/login" replace />;
   return <AdminLayout><Outlet /></AdminLayout>;
 }
