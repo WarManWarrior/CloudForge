@@ -85,7 +85,7 @@ def _network_module(config: CompilerConfig) -> dict[str, str]:
 
         resource "aws_cloudwatch_log_group" "flow_logs" {
           name              = "/aws/vpc/${var.name_prefix}/flow-logs"
-          retention_in_days = 365
+          retention_in_days = var.flow_log_retention_days
           kms_key_id        = aws_kms_key.flow_logs.arn
         }
 
@@ -250,7 +250,7 @@ def _network_module(config: CompilerConfig) -> dict[str, str]:
         }
         variable "flow_log_retention_days" {
           type    = number
-          default = 30
+          default = 365
         }
         variable "tags" {
           type    = map(string)
@@ -942,9 +942,6 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
         variable "cluster_name" {
           type = string
         }
-        variable "vpc_id" {
-          type = string
-        }
         variable "private_subnet_ids" {
           type = list(string)
         }
@@ -1413,7 +1410,6 @@ def _environment_root(
           source              = "../../modules/compute"
           name_prefix         = var.name_prefix
           cluster_name        = var.cluster_name
-          vpc_id              = module.network.vpc_id
           private_subnet_ids  = module.network.private_subnet_ids
           node_instance_types = {node_sizes}
           node_max_size       = {node_max}
@@ -1510,6 +1506,7 @@ def _environment_root(
         f"infra/environments/{env}/variables.tf": variables,
         f"infra/environments/{env}/terraform.tfvars": tfvars,
         f"infra/environments/{env}/backend.tf": backend,
+        f"infra/environments/{env}/versions.tf": _VERSIONS,
     }
 
 

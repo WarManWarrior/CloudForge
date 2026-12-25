@@ -66,7 +66,7 @@ def test_deployment_subprocess_env_strips_cloudforge_secrets(monkeypatch) -> Non
     assert "CF_ADMISSION_TOKEN" not in env
 
 
-def test_production_runner_defaults_to_simulation_while_proxy_blocks_exec() -> None:
+def test_production_runner_defaults_to_real_with_isolated_sandbox_network() -> None:
     compose = yaml.safe_load(
         (REPO_ROOT / "deploy" / "aws" / "docker-compose.aws.yml").read_text(
             encoding="utf-8"
@@ -74,10 +74,21 @@ def test_production_runner_defaults_to_simulation_while_proxy_blocks_exec() -> N
     )
     services = compose["services"]
     assert services["docker-socket-proxy"]["environment"]["EXEC"] == "0"
+    assert services["docker-socket-proxy"]["environment"]["NETWORKS"] == "1"
     assert services["runner"]["environment"]["CLOUDFORGE_RUNNER_MODE"] == (
-        "${CLOUDFORGE_RUNNER_MODE:-simulation}"
+        "${CLOUDFORGE_RUNNER_MODE:-real}"
     )
+    assert services["runner"]["environment"]["CLOUDFORGE_SANDBOX_IN_NETWORK"] == "true"
+    assert services["runner"]["environment"]["HOME"] == (
+        "/var/lib/cloudforge/workspaces/.home"
+    )
+    assert services["runner"]["environment"]["TMPDIR"] == (
+        "/var/lib/cloudforge/workspaces/.tmp"
+    )
+    assert "cloudforge-sandbox-isolated" in services["runner"]["networks"]
+    assert compose["networks"]["cloudforge-sandbox-isolated"]["internal"] is True
     env_example = (REPO_ROOT / "deploy" / "aws" / ".env.example").read_text(
         encoding="utf-8"
     )
-    assert "CLOUDFORGE_RUNNER_MODE=simulation" in env_example
+    assert "CLOUDFORGE_RUNNER_MODE=real" in env_example
+    assert "CLOUDFORGE_SANDBOX_NETWORK=cloudforge-sandbox-isolated" in env_example

@@ -15,6 +15,11 @@ import urllib.request
 from pathlib import Path
 
 from cloudforge.contracts.models import CorpusRouteSpec, GateManifest, RawMeasurementRecord
+from cloudforge.sandbox.cgroups import (
+    read_container_cpu_stat,
+    read_container_mem_bytes,
+    verify_container_cgroup_v2,
+)
 
 DEFAULT_VUS = 2
 DEFAULT_REPETITIONS = 5
@@ -79,39 +84,15 @@ def _wait_for_health(port: int, probe_path: str = "/health", timeout_s: float = 
 
 
 def _verify_cgroup_v2(cid: str, env: dict[str, str]) -> list[str]:
-    out = _run(
-        [
-            "docker",
-            "exec",
-            cid,
-            "sh",
-            "-c",
-            "cat /sys/fs/cgroup/cgroup.controllers && "
-            "test -r /sys/fs/cgroup/cpu.stat && "
-            "test -r /sys/fs/cgroup/memory.current && "
-            "test -r /sys/fs/cgroup/memory.peak",
-        ],
-        env=env,
-    )
-    controllers = out.strip().split()
-    if "cpu" not in controllers or "memory" not in controllers:
-        raise RuntimeError(f"Required cgroup v2 controllers missing: {controllers}")
-    return controllers
+    return verify_container_cgroup_v2(cid, env)
 
 
 def _read_cpu_stat(cid: str, env: dict[str, str]) -> dict[str, int]:
-    raw = _run(["docker", "exec", cid, "cat", "/sys/fs/cgroup/cpu.stat"], env=env)
-    stats: dict[str, int] = {}
-    for line in raw.splitlines():
-        parts = line.strip().split()
-        if len(parts) == 2:
-            stats[parts[0]] = int(parts[1])
-    return stats
+    return read_container_cpu_stat(cid, env)
 
 
 def _read_mem_bytes(cid: str, filename: str, env: dict[str, str]) -> int:
-    raw = _run(["docker", "exec", cid, "cat", f"/sys/fs/cgroup/{filename}"], env=env)
-    return int(raw.strip())
+    return read_container_mem_bytes(cid, filename, env)
 
 
 def build_corpus_images(corpus_root: Path, image_tag_suffix: str = "sprint1") -> dict[str, str]:

@@ -131,6 +131,8 @@ class Settings(BaseModel):
     buildkit_image: str = "moby/buildkit:v0.24.0-rootless"
     build_network: str = "cloudforge-build"
     build_mode: Literal["host", "compose"] = "host"
+    sandbox_in_network: bool = False
+    sandbox_network: str = "cloudforge-sandbox-isolated"
     build_cpu: float = 2.0
     build_memory: str = "2g"
     build_pids: int = 512
@@ -261,6 +263,10 @@ class Settings(BaseModel):
                 "CLOUDFORGE_BUILD_NETWORK", "cloudforge-build"
             ).strip(),
             build_mode=os.getenv("CLOUDFORGE_BUILD_MODE", "host").strip().lower(),
+            sandbox_in_network=_env_bool("CLOUDFORGE_SANDBOX_IN_NETWORK", False),
+            sandbox_network=os.getenv(
+                "CLOUDFORGE_SANDBOX_NETWORK", "cloudforge-sandbox-isolated"
+            ).strip() or "cloudforge-sandbox-isolated",
             build_cpu=float(os.getenv("CLOUDFORGE_BUILD_CPU", "2")),
             build_memory=os.getenv("CLOUDFORGE_BUILD_MEMORY", "2g").strip(),
             build_pids=_env_int("CLOUDFORGE_BUILD_PIDS", 512),

@@ -15,7 +15,13 @@ _DEFAULT_TIMEOUT = 180
 _KUBECONFORM_SKIP = ["ExternalSecret", "ClusterSecretStore"]
 
 
-def _run(command: list[str], *, cwd: Path | None = None, timeout: int = _DEFAULT_TIMEOUT):
+def _run(
+    command: list[str],
+    *,
+    cwd: Path | None = None,
+    timeout: int = _DEFAULT_TIMEOUT,
+    env: dict[str, str] | None = None,
+):
     return subprocess.run(
         command,
         cwd=str(cwd) if cwd else None,
@@ -23,6 +29,7 @@ def _run(command: list[str], *, cwd: Path | None = None, timeout: int = _DEFAULT
         text=True,
         timeout=timeout,
         check=False,
+        env=env,
     )
 
 
@@ -77,6 +84,12 @@ def validate_terraform_validate(
                 if any(part in {"modules", "environments"} for part in path.parts)
             }
         )
+        cache_dir = root / ".terraform-plugin-cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["TF_PLUGIN_CACHE_DIR"] = str(cache_dir)
+        env["TF_IN_AUTOMATION"] = "1"
+        env["CHECKPOINT_DISABLE"] = "1"
         for directory in candidates:
             if not any(directory.glob("*.tf")):
                 continue
@@ -86,14 +99,23 @@ def validate_terraform_validate(
             ):
                 # Commented backend placeholder: init must still be backend-free.
                 pass
-            init = _run([binary, "init", "-backend=false", "-input=false"], cwd=directory)
+            init = _run(
+                [binary, "init", "-backend=false", "-input=false"],
+                cwd=directory,
+                env=env,
+            )
             outputs.append(f"{directory.name} init:\n{init.stdout}{init.stderr}")
             if init.returncode != 0:
                 return ValidationResult(status="failed", output="\n".join(outputs))
-            validate = _run([binary, "validate", "-no-color"], cwd=directory)
+            validate = _run(
+                [binary, "validate", "-no-color"], cwd=directory, env=env
+            )
             outputs.append(f"{directory.name} validate:\n{validate.stdout}{validate.stderr}")
             if validate.returncode != 0:
                 return ValidationResult(status="failed", output="\n".join(outputs))
+            # Free per-environment provider links before initializing the next
+            # environment; the plugin cache keeps the downloaded providers.
+            shutil.rmtree(directory / ".terraform", ignore_errors=True)
     return ValidationResult(status="passed", output="\n".join(outputs)[:4000])
 
 
