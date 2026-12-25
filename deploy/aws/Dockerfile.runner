@@ -5,16 +5,47 @@
 ARG BUILDKIT_VERSION=v0.24.0
 ARG BUILDKIT_SHA256=af8064eca16077b4d6937745988ba2d2dfa439540874cdcd918318315f3ba1d3
 ARG BUILDKIT_ARCH=amd64
+ARG TERRAFORM_VERSION=1.9.8
+ARG TERRAFORM_SHA256=186e0145f5e5f2eb97cbd785bc78f21bae4ef15119349f6ad4fa535b83b10df8
+ARG HADOLINT_VERSION=v2.12.0
+ARG HADOLINT_SHA256=56de6d5e5ec427e17b74fa48d51271c7fc0d61244bf5c90e828aab8362d55010
+ARG KUBECONFORM_VERSION=v0.6.7
+ARG KUBECONFORM_SHA256=95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73
+ARG TFLINT_VERSION=v0.53.0
+ARG TFLINT_SHA256=bb0a3a6043ea1bcd221fc95d49bac831bb511eb31946ca6a4050983e9e584578
+ARG HELM_VERSION=v3.16.2
+ARG HELM_SHA256=9318379b847e333460d33d291d4c088156299a26cd93d570a7f5d0c36e50b5bb
+ARG K6_VERSION=v0.54.0
+ARG K6_SHA256=c7f03434854f837b6790ee81572e4b0f955241974c79a43cbb9f8d0fef069589
+ARG DOCKER_CLI_VERSION=27.5.1
+ARG DOCKER_CLI_SHA256=4f798b3ee1e0140eab5bf30b0edc4e84f4cdb53255a429dc3bbae9524845d640
+ARG CHECKOV_VERSION=3.4.17
 
 FROM python:3.12-slim
 
 ARG BUILDKIT_VERSION
 ARG BUILDKIT_SHA256
 ARG BUILDKIT_ARCH
+ARG TERRAFORM_VERSION
+ARG TERRAFORM_SHA256
+ARG HADOLINT_VERSION
+ARG HADOLINT_SHA256
+ARG KUBECONFORM_VERSION
+ARG KUBECONFORM_SHA256
+ARG TFLINT_VERSION
+ARG TFLINT_SHA256
+ARG HELM_VERSION
+ARG HELM_SHA256
+ARG K6_VERSION
+ARG K6_SHA256
+ARG DOCKER_CLI_VERSION
+ARG DOCKER_CLI_SHA256
+ARG CHECKOV_VERSION
 
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends docker.io ca-certificates curl \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl unzip tar gzip \
     && rm -rf /var/lib/apt/lists/*
 RUN if getent group 999 >/dev/null; then :; else groupadd --gid 999 cloudforge-docker; fi \
     && useradd --create-home --uid 10001 --gid 999 runner
@@ -26,14 +57,70 @@ RUN curl -fsSL -o /tmp/buildkit.tar.gz \
     && rm -f /tmp/buildkit.tar.gz \
     && buildctl --version
 
+# Stage 2 validation and Stage 3a profiling binaries (all SHA-256 verified).
+RUN curl -fsSL -o /tmp/hadolint \
+      "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64" \
+    && echo "${HADOLINT_SHA256}  /tmp/hadolint" | sha256sum -c - \
+    && install -m 0755 /tmp/hadolint /usr/local/bin/hadolint \
+    && rm -f /tmp/hadolint
+RUN curl -fsSL -o /tmp/kubeconform.tgz \
+      "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+    && echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/kubeconform.tgz -C /usr/local/bin kubeconform \
+    && rm -f /tmp/kubeconform.tgz
+RUN curl -fsSL -o /tmp/terraform.zip \
+      "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
+    && echo "${TERRAFORM_SHA256}  /tmp/terraform.zip" | sha256sum -c - \
+    && unzip -q /tmp/terraform.zip -d /usr/local/bin terraform \
+    && rm -f /tmp/terraform.zip
+RUN curl -fsSL -o /tmp/tflint.zip \
+      "https://github.com/terraform-linters/tflint/releases/download/${TFLINT_VERSION}/tflint_linux_amd64.zip" \
+    && echo "${TFLINT_SHA256}  /tmp/tflint.zip" | sha256sum -c - \
+    && unzip -q /tmp/tflint.zip -d /usr/local/bin tflint \
+    && rm -f /tmp/tflint.zip
+RUN curl -fsSL -o /tmp/helm.tgz \
+      "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
+    && echo "${HELM_SHA256}  /tmp/helm.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/helm.tgz -C /tmp linux-amd64/helm \
+    && install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm \
+    && rm -rf /tmp/helm.tgz /tmp/linux-amd64
+RUN curl -fsSL -o /tmp/k6.tgz \
+      "https://github.com/grafana/k6/releases/download/${K6_VERSION}/k6-${K6_VERSION}-linux-amd64.tar.gz" \
+    && echo "${K6_SHA256}  /tmp/k6.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/k6.tgz -C /tmp \
+    && install -m 0755 "/tmp/k6-${K6_VERSION}-linux-amd64/k6" /usr/local/bin/k6 \
+    && rm -rf /tmp/k6.tgz "/tmp/k6-${K6_VERSION}-linux-amd64"
+RUN curl -fsSL -o /tmp/docker-cli.tgz \
+      "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_CLI_VERSION}.tgz" \
+    && echo "${DOCKER_CLI_SHA256}  /tmp/docker-cli.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/docker-cli.tgz -C /tmp \
+    && install -m 0755 /tmp/docker/docker /usr/local/bin/docker \
+    && rm -rf /tmp/docker /tmp/docker-cli.tgz
+
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"
+
 COPY pyproject.toml README.md MANIFEST.in ./
 COPY src ./src
-RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir .
+RUN /opt/venv/bin/pip install --no-cache-dir .
 
 ENV PATH="/opt/venv/bin:$PATH"
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+# The runtime root filesystem is read-only in Compose; keep caches and git/AWS
+# scratch state on the writable /tmp tmpfs.
+ENV HOME=/tmp
+ENV TMPDIR=/tmp
+ENV XDG_CACHE_HOME=/tmp/.cache
+
+RUN hadolint --version \
+    && kubeconform -v \
+    && terraform version \
+    && tflint --version \
+    && checkov --version \
+    && helm version --short \
+    && k6 version \
+    && docker --version
 
 USER 10001:999
 EXPOSE 8001

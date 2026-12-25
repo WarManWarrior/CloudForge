@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -136,44 +137,34 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _wait_for_probe_sibling(
+def _http_status(url: str, timeout: float = 1.0) -> int | None:
+    """Perform a direct HTTP probe from the runner without spawning a sibling."""
+
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=timeout) as response:
+            return int(getattr(response, "status", 200))
+    except Exception:
+        return None
+
+
+def _wait_for_probe_url(
+    url: str,
     container_name: str,
-    container_port: int,
     probe_path: str,
-    network_name: str,
     t_create: float,
     env: dict[str, str],
     timeout_s: float = 20.0,
 ) -> float:
-    """Poll container readiness from inside the isolated network via sibling alpine."""
-    url = f"http://{container_name}:{container_port}{probe_path}"
+    """Poll a container's health endpoint from the runner over the sandbox network."""
     deadline = t_create + timeout_s
     while time.monotonic() < deadline:
-        proc = subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                network_name,
-                "alpine",
-                "wget",
-                "-q",
-                "-T",
-                "1",
-                "--spider",
-                url,
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        if proc.returncode == 0:
+        if _http_status(url, timeout=1.0) == 200:
             return max(0.0, time.monotonic() - t_create)
         time.sleep(0.2)
     diagnostic = _capture_container_diagnostic(container_name, env)
     raise SandboxBootError(
-        f"Sandbox container failed sibling readiness probe at {url}",
+        f"Sandbox container failed readiness probe at {url}",
         container_name=container_name,
         probe_path=probe_path,
         timeout_seconds=timeout_s,
@@ -190,26 +181,29 @@ def _start_isolated_container(
     cpus: float,
     memory_limit: str,
     env: dict[str, str],
+    *,
+    publish_port: bool = True,
 ) -> str:
+    command = [
+        "docker",
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        container_name,
+        "--network",
+        network_name,
+        "--cgroupns=private",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        f"--cpus={cpus}",
+        f"--memory={memory_limit}",
+    ]
+    if publish_port:
+        command.extend(["-p", f"127.0.0.1:{host_port}:{container_port}"])
+    command.append(image_tag)
     proc = subprocess.run(
-        [
-            "docker",
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            container_name,
-            "--network",
-            network_name,
-            "--cgroupns=private",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges:true",
-            f"--cpus={cpus}",
-            f"--memory={memory_limit}",
-            "-p",
-            f"127.0.0.1:{host_port}:{container_port}",
-            image_tag,
-        ],
+        command,
         env=env,
         capture_output=True,
         text=True,
@@ -227,38 +221,18 @@ def _measure_m_idle(cid: str, env: dict[str, str], seconds: int = 3) -> int:
 
 
 def _warmup_container(
-    container_name: str,
-    container_port: int,
+    base_url: str,
     probe_path: str,
-    network_name: str,
     seconds: float,
-    env: dict[str, str],
 ) -> None:
     """Send steady probe traffic for runtime warmup (JVM JIT, Node, etc.)."""
     if seconds <= 0:
         return
-    iterations = max(1, int(seconds / 0.5))
-    url = f"http://{container_name}:{container_port}{probe_path}"
-    command = (
-        f"i=0; while [ $i -lt {iterations} ]; do "
-        f"wget -q -O /dev/null '{url}' || true; sleep 0.5; i=$((i+1)); done"
-    )
-    subprocess.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--network",
-            network_name,
-            "alpine",
-            "sh",
-            "-c",
-            command,
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    url = f"{base_url}{probe_path}"
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        _http_status(url, timeout=0.5)
+        time.sleep(0.25)
 
 
 def prepare_sibling_k6_command(
@@ -422,7 +396,8 @@ def _run_k6_window(
         shutil.rmtree(created_dir, ignore_errors=True)
 
     cpu_end = read_container_cpu_stat(cid, env)
-    m_peak = read_container_mem_bytes(cid, "memory.peak", env)
+    m_peak = max(mem_samples) if mem_samples else 0
+    m_peak = max(m_peak, read_container_mem_bytes(cid, "memory.peak", env))
     metrics = summary.get("metrics", {})
 
     counts: dict[str, int] = {}
@@ -490,6 +465,7 @@ def run_sandbox_profiling(
     k6_volume: str | None = None,
     k6_root: Path | None = None,
     warmup_seconds: float = 0.0,
+    use_container_dns: bool = False,
 ) -> SandboxCalibrationDataset:
     """Execute Stage 3a isolated sandbox profiling and return SandboxCalibrationDataset."""
     env = _docker_env()
@@ -516,18 +492,26 @@ def run_sandbox_profiling(
         cpus=cpus,
         memory_limit="512m",
         env=env,
+        publish_port=not use_container_dns,
     )
-    use_sibling_k6 = True
+    base_url = (
+        f"http://{cname}:{container_port}"
+        if use_container_dns
+        else f"http://127.0.0.1:{port}"
+    )
+    use_sibling_k6 = False
     try:
         verify_container_cgroup_v2(cid, env)
-        delta_t_boot = _wait_for_probe_sibling(
-            cname, container_port, probe_path, network_name, t_create, env, timeout_s=25.0
+        delta_t_boot = _wait_for_probe_url(
+            f"{base_url}{probe_path}",
+            cname,
+            probe_path,
+            t_create,
+            env,
+            timeout_s=25.0,
         )
-        base_url = f"http://{cname}:{container_port}"
 
-        _warmup_container(
-            cname, container_port, probe_path, network_name, warmup_seconds, env
-        )
+        _warmup_container(base_url, probe_path, warmup_seconds)
         m_idle = _measure_m_idle(cid, env, seconds=3)
         windows: list[ObservationWindow] = []
         for step in schedule:
@@ -546,7 +530,10 @@ def run_sandbox_profiling(
                 k6_root=k6_root,
             )
             windows.append(win)
-        m_peak_orthogonal = read_container_mem_bytes(cid, "memory.peak", env)
+        m_peak_orthogonal = max(
+            [window.m_peak_bytes for window in windows]
+            + [read_container_mem_bytes(cid, "memory.peak", env)]
+        )
     finally:
         subprocess.run(["docker", "rm", "-f", cid], env=env, capture_output=True)
 
@@ -565,28 +552,25 @@ def run_sandbox_profiling(
         cpus=capacity_cfs_quota_cores,
         memory_limit="512m",
         env=env,
+        publish_port=not use_container_dns,
+    )
+    cap_base_url = (
+        f"http://{cap_cname}:{container_port}"
+        if use_container_dns
+        else f"http://127.0.0.1:{cap_port}"
     )
     try:
         verify_container_cgroup_v2(cap_cid, env)
-        _wait_for_probe_sibling(
+        _wait_for_probe_url(
+            f"{cap_base_url}{probe_path}",
             cap_cname,
-            container_port,
             probe_path,
-            network_name,
             time.monotonic(),
             env,
             timeout_s=20.0,
         )
-        cap_base_url = f"http://{cap_cname}:{container_port}"
 
-        _warmup_container(
-            cap_cname,
-            container_port,
-            probe_path,
-            network_name,
-            warmup_seconds,
-            env,
-        )
+        _warmup_container(cap_base_url, probe_path, warmup_seconds)
         cap_idle = _measure_m_idle(cap_cid, env, seconds=2)
         baseline_p95: float | None = None
         for idx, vus in enumerate(cap_vus):

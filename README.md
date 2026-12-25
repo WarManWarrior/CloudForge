@@ -194,9 +194,13 @@ For production EC2 deployment, start with
 The production stack is Nginx + API + runner + `docker-socket-proxy`, with
 `cloudforge-data`, `cloudforge-deployments`, `cloudforge-workspaces`,
 `cloudforge-artifacts`, and `cloudforge-k6` volumes. Only Nginx publishes
-ports; the API and runner stay on internal networks. Keep
-`CLOUDFORGE_RUNNER_MODE=simulation` while the socket proxy enforces
-`EXEC: "0"`.
+ports; the API and runner stay on internal networks. The runner defaults to
+`CLOUDFORGE_RUNNER_MODE=real`: Stage 2 runs Hadolint, Kubeconform, Terraform,
+TFLint, Checkov, and Helm with pinned binaries, and Stage 3a profiles the
+built workload over the internal `cloudforge-sandbox-isolated` network using
+Docker Engine stats (`/containers/{id}/stats`) and in-process k6. The socket
+proxy keeps `EXEC: "0"`; `NETWORKS: "1"` is required only to verify/create the
+isolated profiling network.
 
 ## Documentation
 

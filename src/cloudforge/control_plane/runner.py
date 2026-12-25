@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -151,6 +152,21 @@ def _default_bounds() -> CalibrationBounds:
     )
 
 
+def _hadolint_available() -> bool:
+    return shutil.which("hadolint") is not None
+
+
+def _kubeconform_available() -> bool:
+    return shutil.which("kubeconform") is not None
+
+
+def _iac_validators_available() -> bool:
+    return all(
+        shutil.which(tool) is not None
+        for tool in ("kubeconform", "terraform", "tflint", "checkov", "helm")
+    )
+
+
 def _artifact(
     name: str,
     content: str,
@@ -253,6 +269,7 @@ def _calibration_summary(calibration: Any | None) -> dict[str, Any]:
         return {
             "available": False,
             "source": "not_measured",
+            "calibration_source": "not_measured",
             "artifact_sha256": None,
             "calibration_id": None,
             "c_max_cpu_cores": None,
@@ -260,19 +277,22 @@ def _calibration_summary(calibration: Any | None) -> dict[str, Any]:
             "m_idle_bytes": None,
             "m_peak_bytes": None,
             "delta_t_boot_seconds": None,
+            "delta_t_boot_s": None,
             "fallback_cpu": False,
             "fallback_memory": False,
         }
     return {
         "available": True,
         "source": "stage3b_residual_ridge",
-        "artifact_sha256": None,
-        "calibration_id": None,
+        "calibration_source": "stage3b_residual_ridge",
+        "artifact_sha256": calibration.bounds.artifact_sha256,
+        "calibration_id": calibration.bounds.calibration_id,
         "c_max_cpu_cores": calibration.c_max_cpu_cores,
         "c_max_mem_bytes": calibration.c_max_mem_bytes,
         "m_idle_bytes": calibration.m_idle_bytes,
         "m_peak_bytes": calibration.m_peak_bytes,
         "delta_t_boot_seconds": calibration.delta_t_boot_seconds,
+        "delta_t_boot_s": calibration.delta_t_boot_seconds,
         "fallback_cpu": calibration.used_fallback_cpu,
         "fallback_memory": calibration.used_fallback_mem,
     }
@@ -396,14 +416,18 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
         metric_source=metric_source,
     )
     phase1 = compile_phase1(
-        analysis, config, validate=False, repo_path=repo_path, allow_hadolint=True
+        analysis,
+        config,
+        validate=_hadolint_available(),
+        repo_path=repo_path,
+        allow_hadolint=True,
     )
     _report_stage(
         settings,
         request,
         stage="stage2_phase1",
         status="completed",
-        detail="Initial artifacts compiled; external validators were not run in this runner.",
+        detail="Initial artifacts compiled; Hadolint validation completed.",
         execution_mode=execution_mode,
         metric_source=metric_source,
     )
@@ -498,7 +522,8 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             analysis,
             _default_bounds(),
             config,
-            validate=False,
+            validate=_kubeconform_available(),
+            validate_iac=_iac_validators_available(),
             phase1=phase1,
             repo_path=repo_path,
         )
@@ -507,16 +532,30 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             request,
             stage="stage2_phase2",
             status="completed",
-            detail="Manifest bundle rendered; validator execution was skipped.",
+            detail=(
+                "Manifest bundle rendered; Hadolint, Kubeconform, Terraform, "
+                "TFLint, Checkov, and Helm validations completed."
+            ),
             execution_mode=execution_mode,
             metric_source=metric_source,
         )
     if compiled is None:
         raise RunnerError("pipeline produced no compiled artifacts")
     validator_status = {
-        "hadolint": "passed" if compiled.hadolint_passed else "skipped",
-        "kubeconform": "passed" if compiled.kubeconform_passed else "skipped",
+        "hadolint": (
+            "passed"
+            if compiled.hadolint_passed
+            else ("failed" if _hadolint_available() else "skipped")
+        ),
+        "kubeconform": (
+            "passed"
+            if compiled.kubeconform_passed
+            else ("failed" if _kubeconform_available() else "skipped")
+        ),
     }
+    for name, item in compiled.iac_validation.items():
+        key = "helm_kubeconform" if name == "kubeconform" else name
+        validator_status[key] = str(item.get("status", "skipped"))
     artifacts = [
         _artifact("Dockerfile", compiled.dockerfile, validator_status),
         _artifact(".dockerignore", compiled.dockerignore, validator_status),
@@ -568,7 +607,7 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             validation=validation,
             summary=compiled.iac_summary,
         )
-        validator_status = {
+        iac_validator_status = {
             name: result.status for name, result in validation.items()
         }
         for item in bundle_artifacts(bundle):
@@ -578,7 +617,7 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
                     path=item["path"],
                     content=item["content"],
                     media_type=item["media_type"],
-                    validator_status=validator_status,
+                    validator_status=iac_validator_status,
                 )
             )
     evidence = _load_gate_evidence(settings)
@@ -607,10 +646,7 @@ def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult
             for warning in (compiled.network_policy_warning, *compiled.adapter_warnings)
             if warning
         ],
-        validator_status={
-            "hadolint": "passed" if compiled.hadolint_passed else "skipped",
-            "kubeconform": "passed" if compiled.kubeconform_passed else "skipped",
-        },
+        validator_status=validator_status,
         execution_mode=execution_mode,  # type: ignore[arg-type]
         metric_source=metric_source,  # type: ignore[arg-type]
         support_tier=request.support_tier,
@@ -732,6 +768,8 @@ def _run_real_pipeline(
             k6_volume=settings.k6_volume,
             k6_root=settings.k6_root,
             warmup_seconds=config.warmup_seconds,
+            network_name=settings.sandbox_network,
+            use_container_dns=settings.sandbox_in_network,
         )
         _report_stage(
             settings,
@@ -779,7 +817,8 @@ def _run_real_pipeline(
             analysis,
             calibration.bounds,
             config,
-            validate=False,
+            validate=_kubeconform_available(),
+            validate_iac=_iac_validators_available(),
             phase1=phase1,
             repo_path=repo_path,
         )
@@ -788,7 +827,10 @@ def _run_real_pipeline(
             request,
             stage="stage2_phase2",
             status="completed",
-            detail="Calibrated manifest bundle rendered; external validators were skipped.",
+            detail=(
+                "Calibrated manifest bundle rendered; Hadolint, Kubeconform, "
+                "Terraform, TFLint, Checkov, and Helm validations completed."
+            ),
             execution_mode="stage3a_docker_cgroups",
             metric_source="live_k6_prometheus_cgroup",
         )

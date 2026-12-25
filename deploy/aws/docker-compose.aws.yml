@@ -21,6 +21,7 @@ services:
       - -c
       - |
         mkdir -p /data /artifacts /workspaces /deployments /k6
+        mkdir -p /workspaces/.home /workspaces/.tmp
         chown -R 10001:999 /data /artifacts /workspaces /deployments /k6
         chmod 700 /data /deployments
     volumes:
@@ -147,7 +148,8 @@ services:
       INFO: "1"
       VERSION: "1"
       PING: "1"
-      NETWORKS: "0"
+      # Required only to verify/create the internal sandbox profiling network.
+      NETWORKS: "1"
       VOLUMES: "0"
       EXEC: "0"
       SYSTEM: "0"
@@ -191,7 +193,14 @@ services:
       CLOUDFORGE_SERVICE_ROLE: runner
       CLOUDFORGE_RUNNER_TOKEN: "${CLOUDFORGE_RUNNER_TOKEN:?set CLOUDFORGE_RUNNER_TOKEN in .env}"
       CLOUDFORGE_CFN_TEMPLATE_URL: "${CLOUDFORGE_CFN_TEMPLATE_URL:?set CLOUDFORGE_CFN_TEMPLATE_URL to the public S3 template URL}"
-      CLOUDFORGE_RUNNER_MODE: "${CLOUDFORGE_RUNNER_MODE:-simulation}"
+      CLOUDFORGE_RUNNER_MODE: "${CLOUDFORGE_RUNNER_MODE:-real}"
+      CLOUDFORGE_SANDBOX_IN_NETWORK: "true"
+      CLOUDFORGE_SANDBOX_NETWORK: cloudforge-sandbox-isolated
+      # Terraform provider binaries must execute from an exec-capable writable
+      # mount; /tmp is a noexec tmpfs in the hardened runner container.
+      HOME: /var/lib/cloudforge/workspaces/.home
+      TMPDIR: /var/lib/cloudforge/workspaces/.tmp
+      XDG_CACHE_HOME: /var/lib/cloudforge/workspaces/.home/.cache
       CLOUDFORGE_ENABLE_RESEARCH_UI: "${CLOUDFORGE_ENABLE_RESEARCH_UI:-true}"
       CLOUDFORGE_API_INTERNAL_URL: http://api:8000
       CLOUDFORGE_WORKSPACE_ROOT: /var/lib/cloudforge/workspaces
@@ -249,6 +258,7 @@ services:
       - cloudforge
       - cloudforge-egress
       - cloudforge-build
+      - cloudforge-sandbox-isolated
 
 volumes:
   cloudforge-data:
@@ -273,3 +283,8 @@ networks:
   cloudforge-build:
     name: cloudforge-build
     driver: bridge
+  # Profiling workload containers join this internal network only. The runner
+  # is attached to it as well so k6/probes run in-process without docker exec.
+  cloudforge-sandbox-isolated:
+    driver: bridge
+    internal: true

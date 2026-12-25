@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import warnings
 
@@ -179,7 +181,7 @@ def calibrate_from_sandbox(
         framework=dataset.framework,
     )
 
-    return CalibrationResult(
+    result = CalibrationResult(
         app_name=dataset.app_name,
         framework=dataset.framework,
         delta_t_boot_seconds=dataset.delta_t_boot_seconds,
@@ -203,3 +205,19 @@ def calibrate_from_sandbox(
         cpu_r2_diag=cpu_r2,
         mem_r2_diag=mem_r2,
     )
+    canonical = result.model_dump(mode="json")
+    bounds_payload = canonical.get("bounds")
+    if isinstance(bounds_payload, dict):
+        bounds_payload.pop("calibration_id", None)
+        bounds_payload.pop("artifact_sha256", None)
+    artifact_sha256 = hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    calibration_id = f"cal-{artifact_sha256[:16]}"
+    bounds = bounds.model_copy(
+        update={
+            "calibration_id": calibration_id,
+            "artifact_sha256": artifact_sha256,
+        }
+    )
+    return result.model_copy(update={"bounds": bounds})

@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-_DEFAULT_TIMEOUT_SECONDS = 90
+_DEFAULT_TIMEOUT_SECONDS = 180
 _CACHE_DIR = Path(
     os.getenv(
         "KUBECONFORM_CACHE_DIR",

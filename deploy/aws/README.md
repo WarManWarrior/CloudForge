@@ -81,9 +81,15 @@ and keep the origin reachable only from the load balancer. Before a custom
 domain exists, an Elastic IP plus `<eip-dashes>.sslip.io` and Let's Encrypt also
 works. Nginx reads the hostname from `CLOUDFORGE_DOMAIN` at container start.
 
-Keep `CLOUDFORGE_RUNNER_MODE=simulation` for launch: the socket proxy enforces
-`EXEC: "0"`, and real cgroup v2 profiling still needs `docker exec` plus host
-loopback ports. Refactor `sandbox/profiler.py` before promising real profiling.
+The runner defaults to `CLOUDFORGE_RUNNER_MODE=real`. Stage 2 validation uses
+the pinned Hadolint, Kubeconform, Terraform, TFLint, Checkov, and Helm binaries
+and their cache/temp paths live on the exec-capable `cloudforge-workspaces`
+volume. Stage 3a builds the workload image with rootless BuildKit, runs the
+target on the internal `cloudforge-sandbox-isolated` network, reads cgroup v2
+CPU/memory stats through the Docker Engine stats API (`/containers/{id}/stats`),
+and runs k6 in-process inside the runner container. The socket proxy keeps
+`EXEC: "0"`; `NETWORKS: "1"` is needed only to verify/create the internal
+profiling network.
 
 Example certificate setup with Certbot standalone:
 
