@@ -163,7 +163,7 @@ Resources:
         Rules:
           - Id: ExpireOldBackups
             Status: Enabled
-            ExpirationInDays: 30
+            ExpirationInDays: 365
   BackupBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
