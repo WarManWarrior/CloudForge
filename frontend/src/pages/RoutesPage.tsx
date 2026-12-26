@@ -12,6 +12,7 @@ import {
 import { ShieldAlert } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
+import { NextStepBar } from "../components/NextSteps";
 import { ProjectTabs } from "../components/ProjectTabs";
 import { Card, DataTable, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 
@@ -55,6 +56,7 @@ export function RoutesPage() {
         context={project.name}
         description="How much CPU and memory each route needs: estimated from the code, then measured in a sandbox when that step runs."
       />
+      <NextStepBar project={project} />
       {intelligence?.startup_diagnostic && (
         <div className="notice notice-danger" role="alert">
           <ShieldAlert size={18} aria-hidden="true" />

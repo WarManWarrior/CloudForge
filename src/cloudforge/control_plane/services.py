@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -10,9 +11,11 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
+from cloudforge.control_plane.db import utcnow_iso
 from cloudforge.control_plane.security import validate_github_url
 from cloudforge.onboarding.tiers import classify_repository
 
@@ -412,11 +415,79 @@ class GitHubPRService:
             )
         return url
 
+    def check_pull_request(
+        self,
+        repo_url: str,
+        *,
+        head_branch: str,
+        files: dict[str, str],
+        url: str | None = None,
+        pat: str | None = None,
+    ) -> dict[str, Any]:
+        """Ask GitHub where a pull request stands and compare its files with ours.
+
+        An open pull request is compared on its own branch, a merged one on the
+        branch it was merged into, and with no pull request the default branch
+        is, since an earlier run may have added the files. Never raises: an
+        unreadable repository gives the state ``unknown`` and a note.
+        """
+
+        record: dict[str, Any] = {
+            "state": "unknown", "url": url, "expected": len(files),
+            "missing": [], "changed": [], "note": None,
+            "branch": None, "checked_at": utcnow_iso(),
+        }
+        try:
+            owner, repo, _ = validate_github_url(repo_url)
+            api = _GitHubRepo(self._client, owner, repo, pat)
+            number = url.rstrip("/").rsplit("/", 1)[-1] if url else None
+            if number is None:
+                found = api.call("GET", f"/pulls?state=all&head={owner}:{head_branch}")
+                number = found[0]["number"] if found else None
+            if number is None:
+                record["state"] = "none"
+                ref = "HEAD"
+            else:
+                pull = api.call("GET", f"/pulls/{int(number)}")
+                merged = bool(pull.get("merged_at"))
+                record["url"] = pull["html_url"]
+                record["state"] = "merged" if merged else pull["state"]
+                record["branch"] = pull["base"]["ref"]
+                if record["state"] == "closed":
+                    return record
+                ref = pull["base"]["ref"] if merged else pull["head"]["sha"]
+            tree = api.call("GET", f"/git/trees/{quote(ref, safe='')}?recursive=1")
+            if tree.get("truncated"):
+                record["note"] = "This repository is too large for CloudForge to check each file."
+                return record
+            present = {item["path"]: item["sha"] for item in tree["tree"]}
+            record["missing"] = sorted(path for path in files if path not in present)
+            record["changed"] = sorted(
+                path for path, content in files.items()
+                if path in present and present[path] != _git_blob_sha(content)
+            )
+        except GitHubPRError:
+            record["note"] = (
+                "CloudForge couldn't read this repository on GitHub. That happens with "
+                "private repositories, or when GitHub's hourly limit is used up."
+            )
+        except (KeyError, IndexError, TypeError, ValueError):
+            record["note"] = "GitHub sent an answer CloudForge couldn't read."
+        return record
+
+
+def _git_blob_sha(content: str) -> str:
+    data = content.encode("utf-8")
+    # Git's own file id, not a security measure.
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
 
 class _GitHubRepo:
     """The few REST calls needed to put a commit on a branch."""
 
-    def __init__(self, client: httpx.Client, owner: str, repo: str, pat: str) -> None:
+    def __init__(
+        self, client: httpx.Client, owner: str, repo: str, pat: str | None
+    ) -> None:
         self._client = client
         self._owner = owner
         self._repo = repo
@@ -430,7 +501,7 @@ class _GitHubRepo:
                 method,
                 f"https://api.github.com/repos/{self._owner}/{self._repo}{path}",
                 headers={
-                    "Authorization": f"Bearer {self._pat}",
+                    **({"Authorization": f"Bearer {self._pat}"} if self._pat else {}),
                     "Accept": "application/vnd.github+json",
                     "X-GitHub-Api-Version": "2022-11-28",
                 },
@@ -446,7 +517,7 @@ class _GitHubRepo:
         if response.status_code >= 400:
             raise GitHubPRError(
                 _github_pr_error_message(
-                    response, self._pat, owner=self._owner, repo=self._repo
+                    response, self._pat or "", owner=self._owner, repo=self._repo
                 )
             )
         try:

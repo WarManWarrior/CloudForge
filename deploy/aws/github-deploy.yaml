@@ -1,0 +1,102 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Lets GitHub Actions update one CloudForge host without AWS keys. The role can
+  only record which commit to run and start the host's own update script.
+
+Parameters:
+  InstanceId:
+    Type: AWS::EC2::Instance::Id
+    Description: The server that runs CloudForge.
+  GitHubSubject:
+    Type: String
+    AllowedPattern: '^repo:[A-Za-z0-9._@-]+/[A-Za-z0-9._@-]+:ref:refs/heads/[A-Za-z0-9._/-]+$'
+    Description: The one repository and branch that may deploy. deploy/aws/README.md shows how to build it.
+  CreateProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Choose false if this account already has a GitHub identity provider.
+
+Conditions:
+  NeedsProvider: !Equals [!Ref CreateProvider, "true"]
+
+Resources:
+  Provider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: NeedsProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  UpdateDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      Name: CloudForge-Update
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: "2.2"
+        description: Update CloudForge to the released commit.
+        mainSteps:
+          - action: aws:runShellScript
+            name: update
+            inputs:
+              timeoutSeconds: "3300"
+              runCommand:
+                # An update already in progress may have started before this
+                # release was recorded. The second start is instant otherwise.
+                - systemctl start cloudforge-update.service && systemctl start cloudforge-update.service
+
+  InstanceParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: /cloudforge/deploy-instance
+      Type: String
+      Value: !Ref InstanceId
+      Description: The server that deploy-aws.yml updates.
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    DependsOn: UpdateDocument
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                "token.actions.githubusercontent.com:sub": !Ref GitHubSubject
+      Policies:
+        - PolicyName: UpdateCloudForge
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: NameTheRelease
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/cloudforge/release"
+              - Sid: FindTheServer
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/cloudforge/deploy-instance"
+              - Sid: StartTheUpdate
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/CloudForge-Update"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${InstanceId}"
+              # AWS cannot limit these two reads to one server.
+              - Sid: FollowTheUpdate
+                Effect: Allow
+                Action: [ssm:GetCommandInvocation, ec2:DescribeInstances]
+                Resource: "*"
+
+Outputs:
+  RoleArn:
+    Description: Save this in GitHub as the Actions variable AWS_DEPLOY_ROLE_ARN.
+    Value: !GetAtt DeployRole.Arn

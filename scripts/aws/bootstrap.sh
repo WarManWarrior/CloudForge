@@ -32,8 +32,15 @@ export DEBIAN_FRONTEND=noninteractive
 packages=(ca-certificates curl git iptables python3 certbot openssl)
 command -v docker >/dev/null || packages+=(docker.io)
 docker compose version >/dev/null 2>&1 || packages+=(docker-compose-v2 docker-buildx)
-apt-get update -q
-apt-get install -y -q "${packages[@]}"
+missing=()
+for package in "${packages[@]}"; do
+    dpkg -s "$package" >/dev/null 2>&1 || missing+=("$package")
+done
+# Updates run at startup too, when Ubuntu's own updater may hold the apt lock.
+if [ "${#missing[@]}" -gt 0 ]; then
+    apt-get -o DPkg::Lock::Timeout=300 update -q
+    apt-get -o DPkg::Lock::Timeout=300 install -y -q "${missing[@]}"
+fi
 systemctl enable --now docker
 command -v aws >/dev/null || snap install aws-cli --classic
 
@@ -167,7 +174,9 @@ if [ "$(env_get CLOUDFORGE_PAKETO_ENABLED)" = true ]; then
     docker build -q -t cloudforge-paketo:local \
         -f "$REPO_ROOT/deploy/aws/Dockerfile.paketo" "$REPO_ROOT/deploy/aws"
 fi
-compose up -d --build
+compose build
+wait_until_idle
+compose up -d
 
 log "Scheduling a nightly backup"
 cat > /etc/systemd/system/cloudforge-backup.service <<UNIT
@@ -192,6 +201,30 @@ WantedBy=timers.target
 UNIT
 systemctl daemon-reload
 systemctl enable --now cloudforge-backup.timer
+
+log "Setting up automatic updates"
+cat > /etc/systemd/system/cloudforge-update.service <<UNIT
+[Unit]
+Description=Update CloudForge to the released version
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $REPO_ROOT/scripts/aws/update.sh --released
+UNIT
+cat > /etc/systemd/system/cloudforge-update.timer <<'UNIT'
+[Unit]
+Description=Catch up on CloudForge updates after the server starts
+
+[Timer]
+OnBootSec=60
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable cloudforge-update.timer
 
 log "Checking the running site"
 wait_until_healthy

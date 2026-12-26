@@ -172,6 +172,19 @@ class ProjectOut(BaseModel):
     updated_at: str
 
 
+class PullRequestOut(BaseModel):
+    """The last thing GitHub said about a run's pull request and its files."""
+
+    state: Literal["none", "open", "merged", "closed", "unknown"]
+    url: str | None = None
+    branch: str | None = None
+    expected: int = 0
+    missing: list[str] = Field(default_factory=list)
+    changed: list[str] = Field(default_factory=list)
+    note: str | None = None
+    checked_at: str
+
+
 class RunOut(BaseModel):
     id: str
     project_id: str
@@ -184,6 +197,7 @@ class RunOut(BaseModel):
     startup_diagnostic: str | None = None
     diagnostic_code: str | None = None
     error_id: str | None = None
+    pull_request: PullRequestOut | None = None
     created_at: str
     updated_at: str
 
@@ -286,9 +300,13 @@ class RunnerEventIn(BaseModel):
     status: Literal["started", "completed", "simulated", "skipped", "failed"]
     detail: str = Field(default="", max_length=500)
     execution_mode: Literal[
-        "calibrated_simulation", "live_k3d", "stage3a_docker_cgroups"
+        "calibrated_simulation",
+        "live_k3d",
+        "stage3a_docker_cgroups",
+        "phase1_only",
+        "phase1_validation_only",
     ]
-    metric_source: Literal["simulated_samples", "live_k6_prometheus_cgroup"]
+    metric_source: Literal["simulated_samples", "live_k6_prometheus_cgroup", "not_measured"]
 
 
 class GateEvidenceItem(BaseModel):
@@ -371,6 +389,7 @@ class PRCreateRequest(BaseModel):
 
 class PRCreateOut(BaseModel):
     pr_url: str
+    pull_request: PullRequestOut
 
 
 class AwsAccountCreate(BaseModel):
@@ -394,6 +413,7 @@ class AwsAccountOut(BaseModel):
     region: str
     status: Literal["pending", "verified", "error"]
     last_error: str | None = None
+    needs_update: bool = False
     last_verified_at: str | None = None
     created_at: str
     updated_at: str

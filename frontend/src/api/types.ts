@@ -113,6 +113,18 @@ export interface ProjectUpdateInput {
   oidc_role_arn?: string | null;
 }
 
+/** What GitHub last said about a run's pull request, and which of its files arrived. */
+export interface PullRequest {
+  state: "none" | "open" | "merged" | "closed" | "unknown";
+  url: string | null;
+  branch: string | null;
+  expected: number;
+  missing: string[];
+  changed: string[];
+  note: string | null;
+  checked_at: string;
+}
+
 export interface PipelineRun {
   id: string;
   project_id: string;
@@ -305,6 +317,7 @@ export interface AwsAccount {
   region: string;
   status: AwsAccountStatus;
   last_error: string | null;
+  needs_update?: boolean;
   last_verified_at: string | null;
   created_at: string;
   updated_at: string;

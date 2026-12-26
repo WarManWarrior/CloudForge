@@ -10,6 +10,9 @@ import { DeploySteps, PreflightPanel, StatusPill, costSentence, isActive } from 
 import { toast } from "../components/toast";
 import { ErrorState, LoadingState, PageHeader } from "../components/ui";
 
+/** Both the role check and a Terraform refusal point at the role's template. */
+const outdatedRole = /CloudFormation stack/;
+
 type Dialog = "live" | "destroy" | "delete" | null;
 
 const failure = (title: string, fallback: string) => (cause: unknown) => {
@@ -82,7 +85,7 @@ export function DeploymentPage() {
       toast.success("Live deployment started");
       navigate(`${base}/${encodeURIComponent(created.id)}`);
     },
-    onError: failure("Deployment not started", "Try again."),
+    onError: () => void queryClient.invalidateQueries({ queryKey: ["aws-accounts"] }),
   });
   const destroy = useMutation({
     mutationFn: () => api.destroyDeployment(deploymentId),
@@ -122,6 +125,19 @@ export function DeploymentPage() {
   const toolChecksRan = Object.values(deployment.plan_summary.validation?.checks ?? {}).some(
     (check) => check?.status === "passed",
   );
+  const [errorSummary, ...rest] = (deployment.error_message ?? "").split("\n\n");
+  const errorDetail = rest.join("\n\n");
+  const roleProblem = outdatedRole.test(deployment.error_message ?? "");
+  const goLiveError = goLive.error instanceof ApiError ? goLive.error.message : "The deployment could not be started. Try again.";
+  const nextStep = isActive(deployment)
+    ? "Nothing to do yet. This page updates by itself."
+    : reviewed
+      ? "Check the resources and the cost below. If they look right, choose Deploy this plan live."
+      : live && deployment.status === "live"
+        ? "Open the public URL to check your app. AWS charges continue until you tear it down."
+        : live && deployment.status === "destroyed"
+          ? "Everything was removed from AWS. Start a new dry run when you want to deploy again."
+          : null;
   const title = live
     ? deployment.status === "destroyed" ? "Torn down" : deployment.status === "live" ? "Live on AWS" : "Live deployment"
     : "Review the plan";
@@ -164,13 +180,28 @@ export function DeploymentPage() {
 
       <div className="deployment-status" role="status">
         <StatusPill status={deployment.status} />
-        <span>{deployment.last_event || "Waiting to start."}</span>
+        <span>{deployment.status === "failed" ? "This deployment didn't finish." : deployment.last_event || "Waiting to start."}</span>
       </div>
 
-      {deployment.error_message && deployment.error_message !== deployment.last_event ? (
+      {nextStep ? <p className="deployment-next"><strong>Next:</strong> {nextStep}</p> : null}
+      {goLive.isError ? (
         <div className="notice notice-danger" role="alert">
           <AlertTriangle size={16} aria-hidden="true" />
-          <span>{deployment.error_message}</span>
+          <div className="failure">
+            <strong>{goLiveError}</strong>
+            {outdatedRole.test(goLiveError) ? <p><Link to="/aws">See how to update the role</Link></p> : null}
+          </div>
+        </div>
+      ) : null}
+      {deployment.error_message ? (
+        <div className="notice notice-danger" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <div className="failure">
+            <strong>{errorSummary}</strong>
+            {roleProblem ? <p><Link to="/aws">See how to update the role</Link></p> : null}
+            {canDestroy ? <p>AWS may already hold some of this deployment&apos;s resources. Tear it down before you try again, so nothing is left running.</p> : null}
+            {errorDetail ? <details><summary>Full error from Terraform</summary><pre>{errorDetail}</pre></details> : null}
+          </div>
         </div>
       ) : null}
       {reviewed && liveEnabled === false ? (

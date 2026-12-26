@@ -71,6 +71,43 @@ sudo ./scripts/aws/update.sh
 It backs up, pulls the newest code, rebuilds, and restarts. Don't update by
 changing the CloudFormation stack: a new `ImageId` replaces the server.
 
+### Update automatically from GitHub
+
+[`deploy-aws.yml`](../../.github/workflows/deploy-aws.yml) does this for you
+after every push to `main` that passes CI. If the server is stopped, it updates
+itself about a minute after its next start. It waits up to 20 minutes for
+running pipelines and deployments, and leaves the old version in place if they
+have not finished. It does not roll back a version that builds but fails to
+start; the workflow fails and the backup from just before it is kept.
+
+GitHub gets no AWS keys. It signs in as a role that only the `main` branch of
+your repository can use, and that role can only name a commit and start the
+update. Anyone who can push to `main` can therefore change what the server runs.
+
+Set it up once per host. The server needs the `AmazonSSMManagedInstanceCore`
+policy, which `host.yaml` already attaches.
+
+1. On the server, run `sudo ./scripts/aws/update.sh`.
+2. In the server's AWS account and region, deploy
+   [`github-deploy.yaml`](github-deploy.yaml):
+
+   ```bash
+   REPO=<owner>/<repository>
+   SUBJECT=$(curl -fsS "https://api.github.com/repos/$REPO" | python3 -c 'import json,sys
+   r = json.load(sys.stdin)
+   print("repo:%s@%s/%s@%s:ref:refs/heads/main" % (r["owner"]["login"], r["owner"]["id"], r["name"], r["id"]))')
+   aws cloudformation deploy --stack-name cloudforge-github-deploy \
+     --template-file deploy/aws/github-deploy.yaml --capabilities CAPABILITY_IAM \
+     --parameter-overrides InstanceId=<InstanceId> "GitHubSubject=$SUBJECT"
+   ```
+
+   Repositories created before 15 July 2026 use `repo:<owner>/<repository>:ref:refs/heads/main`
+   unless they opted in to the new format. If the account already has a GitHub
+   identity provider, add `CreateProvider=false`.
+3. In the GitHub repository, open **Settings → Secrets and variables → Actions →
+   Variables** and add `AWS_DEPLOY_ROLE_ARN` (the stack's `RoleArn` output) and
+   `AWS_DEPLOY_REGION`. Until both exist, the workflow does nothing.
+
 ## Move to another AWS account or server
 
 1. On the old host, make a backup and stop CloudForge, so two hosts never scale
@@ -271,7 +308,7 @@ cannot self-register.
 Each archive holds a consistent copy of the database, the Terraform state, the
 generated artifacts and `.env`. The newest seven stay in
 `/var/backups/cloudforge`; with `CLOUDFORGE_BACKUP_BUCKET` set, each one is also
-uploaded, and the stack's bucket deletes them after 30 days. Archives contain
+uploaded, and the stack's bucket deletes them after a year. Archives contain
 secrets and deployment environment values, so keep them private.
 
 [`restore.sh`](../../scripts/aws/restore.sh) saves the host's current data before

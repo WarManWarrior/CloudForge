@@ -15,6 +15,7 @@ import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
 import type { AwsAccount } from "../api/types";
 import { CopyButton } from "../components/CopyButton";
+import { RoleUpdateHelp } from "../components/RoleUpdateHelp";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PageHeader, StatusBadge } from "../components/ui";
 
@@ -247,7 +248,7 @@ export function AwsPage() {
                     </span>
                   </span>
                   <StatusBadge tone={account.status === "verified" ? "success" : account.status === "error" ? "danger" : "warning"}>
-                    {account.status}
+                    {account.needs_update ? "update needed" : account.status}
                   </StatusBadge>
                 </header>
                 <code className="account-arn" title={account.role_arn ?? ""}>{account.role_arn ?? "No role ARN"}</code>
@@ -257,12 +258,13 @@ export function AwsPage() {
                     <span>{account.last_error}</span>
                   </div>
                 ) : null}
+                {account.needs_update ? <RoleUpdateHelp region={account.region} /> : null}
                 <div className="account-meta">
                   <span>Last verified: {account.last_verified_at ? new Date(account.last_verified_at).toLocaleString() : "never"}</span>
                 </div>
                 <div className="account-actions">
                   <button
-                    className="button button-secondary button-small"
+                    className={`button ${account.needs_update ? "button-primary" : "button-secondary"} button-small`}
                     type="button"
                     onClick={() => verify.mutate(account.id)}
                     disabled={verify.isPending}

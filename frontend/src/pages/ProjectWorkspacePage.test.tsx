@@ -71,7 +71,8 @@ function routes(fetchHandler: (input: RequestInfo | URL, init?: RequestInit) => 
   if (path === "/api/aws/accounts") return jsonResponse([]);
   return jsonResponse({ detail: "Not found" }, 404);
 }) {
-  const fetchMock = installFetch(fetchHandler);
+  const fetchMock = installFetch((input, init) =>
+    String(input).endsWith("/pr") ? jsonResponse({ detail: "Not found" }, 404) : fetchHandler(input, init));
   const MockEventSource = class {
     addEventListener() {}
     close() {}
@@ -214,6 +215,20 @@ describe("Project workspace overview", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("err-9");
     expect(document.querySelectorAll(".next-step-done")).toHaveLength(0);
     expect(screen.getByText("Tier 1 · native")).toBeInTheDocument();
+  });
+
+  it("doesn't call a run complete while it is still going", async () => {
+    const running: PipelineRun = { ...run, status: "running", stage: "stage1", execution_mode: "phase1_validation_only", metric_source: "not_measured" };
+    routes(async (input) => {
+      const path = String(input);
+      if (path === `/api/projects/${project.id}`) return jsonResponse(project);
+      if (path === `/api/projects/${project.id}/runs`) return jsonResponse([running]);
+      if (path === `/api/runs/${run.id}`) return jsonResponse(running);
+      return jsonResponse([]);
+    });
+    expect(await screen.findByText("Pipeline in progress")).toBeInTheDocument();
+    expect(screen.queryByText(/Run complete/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Running now/)).toBeInTheDocument();
   });
 
   it("closes the event stream once the server reports the run is done", async () => {

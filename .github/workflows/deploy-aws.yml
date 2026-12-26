@@ -1,0 +1,83 @@
+name: Deploy to AWS
+
+# Updates the CloudForge server after CI passes on main. Setup is in
+# deploy/aws/README.md. Logs here are public, so they never show server output.
+on:
+  workflow_run:
+    workflows: ["CloudForge CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+
+concurrency:
+  group: deploy-aws
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # The event check matters: a fork can also have a branch called main.
+    if: >-
+      vars.AWS_DEPLOY_ROLE_ARN != '' && vars.AWS_DEPLOY_REGION != '' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: Sign in to AWS
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_DEPLOY_REGION }}
+          mask-aws-account-id: true
+
+      - name: Release this commit
+        run: |
+          aws ssm put-parameter --name /cloudforge/release --type String \
+            --value "$COMMIT" --overwrite > /dev/null
+          echo "Released ${COMMIT:0:7}"
+
+      - name: Update the server
+        run: |
+          set -euo pipefail
+          say() { echo "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          instance="$(aws ssm get-parameter --name /cloudforge/deploy-instance \
+            --query Parameter.Value --output text)"
+          echo "::add-mask::$instance"
+          state="$(aws ec2 describe-instances --instance-ids "$instance" \
+            --query 'Reservations[0].Instances[0].State.Name' --output text)"
+          case "$state" in
+            running|pending) ;;
+            *)
+              say "The server is $state. It will update to ${COMMIT:0:7} about a minute after it next starts."
+              exit 0 ;;
+          esac
+
+          # A server that has just started takes a moment to accept commands.
+          command=""
+          for _ in $(seq 18); do
+            command="$(aws ssm send-command --document-name CloudForge-Update \
+              --instance-ids "$instance" --query Command.CommandId --output text 2> error.txt)" && break
+            grep -q InvalidInstanceId error.txt || { cat error.txt; exit 1; }
+            sleep 10
+          done
+          [ -n "$command" ] || { echo "::error::The server is on but not accepting commands."; exit 1; }
+
+          status=Pending
+          while :; do
+            sleep 10
+            status="$(aws ssm get-command-invocation --command-id "$command" \
+              --instance-id "$instance" --query Status --output text 2> /dev/null || echo Pending)"
+            case "$status" in Pending|InProgress|Delayed) ;; *) break ;; esac
+          done
+          if [ "$status" = Success ]; then
+            say "The server is running ${COMMIT:0:7}."
+          else
+            echo "::error::The update ended with status $status. On the server, run: journalctl -u cloudforge-update"
+            exit 1
+          fi

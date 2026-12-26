@@ -102,6 +102,25 @@ class DeploymentError(RuntimeError):
     """A deployment step failed with a message safe to show to the owner."""
 
 
+_DENIED_ACTION = re.compile(r"not authorized to perform:\s*([a-zA-Z0-9-]+:[A-Za-z0-9]+)")
+
+
+def terraform_failure(label: str, output: str) -> str:
+    """One plain sentence, a blank line, then Terraform's own errors from the first one."""
+
+    start = output.find("Error:")
+    detail = (output[start:] if start >= 0 else output[-3000:]).strip()[:3000]
+    denied = list(dict.fromkeys(_DENIED_ACTION.findall(output)))
+    if denied:
+        summary = (
+            f"Your AWS role isn't allowed to do this yet. It is missing {', '.join(denied)}. "
+            "Update the role's CloudFormation stack with the current template, then try again."
+        )
+    else:
+        summary = f"{label} failed."
+    return f"{summary}\n\n{detail or 'Terraform printed no output.'}"
+
+
 class DeploymentRunner:
     """Compile, validate, apply, push, and destroy a single deployment."""
 
@@ -449,8 +468,9 @@ class DeploymentRunner:
         )
         log.append(f"{label}: exit {result.returncode}")
         if result.returncode != 0:
-            detail = self._redact(result.output, None)[-1200:]
-            raise DeploymentError(f"{label} failed: {detail or 'no output'}")
+            raise DeploymentError(
+                terraform_failure(label, self._redact(result.output, None))
+            )
         return result
 
     def _terraform_outputs(

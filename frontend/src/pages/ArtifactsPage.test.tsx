@@ -54,6 +54,17 @@ const artifacts: Artifact[] = [
   },
 ];
 
+const pullRequest = {
+  state: "open",
+  url: "https://github.com/acme/ledger/pull/42",
+  branch: "main",
+  expected: 3,
+  missing: ["infra/main.tf"],
+  changed: [],
+  note: null,
+  checked_at: "2026-12-02T10:00:00Z",
+};
+
 function renderArtifacts(handler: (input: RequestInfo | URL, init?: RequestInit) => Response | Promise<Response>) {
   installFetch(handler);
   return renderWithApp(<ArtifactsPage />, {
@@ -126,13 +137,16 @@ describe("Artifact Studio", () => {
       if (path === "/api/projects/p-1") return jsonResponse(project);
       if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
       if (path === "/api/runs/run-1/artifacts") return jsonResponse(artifacts);
+      if (path === "/api/runs/run-1/pr" && init?.method !== "POST") {
+        return jsonResponse({ ...pullRequest, state: "none", url: null });
+      }
       if (path === "/api/runs/run-1/pr") {
         expect(JSON.parse(String(init?.body))).toMatchObject({
           github_pat: "ghp_one_time_pat",
           title: "Deploy ledger",
           body: "Review these generated files",
         });
-        return jsonResponse({ pr_url: "https://github.com/acme/ledger/pull/42" });
+        return jsonResponse({ pr_url: pullRequest.url, pull_request: pullRequest });
       }
       return jsonResponse({}, 404);
     });
@@ -141,13 +155,15 @@ describe("Artifact Studio", () => {
     const dialog = screen.getByRole("dialog", { name: "Open GitHub PR" });
     expect(dialog).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText("GitHub personal access token"), "ghp_one_time_pat");
-    await userEvent.type(within(dialog).getByLabelText("Pull request title"), "Deploy ledger");
+    await userEvent.type(within(dialog).getByLabelText("Pull request title"), "{Control>}a{/Control}Deploy ledger");
     await userEvent.type(within(dialog).getByLabelText(/Description optional/i), "Review these generated files");
     await userEvent.click(within(dialog).getByRole("button", { name: "Create pull request" }));
-    expect(await screen.findByRole("link", { name: /Open on GitHub/i })).toHaveAttribute(
+    expect(await screen.findByRole("link", { name: /Review and merge on GitHub/i })).toHaveAttribute(
       "href",
       "https://github.com/acme/ledger/pull/42",
     );
+    expect(screen.getByText(/2 of 3 files are on the pull request/)).toBeInTheDocument();
+    expect(screen.getByText("infra/main.tf")).toBeInTheDocument();
     expect(calls).toContain("/api/runs/run-1/pr");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -173,7 +189,7 @@ describe("Artifact Studio", () => {
     await userEvent.click(screen.getByRole("button", { name: /Open GitHub PR/i }));
     const dialog = screen.getByRole("dialog", { name: "Open GitHub PR" });
     await userEvent.type(within(dialog).getByLabelText("GitHub personal access token"), "ghp_bad_token");
-    await userEvent.type(within(dialog).getByLabelText("Pull request title"), "Deploy ledger");
+    await userEvent.type(within(dialog).getByLabelText("Pull request title"), "{Control>}a{/Control}Deploy ledger");
     await userEvent.click(within(dialog).getByRole("button", { name: "Create pull request" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("GitHub denied the pull request (403)");
@@ -208,7 +224,7 @@ describe("Artifact Studio", () => {
       if (String(input) === "/api/projects/p-1/runs") return jsonResponse([]);
       return jsonResponse({}, 404);
     });
-    expect(await screen.findByText("No run artifacts yet")).toBeInTheDocument();
+    expect(await screen.findByText("No files yet")).toBeInTheDocument();
   });
 
   it("makes pathless files that have no tab reachable", async () => {

@@ -75,15 +75,15 @@ export function RunProgress({ runId }: { runId: string }) {
   const phase1Fallback =
     runQuery.data?.phase1_fallback === true ||
     runQuery.data?.execution_mode === "phase1_fallback";
-  const statusText = phase1Fallback
-    ? "Phase 1 fallback — no calibration measured"
-    : phase1Only
-      ? "Run complete, not measured"
-      : completed
-        ? "Run complete"
-        : failed
-          ? "Run needs attention"
-          : "Pipeline in progress";
+  const statusText = failed
+    ? "Run needs attention"
+    : !completed
+      ? "Pipeline in progress"
+      : phase1Fallback
+        ? "Run complete, but the app didn't start in the sandbox"
+        : phase1Only
+          ? "Run complete, not measured"
+          : "Run complete";
 
   return (
     <section className="run-progress" aria-label="Pipeline stage progress">
@@ -94,9 +94,9 @@ export function RunProgress({ runId }: { runId: string }) {
         </div>
         <span className="live-indicator">
           <Radio size={14} aria-hidden="true" />
-          {phase1Fallback
-            ? "Estimates only"
-            : phase1Only
+          {!runQuery.data
+            ? "Checking"
+            : phase1Only || phase1Fallback
               ? "Estimates only"
               : runQuery.data?.execution_mode === "calibrated_simulation"
                 ? "Simulated"
@@ -146,7 +146,7 @@ export function RunProgress({ runId }: { runId: string }) {
           These numbers are simulated. They weren&apos;t measured on a running copy of your app.
         </p>
       )}
-      {(phase1Only || phase1Fallback) && (
+      {completed && (phase1Only || phase1Fallback) && (
         <p className="mode-disclosure">
           {phase1Fallback
             ? "The app didn't start in the sandbox, so the files use estimates only."

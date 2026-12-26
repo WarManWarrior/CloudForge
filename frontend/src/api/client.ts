@@ -20,6 +20,7 @@ import type {
   GateEvidence,
   GateSummary,
   PipelineRun,
+  PullRequest,
   PreflightSummary,
   Project,
   ProjectUpdateInput,
@@ -329,8 +330,10 @@ export const api = {
   adminRuns: () => apiFetch<AdminRun[]>("/api/admin/runs"),
   adminAudit: () => apiFetch<AuditEvent[]>("/api/admin/audit"),
   createPr: (runId: string, githubPat: string, title: string, body: string) =>
-    apiFetch<{ pr_url: string }>(`/api/runs/${encodeURIComponent(runId)}/pr`, {
+    apiFetch<{ pr_url: string; pull_request: PullRequest }>(`/api/runs/${encodeURIComponent(runId)}/pr`, {
       method: "POST",
       body: JSON.stringify({ github_pat: githubPat, title, body }),
     }),
+  pullRequest: (runId: string, refresh = false) =>
+    apiFetch<PullRequest>(`/api/runs/${encodeURIComponent(runId)}/pr${refresh ? "?refresh=true" : ""}`),
 };

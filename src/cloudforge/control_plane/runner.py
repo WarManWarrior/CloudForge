@@ -39,6 +39,8 @@ class RunnerRequest(BaseModel):
     owner_id: str
     repo_path: str
     repo_url: str
+    # Names the Helm chart and its folder, so a new run updates the files of the last one.
+    app_name: str | None = None
     framework: Literal[
         "fastapi",
         "flask",
@@ -470,7 +472,7 @@ def _execute_stages(settings: Settings, request: RunnerRequest) -> RunnerResult:
 
         entrypoint = django_wsgi_module(repo_path)
     config = CompilerConfig(
-        app_name=f"run-{request.run_id[:8]}",
+        app_name=request.app_name or f"run-{request.run_id[:8]}",
         framework=request.framework,  # type: ignore[arg-type]
         entrypoint=entrypoint,
         port=request.port,
