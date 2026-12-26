@@ -15,7 +15,11 @@ from cloudforge.control_plane import aws_verifier
 from cloudforge.control_plane.aws_verifier import OUTDATED_ROLE, AwsConnectionVerifier
 from cloudforge.control_plane.db import utcnow_iso
 from cloudforge.control_plane.services import GitHubPRService, _git_blob_sha
-from cloudforge.deploy.deployer import terraform_failure
+from cloudforge.deploy.deployer import (
+    DeploymentRequest,
+    DeploymentRunner,
+    terraform_failure,
+)
 
 REPO = "https://github.com/owner/repo"
 ROLE = "arn:aws:iam::111122223333:role/CloudForgeDeployerRole"
@@ -224,3 +228,18 @@ def test_progress_of_an_unmeasured_run_is_accepted(tmp_path: Path, mode: str) ->
         headers={settings.runner_token_header: settings.runner_token_value()},
     )
     assert response.status_code == 202, response.text
+
+
+@pytest.mark.parametrize("step", ["execute", "destroy"])
+def test_terraform_downloads_go_but_the_state_stays(tmp_path: Path, step: str) -> None:
+    provider = tmp_path / ".terraform" / "providers" / "aws"
+    provider.mkdir(parents=True)
+    (tmp_path / "terraform.tfstate").write_text("{}", encoding="utf-8")
+    request = DeploymentRequest(
+        deployment_id="12345678-aaaa", project_id="p", project_name="demo",
+        aws_region="us-east-1", mode="dry_run", workspace_dir=tmp_path,
+        validate_external=False,
+    )
+    getattr(DeploymentRunner(), step)(request)
+    assert not (tmp_path / ".terraform").exists()
+    assert (tmp_path / "terraform.tfstate").read_text(encoding="utf-8") == "{}"
