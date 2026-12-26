@@ -6,8 +6,42 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    # Live tests every Monday, so they can't go stale between releases.
+    - cron: "17 3 * * 1"
 
 jobs:
+  # Live tests take several minutes and need real containers. They run weekly,
+  # on demand, and on pull requests that touch code only they can exercise.
+  live-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Decide whether the live tests are needed
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=false
+          case "$EVENT" in
+            schedule|workflow_dispatch) run=true ;;
+            pull_request)
+              # HEAD is the merge commit, so its first parent is the base branch.
+              changed=$(git diff --name-only HEAD^1 HEAD)
+              if grep -qE '^(src/cloudforge/(sandbox|compiler)/|corpus/|deploy/aws/Dockerfile\.paketo$|scripts/aws/docker-user-guard\.sh$|tests/integration/|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+                run=true
+              fi
+              ;;
+          esac
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
   lint-and-unit:
     runs-on: ubuntu-latest
     strategy:
@@ -114,7 +148,8 @@ jobs:
         run: python -m pytest -m "integration and not docker and not k3d and not node and not package and not iac" -q
 
   sandbox-smoke:
-    if: github.event_name == 'workflow_dispatch'
+    needs: live-scope
+    if: needs.live-scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -144,7 +179,8 @@ jobs:
           python -m pytest -m "docker and not k3d and not node" -q
 
   builder-escape:
-    if: github.event_name == 'workflow_dispatch'
+    needs: live-scope
+    if: needs.live-scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -190,7 +226,8 @@ jobs:
             tests/integration/test_builder_escape.py -v -s
 
   byod-paketo:
-    if: github.event_name == 'workflow_dispatch'
+    needs: live-scope
+    if: needs.live-scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -238,7 +275,8 @@ jobs:
             tests/integration/test_paketo_real_build.py -v -s
 
   iac-validator-integration:
-    if: github.event_name == 'workflow_dispatch'
+    needs: live-scope
+    if: needs.live-scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -287,7 +325,8 @@ jobs:
             tests/integration/test_iac_validator_integration.py -q -s
 
   gate-b-live-k3d:
-    if: github.event_name == 'workflow_dispatch'
+    needs: live-scope
+    if: needs.live-scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
