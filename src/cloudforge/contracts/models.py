@@ -788,6 +788,8 @@ class CalibrationResult(BaseModel):
     used_fallback_priors: bool = False
     used_fallback_cpu: bool = False
     used_fallback_mem: bool = False
+    cpu_prior_reason: str | None = None
+    mem_prior_reason: str | None = None
     ridge_lambda_cpu: float = Field(ge=0.0)
     ridge_lambda_mem: float = Field(ge=0.0)
     cpu_r2_diag: float

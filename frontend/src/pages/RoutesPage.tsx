@@ -11,7 +11,6 @@ import {
 } from "recharts";
 import { ShieldAlert } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
-import { gateAFailureReason } from "../app/gateA";
 import { api } from "../api/client";
 import { ProjectTabs } from "../components/ProjectTabs";
 import { Card, DataTable, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
@@ -34,11 +33,6 @@ export function RoutesPage() {
     queryFn: () => api.intelligence(latestRun!.id),
     enabled: Boolean(latestRun?.id),
   });
-  const gatesQuery = useQuery({
-    queryKey: ["gate-summary"],
-    queryFn: api.gateSummary,
-    retry: false,
-  });
 
   if (projectQuery.isLoading || runsQuery.isLoading) return <LoadingState />;
   if (projectQuery.isError) return <ErrorState error={projectQuery.error} />;
@@ -52,7 +46,6 @@ export function RoutesPage() {
     "Measured": route.w_cpu_cal,
   }));
   const measured = Boolean(intelligence?.calibration.available);
-  const gateA = gatesQuery.data?.gate_a;
 
   return (
     <div className="page-stack">
@@ -72,18 +65,6 @@ export function RoutesPage() {
               the app logged, with secrets removed:
             </p>
             <pre className="code-content"><code>{intelligence.startup_diagnostic}</code></pre>
-          </div>
-        </div>
-      )}
-      {gateA && !gateA.passed && (
-        <div className="notice notice-warning">
-          <ShieldAlert size={18} aria-hidden="true" />
-          <div>
-            <strong>Treat the per-route estimates as rough</strong>
-            <p>
-              {gateAFailureReason(gateA)} Until it passes, CloudForge gives every route the same weight when it
-              sets capacity.
-            </p>
           </div>
         </div>
       )}
@@ -120,17 +101,31 @@ export function RoutesPage() {
             <div className="chart-frame chart-frame-tall" role="img" aria-label="Bar chart comparing estimated and measured CPU time by route">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData} margin={{ top: 16, right: 12, bottom: 8, left: 4 }}>
-                  <CartesianGrid stroke="#ebebeb" vertical={false} />
-                  <XAxis dataKey="route" tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
-                  <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="Estimated from code" fill="#a1a1a1" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Measured" fill="#0070f3" radius={[4, 4, 0, 0]} />
+                  <CartesianGrid stroke="var(--line)" vertical={false} />
+                  <XAxis dataKey="route" tickLine={false} axisLine={false} tick={{ fill: "var(--muted)", fontSize: 12 }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fill: "var(--muted)", fontSize: 12 }} />
+                  <Tooltip cursor={{ fill: "var(--surface-3)" }} contentStyle={{ background: "var(--surface-2)", border: "1px solid var(--line-strong)", borderRadius: 8 }} itemStyle={{ color: "var(--ink)" }} />
+                  <Legend formatter={(value: string) => <span className="chart-legend">{value}</span>} />
+                  <Bar dataKey="Estimated from code" fill="var(--chart-quiet)" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="Measured" fill="var(--chart-1)" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </Card>
+          {intelligence.calibration.cpu_prior_reason || intelligence.calibration.memory_prior_reason ? (
+            <Card>
+              <h2 className="card-title">Where the fit started</h2>
+              <p className="card-copy">
+                The sandbox measures the whole app under different mixes of requests. To split that between
+                routes, CloudForge starts from the code estimates, or from equal weights when those predict this
+                app&apos;s measurements better.
+              </p>
+              <dl className="starting-points">
+                <StartingPoint name="CPU" equal={intelligence.calibration.fallback_cpu} reason={intelligence.calibration.cpu_prior_reason} />
+                <StartingPoint name="Memory" equal={intelligence.calibration.fallback_memory} reason={intelligence.calibration.memory_prior_reason} />
+              </dl>
+            </Card>
+          ) : null}
           </>
           ) : (
             <div className="notice notice-neutral" role="status">
@@ -167,6 +162,18 @@ export function RoutesPage() {
           </Card>
         </>
       )}
+    </div>
+  );
+}
+
+function StartingPoint({ name, equal, reason }: { name: string; equal: boolean; reason?: string | null }) {
+  return (
+    <div>
+      <dt>{name}</dt>
+      <dd>
+        <strong>{equal ? "Equal weights" : "Code estimates"}</strong>
+        {reason ? <small>{reason.charAt(0).toUpperCase() + reason.slice(1)}.</small> : null}
+      </dd>
     </div>
   );
 }

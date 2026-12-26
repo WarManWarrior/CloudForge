@@ -37,6 +37,7 @@ def _network_module(config: CompilerConfig) -> dict[str, str]:
     main = _clean(
         """
         data "aws_availability_zones" "available" {
+          #checkov:skip=CKV_AWS_394:only the first three zones are used; new zones do not change the result
           state                  = "available"
           all_availability_zones = false
           filter {
@@ -67,8 +68,8 @@ def _network_module(config: CompilerConfig) -> dict[str, str]:
 
         data "aws_caller_identity" "current" {}
 
-        #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
         resource "aws_kms_key" "flow_logs" {
+          #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
           description             = "${var.name_prefix} VPC flow log key"
           deletion_window_in_days = 7
           enable_key_rotation     = true
@@ -284,8 +285,8 @@ def _edge_module(config: CompilerConfig) -> dict[str, str]:
 
         data "aws_caller_identity" "current" {}
 
-        #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
         resource "aws_kms_key" "logs" {
+          #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
           description             = "${var.name_prefix} edge logs"
           deletion_window_in_days = 7
           enable_key_rotation     = true
@@ -300,10 +301,10 @@ def _edge_module(config: CompilerConfig) -> dict[str, str]:
           })
         }
 
-        #checkov:skip=CKV_AWS_18:access logging requires a separate log-archive bucket and account baseline
-        #checkov:skip=CKV_AWS_144:cross-region replication is an operator disaster-recovery decision
-        #checkov:skip=CKV2_AWS_62:S3 event notifications are not required for an ALB/CloudFront log bucket
         resource "aws_s3_bucket" "logs" {
+          #checkov:skip=CKV_AWS_18:access logging requires a separate log-archive bucket and account baseline
+          #checkov:skip=CKV_AWS_144:cross-region replication is an operator disaster-recovery decision
+          #checkov:skip=CKV2_AWS_62:S3 event notifications are not required for an ALB/CloudFront log bucket
           bucket = "${var.name_prefix}-edge-logs"
         }
 
@@ -527,6 +528,7 @@ def _edge_module(config: CompilerConfig) -> dict[str, str]:
         }
 
         resource "aws_lb" "this" {
+          #checkov:skip=CKV2_AWS_76:the attached web ACL includes AWSManagedRulesKnownBadInputsRuleSet
           name                       = substr("${var.name_prefix}-alb", 0, 32)
           internal                   = false
           load_balancer_type         = "application"
@@ -615,10 +617,11 @@ def _edge_module(config: CompilerConfig) -> dict[str, str]:
           }
         }
 
-        #checkov:skip=CKV_AWS_310:single-origin application; multi-region origin failover is an operator extension
-        #checkov:skip=CKV_AWS_374:global application requires unrestricted geo access; WAF rate limits remain enabled
-        #checkov:skip=CKV2_AWS_46:S3 bucket is an access-log target, not a CloudFront origin
         resource "aws_cloudfront_distribution" "this" {
+          #checkov:skip=CKV_AWS_310:single-origin application; multi-region origin failover is an operator extension
+          #checkov:skip=CKV_AWS_374:global application requires unrestricted geo access; WAF rate limits remain enabled
+          #checkov:skip=CKV2_AWS_46:S3 bucket is an access-log target, not a CloudFront origin
+          #checkov:skip=CKV2_AWS_47:the attached web ACL includes AWSManagedRulesKnownBadInputsRuleSet
           enabled             = true
           is_ipv6_enabled     = true
           default_root_object = "index.html"
@@ -734,6 +737,12 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
         data "aws_caller_identity" "current" {}
         data "aws_partition" "current" {}
 
+        locals {
+          ec2_arn             = "arn:${data.aws_partition.current.partition}:ec2:*"
+          cluster_tag         = "kubernetes.io/cluster/${var.cluster_name}"
+          karpenter_resources = ["fleet", "instance", "volume", "network-interface", "launch-template", "spot-instances-request"]
+        }
+
         resource "aws_iam_role" "cluster" {
           name = "${var.name_prefix}-eks-cluster"
 
@@ -781,8 +790,8 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
           depends_on = [aws_iam_role_policy_attachment.cluster]
         }
 
-        #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
         resource "aws_kms_key" "eks" {
+          #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
           description             = "${var.name_prefix} EKS secrets"
           deletion_window_in_days = 7
           enable_key_rotation     = true
@@ -867,9 +876,6 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
           })
         }
 
-        #checkov:skip=CKV_AWS_288:Karpenter requires account-wide EC2 discovery; scoped by cluster tags and IRSA
-        #checkov:skip=CKV_AWS_290:Karpenter requires account-wide EC2 discovery; write actions are cluster-tag constrained
-        #checkov:skip=CKV_AWS_355:Karpenter discovery actions are not resource-restrictable; IRSA and cluster tags scope them
         resource "aws_iam_role_policy" "karpenter" {
           name = "${var.name_prefix}-karpenter"
           role = aws_iam_role.karpenter.id
@@ -877,36 +883,78 @@ def _compute_module(config: CompilerConfig) -> dict[str, str]:
             Version = "2012-10-17"
             Statement = [
               {
+                Sid      = "LaunchFromSharedResources"
+                Effect   = "Allow"
+                Action   = ["ec2:RunInstances", "ec2:CreateFleet"]
+                Resource = [for kind in ["image", "snapshot", "security-group", "subnet"] : "${local.ec2_arn}:${kind == "image" || kind == "snapshot" ? "" : "*"}:${kind}/*"]
+              },
+              {
+                Sid      = "LaunchFromClusterTemplates"
+                Effect   = "Allow"
+                Action   = ["ec2:RunInstances", "ec2:CreateFleet"]
+                Resource = "${local.ec2_arn}:*:launch-template/*"
+                Condition = {
+                  StringEquals = { "aws:ResourceTag/${local.cluster_tag}" = "owned" }
+                }
+              },
+              {
+                Sid      = "CreateClusterResources"
+                Effect   = "Allow"
+                Action   = ["ec2:RunInstances", "ec2:CreateFleet", "ec2:CreateLaunchTemplate"]
+                Resource = [for kind in local.karpenter_resources : "${local.ec2_arn}:*:${kind}/*"]
+                Condition = {
+                  StringEquals = { "aws:RequestTag/${local.cluster_tag}" = "owned" }
+                }
+              },
+              {
+                Sid      = "TagClusterResourcesOnCreate"
+                Effect   = "Allow"
+                Action   = ["ec2:CreateTags"]
+                Resource = [for kind in local.karpenter_resources : "${local.ec2_arn}:*:${kind}/*"]
+                Condition = {
+                  StringEquals = {
+                    "aws:RequestTag/${local.cluster_tag}" = "owned"
+                    "ec2:CreateAction"                    = ["RunInstances", "CreateFleet", "CreateLaunchTemplate"]
+                  }
+                }
+              },
+              {
+                Sid      = "DeleteClusterResources"
+                Effect   = "Allow"
+                Action   = ["ec2:TerminateInstances", "ec2:DeleteLaunchTemplate"]
+                Resource = ["${local.ec2_arn}:*:instance/*", "${local.ec2_arn}:*:launch-template/*"]
+                Condition = {
+                  StringEquals = { "aws:ResourceTag/${local.cluster_tag}" = "owned" }
+                }
+              },
+              {
+                Sid    = "ReadOnlyDiscovery"
                 Effect = "Allow"
                 Action = [
-                  "ec2:CreateLaunchTemplate",
-                  "ec2:CreateFleet",
-                  "ec2:RunInstances",
-                  "ec2:CreateTags",
-                  "ec2:TerminateInstances",
-                  "ec2:DescribeLaunchTemplates",
-                  "ec2:DescribeInstances",
-                  "ec2:DescribeInstanceTypes",
-                  "ec2:DescribeInstanceTypeOfferings",
                   "ec2:DescribeAvailabilityZones",
-                  "ec2:DescribeSubnets",
+                  "ec2:DescribeImages",
+                  "ec2:DescribeInstances",
+                  "ec2:DescribeInstanceTypeOfferings",
+                  "ec2:DescribeInstanceTypes",
+                  "ec2:DescribeLaunchTemplates",
                   "ec2:DescribeSecurityGroups",
-                  "ec2:DescribeSpotPriceHistory"
+                  "ec2:DescribeSpotPriceHistory",
+                  "ec2:DescribeSubnets",
+                  "pricing:GetProducts"
                 ]
                 Resource = "*"
               },
               {
+                Sid      = "ReadPublicAmiParameters"
+                Effect   = "Allow"
+                Action   = ["ssm:GetParameter"]
+                Resource = "arn:${data.aws_partition.current.partition}:ssm:*::parameter/aws/service/*"
+              },
+              {
+                Sid      = "PassNodeRole"
                 Effect   = "Allow"
                 Action   = ["iam:PassRole"]
                 Resource = aws_iam_role.node.arn
-              },
-              {
-                Effect = "Allow"
-                Action = [
-                  "pricing:GetProducts",
-                  "ssm:GetParameter"
-                ]
-                Resource = "*"
               }
             ]
           })
@@ -1073,8 +1121,8 @@ def _data_module(config: CompilerConfig, data: DataServices) -> dict[str, str]:
 
         data "aws_caller_identity" "current" {{}}
 
-        #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
         resource "aws_kms_key" "data" {{
+          #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
           description             = "${{var.name_prefix}} data encryption"
           deletion_window_in_days = 7
           enable_key_rotation     = true
@@ -1272,8 +1320,8 @@ def _observability_module(config: CompilerConfig) -> dict[str, str]:
         """
         data "aws_caller_identity" "current" {}
 
-        #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
         resource "aws_kms_key" "logs" {
+          #checkov:skip=CKV2_AWS_64:KMS key policy is managed by the account security baseline
           description             = "${var.name_prefix} application logs"
           deletion_window_in_days = 7
           enable_key_rotation     = true
@@ -1360,19 +1408,16 @@ def _environment_root(
     node_sizes = '["m6i.large"]' if env != "prod" else '["m6i.xlarge"]'
     node_max = 10 if env != "prod" else 50
     backend = _clean(
-        """
-        # Remote state is intentionally a placeholder. Uncomment and provide the
-        # bucket/table through the generated CD workflow variables before apply.
-        #
-        # terraform {
-        #   backend "s3" {
-        #     bucket         = "REPLACE_WITH_TF_STATE_BUCKET"
-        #     key            = "cloudforge/ENVIRONMENT/terraform.tfstate"
-        #     region         = "REPLACE_WITH_AWS_REGION"
-        #     dynamodb_table = "REPLACE_WITH_TF_STATE_LOCK_TABLE"
-        #     encrypt        = true
-        #   }
-        # }
+        f"""
+        # The bucket, region and lock table belong to your AWS account, so they are
+        # passed to `terraform init -backend-config=...` by the CD workflow.
+        # For a local check without an account: terraform init -backend=false
+        terraform {{
+          backend "s3" {{
+            key     = "cloudforge/{env}/terraform.tfstate"
+            encrypt = true
+          }}
+        }}
         """
     )
     main = _clean(
@@ -1546,30 +1591,8 @@ def render_terraform(
           - terraform
         quiet: true
         compact: true
-        # Narrow, documented exceptions only. Core encryption, private-subnet,
-        # WAF, TLS, EKS logging, flow-log, and IAM-scope checks are satisfied in
-        # the templates; these require external resources or are false positives.
-        skip-check:
-          # Karpenter requires account-wide EC2 discovery; IRSA and cluster tags scope it.
-          - CKV_AWS_288
-          - CKV_AWS_290
-          - CKV_AWS_355
-          # Single-origin application; multi-region CloudFront failover is an operator extension.
-          - CKV_AWS_310
-          # Global application requires unrestricted geo access; WAF rate limits remain active.
-          - CKV_AWS_374
-          # AZ filter is pinned to opt-in-not-required; Checkov requires a static zone-id list.
-          - CKV_AWS_394
-          # S3 bucket is the ALB/CloudFront access-log target, not a CloudFront origin.
-          - CKV2_AWS_46
-          # WAF includes AWSManagedRulesKnownBadInputsRuleSet; Checkov's AMR parser misses it.
-          - CKV2_AWS_47
-          - CKV2_AWS_76
-          # Log-archive bucket access logging, event notifications, and cross-region
-          # replication require a separate account-level log-archive/DR bucket.
-          - CKV_AWS_18
-          - CKV_AWS_144
-          - CKV2_AWS_62
+        # Accepted exceptions are `checkov:skip` comments inside the resource they
+        # refer to, each with its reason, so every Checkov run sees the same result.
         """
     )
     files["infra/README.md"] = _clean(
@@ -1581,8 +1604,13 @@ def render_terraform(
         - Environments: dev, staging, prod under `infra/environments/`.
         - Modules: network, edge, compute, data, observability.
         - Data toggles: redis={data.redis} engine={data.redis_engine}, postgres={data.postgres}, mongodb={data.mongodb}.
-        - State backend is a commented S3+DynamoDB placeholder. Run
-          `terraform init -backend=false` for static validation only.
+        - State is kept in S3. The CD workflow passes the bucket, region and lock
+          table from repository variables; use `terraform init -backend=false` for
+          static validation without an AWS account.
+        - Pull requests are always checked. The plan is added once `AWS_ROLE_ARN`,
+          `AWS_REGION` and `TF_STATE_BUCKET` are set as repository variables.
+        - Nothing is created on merge. Start the `CloudForge CD` workflow by hand to
+          apply; an EKS cluster and its NAT gateways are billed while they exist.
         - Karpenter NodePool/EC2NodeClass are standalone YAML under
           `infra/modules/compute/karpenter/`; they are not `kubernetes_manifest`
           resources so offline `terraform validate` works.

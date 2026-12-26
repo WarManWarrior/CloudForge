@@ -25,14 +25,15 @@ function contrast(a: string, b: string): number {
 }
 
 describe("theme", () => {
-  it("is a light theme with no second colour scheme", () => {
-    expect(root).toMatch(/color-scheme:\s*light;/);
+  it("is a dark theme with no second colour scheme", () => {
+    expect(root).toMatch(/color-scheme:\s*dark;/);
     expect(stylesheet).not.toMatch(/prefers-color-scheme/);
   });
 
   it.each([
     ["ink", "surface-3"], ["body", "surface-3"], ["muted", "surface-3"], ["muted-2", "surface-3"],
     ["link", "link-soft"], ["amber", "amber-soft"], ["danger", "danger-soft"], ["live", "live-soft"],
+    ["ok", "ok-soft"], ["on-accent", "accent"], ["on-accent", "accent-active"], ["link", "surface-3"],
   ])("keeps --%s readable on --%s", (text, background) => {
     expect(contrast(token(text), token(background))).toBeGreaterThanOrEqual(4.5);
   });

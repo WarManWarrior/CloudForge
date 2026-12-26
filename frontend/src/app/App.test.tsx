@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 
@@ -28,13 +28,19 @@ describe("public routing", () => {
     window.history.pushState({}, "", "/");
     render(<App />);
     expect(
-      await screen.findByRole("heading", { name: /Your backend\. Your AWS\./i }),
+      await screen.findByRole("heading", { name: /Know the bill before you deploy/i }),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Get started/i })).toHaveAttribute("href", "/signup");
     expect(screen.getAllByRole("link", { name: /Sign in/i }).some((link) => link.getAttribute("href") === "/login")).toBe(true);
     expect(screen.queryByRole("link", { name: /Operator console/i })).not.toBeInTheDocument();
     expect(document.title).toMatch(/CloudForge$/);
     expect(screen.getByRole("heading", { name: /From repository to your account/i })).toBeInTheDocument();
+    // The cost demo and the example report respond to their controls.
+    expect(document.querySelector("output")).toHaveTextContent("$35.48");
+    fireEvent.click(screen.getByRole("radio", { name: /Large/ }));
+    expect(document.querySelector("output")).toHaveTextContent("$62.");
+    fireEvent.click(screen.getByRole("button", { name: "Show a failure" }));
+    expect(screen.getByText("Stopped. Nothing was created.")).toBeInTheDocument();
   });
 
   it("keeps the admin console out of an authenticated member session", async () => {

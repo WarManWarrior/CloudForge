@@ -5,6 +5,10 @@
 # guard rule is inserted at position 1. IPv4 metadata traffic is denied with an
 # explicit 169.254.169.254/32 rule and a broader 169.254.0.0/16 rule.
 #
+# One exception: the API gets its AWS credentials from the metadata service, so
+# its own bridge (cloudforge-api-egress in the compose file) may reach that one
+# address. Builds, the runner and profiled apps are never attached to it.
+#
 # Usage (as root, after Docker is running):
 #   ./scripts/aws/docker-user-guard.sh apply
 #   ./scripts/aws/docker-user-guard.sh check
@@ -15,6 +19,7 @@ CHAIN="DOCKER-USER"
 IPV4_METADATA="169.254.169.254/32"
 IPV4_LINK_LOCAL="169.254.0.0/16"
 IPV6_LINK_LOCAL="fe80::/10"
+API_BRIDGE="br-cf-api"
 
 usage() {
     echo "usage: $0 {apply|check|remove}" >&2
@@ -70,10 +75,19 @@ remove_rule() {
     done
 }
 
+remove_api_exception() {
+    while iptables -C DOCKER-USER -i "$API_BRIDGE" -d "$IPV4_METADATA" -j RETURN >/dev/null 2>&1; do
+        iptables -D DOCKER-USER -i "$API_BRIDGE" -d "$IPV4_METADATA" -j RETURN
+    done
+}
+
 apply_all() {
     require_chain
     apply_rule iptables "$IPV4_METADATA"
     apply_rule iptables "$IPV4_LINK_LOCAL"
+    # Re-inserted every time so it always sits above the DROP rules.
+    remove_api_exception
+    iptables -I DOCKER-USER 1 -i "$API_BRIDGE" -d "$IPV4_METADATA" -j RETURN
     require_ip6tables_if_needed
     if ipv6_available; then
         apply_rule ip6tables "$IPV6_LINK_LOCAL"
@@ -97,6 +111,7 @@ check_all() {
 
 remove_all() {
     require_chain
+    remove_api_exception
     remove_rule iptables "$IPV4_METADATA"
     remove_rule iptables "$IPV4_LINK_LOCAL"
     if ipv6_available && command -v ip6tables >/dev/null 2>&1; then

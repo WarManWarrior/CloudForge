@@ -134,7 +134,7 @@ services:
         condition: service_healthy
     networks:
       - cloudforge
-      - cloudforge-egress
+      - cloudforge-api-egress
 
   docker-socket-proxy:
     image: tecnativa/docker-socket-proxy:0.3.0
@@ -273,9 +273,15 @@ networks:
   cloudforge:
     driver: bridge
     internal: true
-  # Egress for STS/ECR/CloudWatch and image pushes; the API is not published here.
+  # Egress for the runner's clones and tool downloads.
   cloudforge-egress:
     driver: bridge
+  # Egress for the API only: STS, ECR and CloudWatch. The fixed bridge name lets
+  # scripts/aws/docker-user-guard.sh allow instance metadata here and nowhere else.
+  cloudforge-api-egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-cf-api
   # Edge network only for Nginx so published 80/443 work (internal networks do
   # not support host port publishing); api never joins this network.
   cloudforge-edge:

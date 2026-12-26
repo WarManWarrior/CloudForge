@@ -102,9 +102,30 @@ def test_data_toggles_default_off_and_valkey_when_detected() -> None:
     )
 
 
-def test_backend_is_a_commented_placeholder() -> None:
+def test_backend_keeps_state_without_naming_an_account() -> None:
     bundle = render_bundle(_config(), _bounds())
     backend = bundle.terraform_files["infra/environments/prod/backend.tf"]
-    assert "# terraform {" in backend
     assert "backend \"s3\"" in backend
-    assert "dynamodb_table" in backend
+    assert "cloudforge/prod/terraform.tfstate" in backend
+    assert "bucket  " not in backend and "REPLACE_WITH" not in backend
+
+
+def test_checkov_exceptions_sit_inside_the_block_they_excuse() -> None:
+    """Checkov ignores a skip comment placed above a resource."""
+
+    for name, text in render_bundle(_config(), _bounds()).terraform_files.items():
+        if not name.endswith(".tf"):
+            continue
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if "checkov:skip" in line:
+                before = [item for item in lines[:index] if "checkov:skip" not in item]
+                assert before[-1].endswith("{"), f"{name}:{index + 1}"
+                assert line.split(":", 2)[2], "an exception needs a reason"
+
+
+def test_karpenter_can_only_delete_its_own_cluster_resources() -> None:
+    compute = render_bundle(_config(), _bounds()).terraform_files["infra/modules/compute/main.tf"]
+    delete = compute.split('Sid      = "DeleteClusterResources"')[1].split("Sid ")[0]
+    assert "ec2:TerminateInstances" in delete
+    assert "aws:ResourceTag/${local.cluster_tag}" in delete
