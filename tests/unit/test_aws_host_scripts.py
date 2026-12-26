@@ -143,6 +143,33 @@ def test_restore_refuses_a_file_that_is_not_a_backup(tmp_path: Path) -> None:
     assert host.accounts() == ["333333333333"]
 
 
+def test_renewed_certificate_reaches_the_site_whatever_its_name(tmp_path: Path) -> None:
+    lines = (SCRIPTS / "bootstrap.sh").read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.endswith("deploy/cloudforge.sh <<HOOK"))
+    end = lines.index("HOOK", start)
+    lineage, site, binaries = (tmp_path / name for name in ("example.sslip.io", "certs", "bin"))
+    for folder in (lineage, site, binaries):
+        folder.mkdir()
+    for name in ("fullchain", "privkey"):
+        (lineage / f"{name}.pem").write_text(f"new {name}", encoding="utf-8")
+    # Only root may set the owner, so the stand-in just copies.
+    fake_install = '#!/bin/bash\ncp "${@: -2:1}" "${@: -1}"\n'
+    (binaries / "install").write_text(fake_install, encoding="utf-8")
+    (binaries / "install").chmod(0o755)
+    path = f"{binaries}{os.pathsep}{os.environ['PATH']}"
+    environ = {**os.environ, "PATH": path, "CERT_DIR": str(site)}
+    hook = subprocess.run(
+        ["bash", "-c", "\n".join(["cat <<HOOK", *lines[start + 1 : end + 1]])],
+        env=environ, capture_output=True, text=True, check=True, timeout=30,
+    ).stdout
+    subprocess.run(
+        ["sh", "-c", hook],
+        env={**environ, "RENEWED_LINEAGE": str(lineage)}, check=True, timeout=30,
+    )
+    assert (site / "fullchain.pem").read_text(encoding="utf-8") == "new fullchain"
+    assert (site / "privkey.pem").read_text(encoding="utf-8") == "new privkey"
+
+
 def test_scripts_parse() -> None:
     for script in SCRIPTS.glob("*.sh"):
         subprocess.run(["bash", "-n", str(script)], check=True)
