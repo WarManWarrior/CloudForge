@@ -69,6 +69,33 @@ volume_path() {
     docker volume inspect -f '{{.Mountpoint}}' "$name"
 }
 
+# Runs and deployments live inside the API process, so a restart kills them.
+active_work() {
+    [ -n "$(compose ps -q --status running api 2>/dev/null)" ] || { echo 0; return; }
+    compose exec -T api python - 2>/dev/null <<'PY' || { warn "could not check for running work"; echo 0; }
+import os
+import sqlite3
+
+db = sqlite3.connect(f"file:{os.environ['CLOUDFORGE_DB_PATH']}?mode=ro", uri=True)
+print(db.execute(
+    "SELECT (SELECT COUNT(*) FROM pipeline_runs WHERE status IN ('queued', 'running'))"
+    " + (SELECT COUNT(*) FROM deployments WHERE status IN"
+    " ('queued', 'compiling', 'validating', 'applying', 'destroying'))"
+).fetchone()[0])
+PY
+}
+
+wait_until_idle() {
+    local active
+    for _ in $(seq "${CLOUDFORGE_IDLE_CHECKS:-120}"); do
+        active="$(active_work)"
+        [ "$active" != 0 ] || return 0
+        echo "Waiting for $active running pipelines or deployments to finish"
+        sleep "${CLOUDFORGE_IDLE_SECONDS:-10}"
+    done
+    die "work is still running after 20 minutes, so the old version was left in place"
+}
+
 wait_until_healthy() {
     local domain
     domain="$(env_get CLOUDFORGE_DOMAIN)"
