@@ -153,15 +153,18 @@ def test_renewed_certificate_reaches_the_site_whatever_its_name(tmp_path: Path) 
     for name in ("fullchain", "privkey"):
         (lineage / f"{name}.pem").write_text(f"new {name}", encoding="utf-8")
     # Only root may set the owner, so the stand-in just copies.
-    (binaries / "install").write_text('#!/bin/bash\ncp "${@: -2:1}" "${@: -1}"\n', encoding="utf-8")
+    fake_install = '#!/bin/bash\ncp "${@: -2:1}" "${@: -1}"\n'
+    (binaries / "install").write_text(fake_install, encoding="utf-8")
     (binaries / "install").chmod(0o755)
-    environ = {**os.environ, "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}", "CERT_DIR": str(site)}
+    path = f"{binaries}{os.pathsep}{os.environ['PATH']}"
+    environ = {**os.environ, "PATH": path, "CERT_DIR": str(site)}
     hook = subprocess.run(
         ["bash", "-c", "\n".join(["cat <<HOOK", *lines[start + 1 : end + 1]])],
         env=environ, capture_output=True, text=True, check=True, timeout=30,
     ).stdout
     subprocess.run(
-        ["sh", "-c", hook], env={**environ, "RENEWED_LINEAGE": str(lineage)}, check=True, timeout=30,
+        ["sh", "-c", hook],
+        env={**environ, "RENEWED_LINEAGE": str(lineage)}, check=True, timeout=30,
     )
     assert (site / "fullchain.pem").read_text(encoding="utf-8") == "new fullchain"
     assert (site / "privkey.pem").read_text(encoding="utf-8") == "new privkey"
