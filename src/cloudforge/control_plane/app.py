@@ -31,7 +31,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from cloudforge.control_plane.autoscaler_manager import EcsAutoscalerManager
 from cloudforge.control_plane.aws_identity import resolve_host_aws_account_id
-from cloudforge.control_plane.aws_verifier import AwsConnectionVerifier
+from cloudforge.control_plane.aws_verifier import OUTDATED_ROLE, AwsConnectionVerifier
 from cloudforge.control_plane.chat import ChatProvider, build_provider
 from cloudforge.control_plane.db import Database, utcnow_iso
 from cloudforge.control_plane.models import (
@@ -57,6 +57,7 @@ from cloudforge.control_plane.models import (
     ProjectCreate,
     ProjectOut,
     ProjectUpdate,
+    PullRequestOut,
     RegisterRequest,
     RouteIntelligenceOut,
     RunnerEventIn,
@@ -113,6 +114,7 @@ from cloudforge.deploy.terraform_compiler import (
     build_preflight_summary,
     compile_terraform_bundle,
     normalize_fargate_resources,
+    project_slug,
 )
 from cloudforge.sanitize import validate_probe_path
 
@@ -212,6 +214,7 @@ def _aws_account_out(row: dict[str, Any]) -> AwsAccountOut:
         region=row["region"],
         status=row["status"],
         last_error=row.get("last_error"),
+        needs_update=(row.get("last_error") or "").startswith(OUTDATED_ROLE),
         last_verified_at=row.get("last_verified_at"),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -343,7 +346,7 @@ def _complete_deployment(
         logs_json=json.dumps(result.log, sort_keys=True),
         error_message=error,
         clear_error=error is None,
-        last_event=last_event[:500],
+        last_event=last_event.split("\n\n", 1)[0][:500],
         completed_at=utcnow_iso(),
     )
 
@@ -651,6 +654,48 @@ def _project_out(row: dict[str, Any]) -> ProjectOut:
     )
 
 
+def _pr_branch(run_id: str) -> str:
+    return f"cloudforge/run-{run_id[:8]}"
+
+
+def _run_pr_files(
+    project: dict[str, Any], artifacts: list[dict[str, Any]], *, include_iac: bool
+) -> dict[str, str]:
+    return pull_request_files(
+        artifacts,
+        include_iac=include_iac,
+        service_path=_project_diagnostics(project).get("service_path"),
+    )
+
+
+def _pull_request_out(run: dict[str, Any]) -> PullRequestOut | None:
+    record = json.loads(run.get("pull_request_json") or "null")
+    return PullRequestOut(**record) if record else None
+
+
+def _seconds_since(timestamp: str) -> float:
+    return (datetime.now(UTC) - datetime.fromisoformat(timestamp)).total_seconds()
+
+
+def _verify_account(database: Database, settings: Settings, row: dict[str, Any]) -> str | None:
+    """Check a connected role against AWS and save the result. Returns what is wrong."""
+
+    verified, error = AwsConnectionVerifier(settings.aws_verify_mode).verify(
+        row["role_arn"],
+        row["external_id"],
+        row["region"],
+        expected_account_id=row.get("aws_account_id"),
+    )
+    database.update_aws_account_verification(
+        row["id"],
+        row["owner_id"],
+        status="verified" if verified else "error",
+        last_error=error,
+        last_verified_at=utcnow_iso() if verified else None,
+    )
+    return None if verified else error or "AWS could not verify this role."
+
+
 def _run_out(row: dict[str, Any]) -> RunOut:
     return RunOut(
         id=row["id"],
@@ -664,6 +709,7 @@ def _run_out(row: dict[str, Any]) -> RunOut:
         startup_diagnostic=row.get("startup_diagnostic"),
         diagnostic_code=row.get("diagnostic_code"),
         error_id=row["error_id"],
+        pull_request=_pull_request_out(row),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -799,6 +845,7 @@ def _execute_run(
         owner_id=user["id"],
         repo_path=str(repo_path),
         repo_url=project["repo_url"],
+        app_name=project_slug(project["name"], max_length=40),
         framework=framework,  # type: ignore[arg-type]
         mode=settings.runner_mode,
         support_tier=support_tier,  # type: ignore[arg-type]
@@ -1356,25 +1403,9 @@ def create_app(
         row = database.get_aws_account(account_id, user["id"])
         if row is None:
             raise HTTPException(status_code=404, detail="AWS account not found")
-        role_arn = row.get("role_arn")
-        external_id = row.get("external_id")
-        region = row.get("region")
-        if not role_arn or not external_id or not region:
+        if not row.get("role_arn") or not row.get("external_id") or not row.get("region"):
             raise HTTPException(status_code=400, detail="AWS account has no role to verify")
-        verified, error = AwsConnectionVerifier(settings.aws_verify_mode).verify(
-            role_arn,
-            external_id,
-            region,
-            expected_account_id=row.get("aws_account_id"),
-        )
-        status = "verified" if verified else "error"
-        database.update_aws_account_verification(
-            account_id,
-            user["id"],
-            status=status,
-            last_error=error,
-            last_verified_at=utcnow_iso() if verified else None,
-        )
+        _verify_account(database, settings, row)
         updated = database.get_aws_account(account_id, user["id"])
         if updated is None:
             raise HTTPException(status_code=404, detail="AWS account not found")
@@ -1492,6 +1523,12 @@ def create_app(
                 status_code=409,
                 detail="Live deployments are disabled; set CLOUDFORGE_DEPLOY_MODE=live.",
             )
+        # The role may have changed, or be from an older template, since it was
+        # verified. Finding out here costs a second; finding out from Terraform
+        # leaves half a deployment behind.
+        problem = _verify_account(database, settings, account)
+        if problem:
+            raise HTTPException(status_code=409, detail=problem)
         if payload.cpu is not None and payload.memory is None:
             cpu, memory = normalize_fargate_resources(payload.cpu, None)
         else:
@@ -2286,11 +2323,7 @@ def create_app(
         artifacts = database.list_artifacts(
             run_id, user["id"], is_admin=_is_admin(user)
         )
-        files = pull_request_files(
-            artifacts,
-            include_iac=payload.include_iac,
-            service_path=_project_diagnostics(project).get("service_path"),
-        )
+        files = _run_pr_files(project, artifacts, include_iac=payload.include_iac)
         if not files:
             raise HTTPException(
                 status_code=409, detail="This run produced no files to put in a pull request."
@@ -2342,7 +2375,7 @@ def create_app(
                 pat,
                 title=payload.title,
                 body=pr_body,
-                head_branch=f"cloudforge/run-{run_id[:8]}",
+                head_branch=_pr_branch(run_id),
                 files=files,
             )
         except GitHubPRError as exc:
@@ -2366,7 +2399,40 @@ def create_app(
         database.log_audit(
             user["id"], "run.pr", run_id, request.client.host if request.client else None
         )
-        return PRCreateOut(pr_url=pr_url)
+        # Read the branch back, so "created" means the files are really there.
+        record = app.state.pr_service.check_pull_request(
+            project["repo_url"], head_branch=_pr_branch(run_id), files=files, url=pr_url, pat=pat
+        )
+        database.set_run_pull_request(run_id, record)
+        return PRCreateOut(pr_url=pr_url, pull_request=PullRequestOut(**record))
+
+    @app.get("/api/runs/{run_id}/pr", response_model=PullRequestOut)
+    def pull_request_status(
+        run_id: str, user: UserDep, refresh: bool = Query(default=False)
+    ) -> PullRequestOut:
+        """Where this run's pull request stands. GitHub allows 60 of these an hour."""
+
+        run = _run_or_404(database, run_id, user)
+        known = _pull_request_out(run)
+        if known is not None:
+            settled = known.state == "merged" and not known.missing
+            wait = 10 if refresh else 300
+            if (settled and not refresh) or _seconds_since(known.checked_at) < wait:
+                return known
+        project = _project_or_404(database, run["project_id"], user)
+        artifacts = database.list_artifacts(run_id, user["id"], is_admin=_is_admin(user))
+        record = app.state.pr_service.check_pull_request(
+            project["repo_url"],
+            head_branch=_pr_branch(run_id),
+            files=_run_pr_files(project, artifacts, include_iac=True),
+            url=known.url if known else None,
+        )
+        if record["state"] == "unknown" and known is not None and known.url:
+            # Keep the last real answer when GitHub can't be read right now.
+            record = {**known.model_dump(), "note": record["note"],
+                      "checked_at": record["checked_at"]}
+        database.set_run_pull_request(run_id, record)
+        return PullRequestOut(**record)
 
     @app.post("/api/chat/sessions", response_model=ChatSessionOut, status_code=201)
     def create_chat_session(

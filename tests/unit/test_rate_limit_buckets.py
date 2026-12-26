@@ -26,6 +26,9 @@ class FakePR:
     def create_pull_request(self, *args: Any, **kwargs: Any) -> str:
         return "https://github.com/owner/repo/pull/1"
 
+    def check_pull_request(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"state": "open", "checked_at": "2026-01-01T00:00:00+00:00"}
+
 
 def _settings(tmp_path: Path, **overrides: Any) -> Settings:
     values: dict[str, Any] = {

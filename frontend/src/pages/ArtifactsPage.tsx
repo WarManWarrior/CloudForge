@@ -3,7 +3,6 @@ import {
   Check,
   Clipboard,
   Download,
-  ExternalLink,
   LockKeyhole,
   ShieldAlert,
   X,
@@ -11,7 +10,10 @@ import {
 import { useMemo, useState, type FormEvent } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api/client";
+import type { PipelineRun } from "../api/types";
+import { NextStepBar, usePullRequest } from "../components/NextSteps";
 import { ProjectTabs } from "../components/ProjectTabs";
+import { PullRequestCard } from "../components/PullRequestCard";
 import { toast } from "../components/toast";
 import { Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 import { BackingServiceBadges, TierBadge } from "../components/TierBadge";
@@ -31,6 +33,8 @@ const optionalFiles = [
   { name: "networkpolicy.yaml", reason: "a network policy is added only when its configuration is available and valid" },
   { name: "secret.yaml", reason: "CloudForge never fills in secret values, so use a secret manager" },
 ] as const;
+
+const runIsActive = (run: PipelineRun) => !["completed", "failed"].includes(run.status);
 
 function groupFor(name: string, path: string): string {
   for (const group of artifactGroups) {
@@ -53,20 +57,22 @@ export function ArtifactsPage() {
     queryKey: ["project-runs", projectId],
     queryFn: () => api.projectRuns(projectId),
     enabled: Boolean(projectId),
+    refetchInterval: (query) => (query.state.data?.some(runIsActive) ? 2500 : false),
   });
   const selectedRun = search.get("run") ?? runsQuery.data?.[0]?.id;
   const selectedRunData = runsQuery.data?.find((run) => run.id === selectedRun);
   const artifactQuery = useQuery({
-    queryKey: ["artifacts", selectedRun],
+    // The status is in the key so a run that finishes loads its files.
+    queryKey: ["artifacts", selectedRun, selectedRunData?.status],
     queryFn: () => api.artifacts(selectedRun!),
     enabled: Boolean(selectedRun),
   });
+  const pullRequest = usePullRequest(selectedRun, selectedRunData?.status === "completed").data;
   const [copied, setCopied] = useState(false);
   const [prOpen, setPrOpen] = useState(false);
   const [pat, setPat] = useState("");
-  const [prTitle, setPrTitle] = useState("");
+  const [prTitle, setPrTitle] = useState("Add CloudForge deployment files");
   const [prBody, setPrBody] = useState("");
-  const [prResult, setPrResult] = useState<string | null>(null);
   const [prError, setPrError] = useState<string | null>(null);
   const [prBusy, setPrBusy] = useState(false);
 
@@ -86,19 +92,6 @@ export function ArtifactsPage() {
     }))
     .filter((group) => group.items.length > 0);
   const missingFiles = optionalFiles.filter(({ name }) => !files.some((item) => item.name === name));
-  const safePrResult = useMemo(() => {
-    if (!prResult) return null;
-    try {
-      const url = new URL(prResult);
-      return url.protocol === "https:" &&
-        url.hostname === "github.com" &&
-        url.pathname.startsWith("/")
-        ? url.href
-        : null;
-    } catch {
-      return null;
-    }
-  }, [prResult]);
   if (projectQuery.isLoading || runsQuery.isLoading) return <LoadingState />;
   if (projectQuery.isError) return <ErrorState error={projectQuery.error} />;
   if (runsQuery.isError) return <ErrorState error={runsQuery.error} />;
@@ -131,14 +124,14 @@ export function ArtifactsPage() {
 
   async function submitPr(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setPrResult(null);
     const transientPat = pat;
     setPat("");
     setPrBusy(true);
     setPrError(null);
     try {
       const result = await api.createPr(selectedRun!, transientPat, prTitle, prBody);
-      setPrResult(result.pr_url);
+      queryClient.setQueryData(["pull-request", selectedRun], result.pull_request);
+      toast.success("Pull request created", { description: "Review and merge it on GitHub to add the files to your repository." });
       setPrOpen(false);
       await queryClient.invalidateQueries({ queryKey: ["run", selectedRun] });
     } catch (error) {
@@ -156,9 +149,11 @@ export function ArtifactsPage() {
         context={project.name}
         description="The files CloudForge wrote for this project. Review them here, then open a pull request."
         actions={
-          <Button onClick={() => setPrOpen(true)} disabled={!files.length}>Open GitHub PR</Button>
+          pullRequest?.state === "open" ? null : <Button onClick={() => { setPrError(null); setPrOpen(true); }} disabled={!files.length}>Open GitHub PR</Button>
         }
       />
+      <NextStepBar project={project} here={`/projects/${encodeURIComponent(projectId)}/artifacts`} />
+      {selectedRun && files.length ? <PullRequestCard key={selectedRun} runId={selectedRun} /> : null}
       {selectedRunData?.phase1_fallback && (
         <div className="notice notice-warning" role="status">
           Phase 1 fallback: sandbox boot failed and no calibration was measured.
@@ -168,15 +163,10 @@ export function ArtifactsPage() {
           )}
         </div>
       )}
-      {safePrResult && (
-        <div className="notice notice-success" role="status">
-          Pull request created.{" "}
-          <a href={safePrResult} target="_blank" rel="noopener noreferrer">Open on GitHub <ExternalLink size={13} /></a>
-        </div>
-      )}
-      {prError && <div className="notice notice-danger" role="alert">{prError}</div>}
       {!selectedRun ? (
-        <Card><EmptyState title="No run artifacts yet" description="Start a pipeline run to produce the initial Docker, CI, and Kubernetes bundle." /></Card>
+        <Card><EmptyState title="No files yet" description="Run the pipeline and CloudForge writes the Docker, CI, Terraform and Kubernetes files here." /></Card>
+      ) : selectedRunData && runIsActive(selectedRunData) ? (
+        <Card><EmptyState title="The pipeline is still running" description="The files appear here when it finishes. This page updates by itself." /></Card>
       ) : artifactQuery.isLoading ? (
         <LoadingState label="Loading generated artifacts" />
       ) : artifactQuery.isError ? (
@@ -300,7 +290,11 @@ export function ArtifactsPage() {
               <h2 id="pr-modal-title">Open GitHub PR</h2>
               <button className="icon-button" type="button" aria-label="Close dialog" onClick={() => { setPat(""); setPrOpen(false); }}><X size={17} /></button>
             </header>
-            <p className="modal-copy">Your GitHub PAT is sent once over HTTPS for this request. It is not stored in CloudForge or the browser.</p>
+            <p className="modal-copy">
+              CloudForge needs a GitHub token to open the pull request.{" "}
+              <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Create one on GitHub</a>{" "}
+              for this repository, with read and write access to Contents, Pull requests and Workflows.
+            </p>
             <form className="form-stack" onSubmit={submitPr}>
               <label>
                 <span>GitHub personal access token</span>
@@ -308,7 +302,8 @@ export function ArtifactsPage() {
               </label>
               <label><span>Pull request title</span><input maxLength={200} value={prTitle} onChange={(event) => setPrTitle(event.target.value)} required /></label>
               <label><span>Description <em>optional</em></span><textarea rows={4} maxLength={10000} value={prBody} onChange={(event) => setPrBody(event.target.value)} /></label>
-              <div className="notice notice-neutral"><LockKeyhole size={15} /> The token is cleared from this form after submission.</div>
+              <div className="notice notice-neutral"><LockKeyhole size={15} /> The token is used once for this request. CloudForge doesn't save it.</div>
+              {prError && <div className="notice notice-danger" role="alert">{prError}</div>}
               <Button type="submit" disabled={prBusy || !pat}> {prBusy ? "Creating PR…" : "Create pull request"} </Button>
             </form>
           </section>

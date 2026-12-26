@@ -122,6 +122,15 @@ class FakePRService:
         self.last_pat = pat
         return "https://github.com/owner/repo/pull/1"
 
+    def check_pull_request(self, repo_url: str, **kwargs: Any) -> dict[str, Any]:
+        self.checks = getattr(self, "checks", 0) + 1
+        return {
+            "state": "open",
+            "url": "https://github.com/owner/repo/pull/1",
+            "expected": len(kwargs["files"]),
+            "checked_at": "2026-01-01T00:00:00+00:00",
+        }
+
 
 def fake_clone(repo_url: str, destination: Path, *, pat: str | None = None) -> str:
     destination.mkdir(parents=True, exist_ok=True)
@@ -1496,6 +1505,11 @@ class _FakeSts:
 
     def get_caller_identity(self):
         return {"Account": self.account}
+
+    def describe_log_groups(self, **kwargs):
+        return {}
+
+    describe_task_definition = list_tags_for_resource = describe_log_groups
 
 
 def test_byo_aws_cloudformation_template_is_valid_and_scoped() -> None:

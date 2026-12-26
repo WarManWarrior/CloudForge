@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { toast } from "../components/toast";
 import { ApiError, api } from "../api/client";
+import { NextSteps } from "../components/NextSteps";
 import { ProjectTabs } from "../components/ProjectTabs";
 import { RunHistory } from "../components/RunHistory";
 import { RunProgress } from "../components/RunProgress";
@@ -50,7 +51,7 @@ export function ProjectWorkspacePage() {
   }
   const project = projectQuery.data!;
   const latestRun = runsQuery.data?.[0];
-  const pipelineDone = latestRun?.status === "completed";
+  const runActive = Boolean(latestRun && !["completed", "failed"].includes(latestRun.status));
   const shownRun = activeRun ?? latestRun?.id;
   const deployments = deploymentsQuery.data ?? [];
   const liveDeployments = deployments.filter((item) => item.status === "live");
@@ -68,7 +69,7 @@ export function ProjectWorkspacePage() {
         actions={
           <>
             <button
-              className={pipelineDone ? "button button-secondary" : "button button-primary"}
+              className="button button-secondary"
               type="button"
               onClick={() => startRun.mutate()}
               disabled={!ready || startRun.isPending}
@@ -76,7 +77,7 @@ export function ProjectWorkspacePage() {
               <Play size={15} aria-hidden="true" />
               {startRun.isPending ? "Starting…" : latestRun ? "Run pipeline again" : "Start pipeline"}
             </button>
-            <Link className={pipelineDone ? "button button-primary" : "button button-secondary"} to={`/projects/${projectId}/deploy`}>
+            <Link className="button button-secondary" to={`/projects/${projectId}/deploy`}>
               Deploy to AWS
             </Link>
           </>
@@ -107,54 +108,23 @@ export function ProjectWorkspacePage() {
         </div>
       ) : null}
 
+      <NextSteps
+        project={project}
+        startPipeline={runActive ? <p role="status">Running now. The progress is below.</p> : (
+          <button className="button button-primary button-small" type="button" onClick={() => startRun.mutate()} disabled={!ready || startRun.isPending}>
+            Start pipeline <ArrowRight size={13} aria-hidden="true" />
+          </button>
+        )}
+      />
+
       {shownRun ? <RunProgress key={shownRun} runId={shownRun} /> : null}
 
       <section className="project-kpi-grid" aria-label="Project summary">
         <ProjectKpi label="Framework" value={frameworkLabel(project.framework, "Needs review")} hint={tierLabels[project.support_tier ?? "tier1_native"]} />
         <ProjectKpi label="Latest pipeline" value={runsQuery.isError ? "Unavailable" : latestRun?.status ?? "Not run"} hint={runsQuery.isError ? "Runs could not be loaded. Try again shortly." : latestRun ? new Date(latestRun.created_at).toLocaleString() : "Start a pipeline to populate routes"} />
-        <ProjectKpi label="Deployment" value={liveDeployments.length ? "Live" : deployments.length ? "Planned" : "Not deployed"} hint={`${deployments.length} ${deployments.length === 1 ? "record" : "records"}, ${liveDeployments.length} live on AWS`} />
-        <ProjectKpi label="AWS accounts" value={String(verifiedAccounts.length)} hint={verifiedAccounts.length ? "Verified for deployment" : "Connect an account first"} />
+        <ProjectKpi label="Deployment" value={liveDeployments.length ? "Live" : deployments[0]?.status === "failed" ? "Failed" : deployments.some((item) => item.status === "planned") ? "Planned" : "Not deployed"} hint={`${deployments.length} ${deployments.length === 1 ? "record" : "records"}, ${liveDeployments.length} live on AWS`} />
+        <ProjectKpi label="AWS accounts" value={String(verifiedAccounts.length)} hint={verifiedAccounts.length ? "Verified for deployment" : accountsQuery.data?.length ? "Needs attention before you deploy" : "Connect an account first"} />
       </section>
-
-      {verifiedAccounts.length && pipelineDone && deployments.length ? null : (
-        <section className="card project-next-card">
-          <div className="section-heading">
-            <div>
-              <h2>What to do next</h2>
-            </div>
-          </div>
-          <ol className="next-flow">
-            <li className={verifiedAccounts.length ? "next-step next-step-done" : "next-step"}>
-              <span className="next-index">{verifiedAccounts.length ? "✓" : "1"}</span>
-              <div>
-                <strong>Connect your AWS account</strong>
-                <p>One CloudFormation stack in your account. No access keys are shared.</p>
-                {!verifiedAccounts.length && <Link to="/aws">Set up AWS <ArrowRight size={13} aria-hidden="true" /></Link>}
-              </div>
-            </li>
-            <li className={pipelineDone ? "next-step next-step-done" : "next-step"}>
-              <span className="next-index">{pipelineDone ? "✓" : "2"}</span>
-              <div>
-                <strong>Run the pipeline</strong>
-                <p>Finds your routes, tests the app in a sandbox, and writes the deployment files.</p>
-                {!pipelineDone && (
-                  <button type="button" onClick={() => startRun.mutate()} disabled={!ready || startRun.isPending}>
-                    Start pipeline <ArrowRight size={13} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            </li>
-            <li className={deployments.length ? "next-step next-step-done" : "next-step"}>
-              <span className="next-index">{deployments.length ? "✓" : "3"}</span>
-              <div>
-                <strong>Do a dry run, then deploy</strong>
-                <p>See the resources, cost, and check results before anything is created.</p>
-                <Link to={`/projects/${projectId}/deploy`}>Open deploy <ArrowRight size={13} aria-hidden="true" /></Link>
-              </div>
-            </li>
-          </ol>
-        </section>
-      )}
 
       {runsQuery.data?.length ? (
         <RunHistory projectId={projectId} runs={runsQuery.data} shownRun={shownRun} onShow={setActiveRun} />

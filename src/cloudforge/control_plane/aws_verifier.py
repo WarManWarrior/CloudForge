@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
+
+OUTDATED_ROLE = "This role was created from an older CloudForge template"
+_DENIED = {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}
 
 
 class AwsConnectionVerifier:
@@ -45,6 +51,14 @@ class AwsConnectionVerifier:
                     f"AWS identity account {account} does not match role account "
                     f"{expected_account_id}",
                 )
+            missing = self._missing_permissions(credentials, region, account)
+            if missing:
+                return (
+                    False,
+                    f"{OUTDATED_ROLE} and can't deploy yet. It is missing "
+                    f"{', '.join(missing)}. Update its CloudFormation stack with the "
+                    "current template, then verify again.",
+                )
             return True, None
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "AccessDenied")
@@ -57,6 +71,47 @@ class AwsConnectionVerifier:
             return False, f"AWS AssumeRole failed: {type(exc).__name__}"
         except Exception:
             return False, "AWS AssumeRole failed: unexpected error"
+
+    def _missing_permissions(
+        self, credentials: dict[str, str], region: str, account: str
+    ) -> list[str]:
+        """Find permissions an outdated role lacks, using calls that change nothing.
+
+        Creating service-linked roles can't be tried safely, so these stand in for
+        the whole template: each was added in the same revision or later. Add a
+        probe here whenever the template gains a permission deployments need.
+        """
+
+        def client(service: str) -> Any:
+            return boto3.client(
+                service,
+                region_name=region,
+                aws_access_key_id=credentials["AccessKeyId"],
+                aws_secret_access_key=credentials["SecretAccessKey"],
+                aws_session_token=credentials["SessionToken"],
+            )
+
+        absent = "cloudforge-permission-check"
+        probes: dict[str, Callable[[], Any]] = {
+            "logs:DescribeLogGroups": lambda: client("logs").describe_log_groups(limit=1),
+            "ecs:DescribeTaskDefinition": lambda: client("ecs").describe_task_definition(
+                taskDefinition=absent
+            ),
+            "ecr:ListTagsForResource": lambda: client("ecr").list_tags_for_resource(
+                resourceArn=f"arn:aws:ecr:{region}:{account}:repository/{absent}"
+            ),
+        }
+        missing = []
+        for permission, probe in probes.items():
+            try:
+                probe()
+            except ClientError as exc:
+                # "Not found" means the call was allowed.
+                if exc.response.get("Error", {}).get("Code") in _DENIED:
+                    missing.append(permission)
+            except BotoCoreError:
+                continue
+        return missing
 
     def _account_mismatch_detail(self, role_arn: str, region: str) -> str | None:
         """Name the caller account when it differs from the role's account.
@@ -91,4 +146,4 @@ class AwsConnectionVerifier:
         return None
 
 
-__all__ = ["AwsConnectionVerifier"]
+__all__ = ["OUTDATED_ROLE", "AwsConnectionVerifier"]

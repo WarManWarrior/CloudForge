@@ -36,7 +36,8 @@ export function DeploymentDetails({ deployment }: { deployment: Deployment }) {
   const availableFiles = Object.keys(files ?? {});
   return (
     <>
-      {deployment.mode === "live" ? <AutoscalerPanel deployment={deployment} /> : null}
+      {/* Nothing scales until the service is up. */}
+      {deployment.status === "live" ? <AutoscalerPanel deployment={deployment} /> : null}
       <div className="deployment-detail-grid">
         <div className="card deploy-gates-card">
           <header className="studio-head">
@@ -74,7 +75,7 @@ export function DeploymentDetails({ deployment }: { deployment: Deployment }) {
         </div>
 
         <div className="card deploy-output-card">
-          <header className="studio-head"><h2>{deployment.mode === "live" ? "What was created" : "What a live deployment would create"}</h2></header>
+          <header className="studio-head"><h2>{deployment.status === "live" ? "What was created" : deployment.mode === "live" ? "What this deployment creates" : "What a live deployment would create"}</h2></header>
           <dl className="output-list">
             <div><dt>Region</dt><dd>{deployment.region}</dd></div>
             <div><dt>Size</dt><dd>{cpuLabel(deployment.cpu)}, {memoryLabel(deployment.memory)}</dd></div>
@@ -126,7 +127,7 @@ export function DeploymentDetails({ deployment }: { deployment: Deployment }) {
       <div className="card terminal-card">
         <header className="studio-head">
           <h2>Log</h2>
-          <span className="terminal-live"><i aria-hidden="true" /> {deployment.status}</span>
+          <span className={deployment.status === "failed" ? "terminal-live terminal-failed" : "terminal-live"}><i aria-hidden="true" /> {deployment.status}</span>
         </header>
         <div className="terminal-window" aria-live="polite">
           <div className="terminal-title"><Terminal size={14} /> cloudforge-deploy · {deployment.id.slice(0, 8)}</div>

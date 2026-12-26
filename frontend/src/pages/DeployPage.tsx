@@ -3,6 +3,7 @@ import { Rocket } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { Deployment } from "../api/types";
+import { NextStepBar } from "../components/NextSteps";
 import { ProjectTabs } from "../components/ProjectTabs";
 import { cpuLabel, memoryLabel } from "../components/deploy/sizes";
 import { StatusPill, isActive } from "../components/deploy/shared";
@@ -39,6 +40,7 @@ export function DeployPage() {
         description="Each deployment starts as a dry run. You review the plan and the cost, then create it in AWS."
         actions={deployments.length ? <Link className="button button-primary" to={`${base}/new`}>New deployment</Link> : undefined}
       />
+      <NextStepBar project={project} />
       {deploymentsQuery.isLoading ? (
         <div className="skeleton-stack"><div className="skeleton-row" /><div className="skeleton-row" /></div>
       ) : deploymentsQuery.isError ? (

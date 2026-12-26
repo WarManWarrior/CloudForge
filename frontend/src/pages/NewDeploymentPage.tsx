@@ -48,7 +48,14 @@ export function NewDeploymentPage() {
         context={project.name}
         description="Choose the settings, then check them with a dry run. Nothing is created in AWS until you review the plan and confirm."
       />
-      {accounts.length === 0 ? (
+      {accounts.length === 0 && accountsQuery.data?.length ? (
+        <section className="card deploy-empty">
+          <span className="empty-mark" aria-hidden="true"><CloudCog size={18} /></span>
+          <h3>{accountsQuery.data.some((account) => account.needs_update) ? "Update your AWS role first" : "Verify your AWS account first"}</h3>
+          <p>{accountsQuery.data.find((account) => account.last_error)?.last_error ?? "CloudForge hasn't been able to use the role in your AWS account yet."}</p>
+          <Link className="button button-primary" to="/aws">See how to fix it</Link>
+        </section>
+      ) : accounts.length === 0 ? (
         <section className="card deploy-empty">
           <span className="empty-mark" aria-hidden="true"><CloudCog size={18} /></span>
           <h3>Connect AWS first</h3>
@@ -144,6 +151,7 @@ function DeploymentForm({
     onError: (cause) => {
       const message = cause instanceof ApiError ? cause.message : "The dry run could not be started.";
       setFormError(message);
+      void queryClient.invalidateQueries({ queryKey: ["aws-accounts"] });
       toast.error("Dry run not started", { description: message });
     },
   });

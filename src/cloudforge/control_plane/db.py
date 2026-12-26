@@ -370,6 +370,7 @@ class Database:
             )
             self._ensure_column(conn, "pipeline_runs", "startup_diagnostic", "TEXT")
             self._ensure_column(conn, "pipeline_runs", "diagnostic_code", "TEXT")
+            self._ensure_column(conn, "pipeline_runs", "pull_request_json", "TEXT")
             self._ensure_column(conn, "artifacts", "validator_status_json", "TEXT NOT NULL DEFAULT '{}'")
             self._ensure_column(
                 conn, "deployments", "env_vars_json", "TEXT NOT NULL DEFAULT '{}'"
@@ -1326,6 +1327,13 @@ class Database:
                     (owner_id, limit),
                 ).fetchall()
         return [dict(row) for row in rows]
+
+    def set_run_pull_request(self, run_id: str, record: dict[str, Any]) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE pipeline_runs SET pull_request_json = ? WHERE id = ?",
+                (json.dumps(record, sort_keys=True), run_id),
+            )
 
     def update_run(
         self,
