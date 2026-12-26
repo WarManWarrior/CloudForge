@@ -145,6 +145,28 @@ class DeploymentRunner:
     # Public entry points
     # ------------------------------------------------------------------
     def execute(self, request: DeploymentRequest) -> DeploymentResult:
+        """Plan or apply a deployment, then drop Terraform's downloads."""
+        try:
+            return self._execute(request)
+        finally:
+            self._drop_downloads(request)
+
+    def destroy(self, request: DeploymentRequest) -> DeploymentResult:
+        """Tear down a live deployment with its own Terraform state."""
+        try:
+            return self._destroy(request)
+        finally:
+            self._drop_downloads(request)
+
+    def _drop_downloads(self, request: DeploymentRequest) -> None:
+        """Delete the provider (about 800 MB) that ``terraform init`` fetched.
+
+        The state is a separate file and stays. Teardown runs init again.
+        """
+        if request.workspace_dir is not None:
+            shutil.rmtree(Path(request.workspace_dir) / ".terraform", ignore_errors=True)
+
+    def _execute(self, request: DeploymentRequest) -> DeploymentResult:
         log: list[str] = []
         try:
             bundle = self._compile(request)
@@ -187,8 +209,7 @@ class DeploymentRunner:
                 ),
             )
 
-    def destroy(self, request: DeploymentRequest) -> DeploymentResult:
-        """Tear down a live deployment with its own Terraform state."""
+    def _destroy(self, request: DeploymentRequest) -> DeploymentResult:
         log: list[str] = []
         try:
             if request.mode != "live":
