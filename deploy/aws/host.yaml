@@ -1,0 +1,299 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  A complete CloudForge host: network, server, fixed IP address, permissions,
+  and the two S3 buckets it needs. scripts/aws/launch-host.sh deploys it.
+
+Parameters:
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Description: Ubuntu 24.04 x86_64 image. launch-host.sh fills this in. Changing it later replaces the server.
+  InstanceType:
+    Type: String
+    Default: m7i-flex.large
+    AllowedPattern: '^[a-z0-9-]+\.[a-z0-9]+$'
+    Description: x86_64 with at least 8 GiB of memory. m7i-flex.large is the only Free Plan type that qualifies.
+  VolumeSize:
+    Type: Number
+    Default: 60
+    MinValue: 40
+    MaxValue: 1000
+    Description: Disk size in GiB.
+  DomainName:
+    Type: String
+    Default: ""
+    AllowedPattern: '^[A-Za-z0-9.-]*$'
+    Description: Your domain. Leave empty to use a free <ip>.sslip.io name.
+  CertificateEmail:
+    Type: String
+    Default: ""
+    AllowedPattern: '^[A-Za-z0-9._%+@-]*$'
+    Description: Optional contact address for Let's Encrypt.
+  RepositoryUrl:
+    Type: String
+    Default: https://github.com/WarManWarrior/CloudForge.git
+    AllowedPattern: '^https://[A-Za-z0-9._/-]+$'
+    Description: Public Git repository to install from.
+  RepositoryRef:
+    Type: String
+    Default: main
+    AllowedPattern: '^[A-Za-z0-9._/-]+$'
+    Description: Branch or tag to install.
+  KeyName:
+    Type: String
+    Default: ""
+    Description: Optional EC2 key pair for SSH. Session Manager works without one.
+  SshCidr:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
+    Description: Optional address range allowed to use SSH, such as 203.0.113.4/32. Empty keeps port 22 closed.
+
+Conditions:
+  HasKey: !Not [!Equals [!Ref KeyName, ""]]
+  AllowSsh: !Not [!Equals [!Ref SshCidr, ""]]
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.80.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - {Key: Name, Value: !Ref "AWS::StackName"}
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref Gateway
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.80.0.0/25
+      MapPublicIpOnLaunch: true
+      Tags:
+        - {Key: Name, Value: !Ref "AWS::StackName"}
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Gateway
+  SubnetRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref Subnet
+      RouteTableId: !Ref RouteTable
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: CloudForge web traffic
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP redirect and certificate renewal
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS
+        - !If
+          - AllowSsh
+          - IpProtocol: tcp
+            FromPort: 22
+            ToPort: 22
+            CidrIp: !Ref SshCidr
+            Description: SSH from one range
+          - !Ref AWS::NoValue
+
+  # Customers' CloudFormation consoles read the role template from here, so this
+  # one object has to be public. Nothing else is stored in the bucket.
+  TemplateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+  TemplateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TemplateBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ReadRoleTemplate
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "${TemplateBucket.Arn}/cloudforge-byo-aws-role.yaml"
+
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldBackups
+            Status: Enabled
+            ExpirationInDays: 30
+  BackupBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt BackupBucket.Arn
+              - !Sub "${BackupBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  HostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: CloudForgeHost
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: UseConnectedAccounts
+                Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::*:role/CloudForgeDeployerRole"
+              - Sid: PublishRoleTemplate
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${TemplateBucket.Arn}/cloudforge-byo-aws-role.yaml"
+              - Sid: UseBackups
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "${BackupBucket.Arn}/*"
+              - Sid: ListBackups
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt BackupBucket.Arn
+  HostProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref HostRole]
+
+  Address:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+  AddressAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt Address.AllocationId
+      InstanceId: !Ref Host
+
+  Ready:
+    Type: AWS::CloudFormation::WaitConditionHandle
+  WaitForReady:
+    Type: AWS::CloudFormation::WaitCondition
+    DependsOn: AddressAssociation
+    Properties:
+      Handle: !Ref Ready
+      Timeout: "3600"
+      Count: 1
+
+  Host:
+    Type: AWS::EC2::Instance
+    DependsOn: [SubnetRoute, DefaultRoute, TemplateBucketPolicy]
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      KeyName: !If [HasKey, !Ref KeyName, !Ref "AWS::NoValue"]
+      IamInstanceProfile: !Ref HostProfile
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [!Ref SecurityGroup]
+      # The API container is one network hop from the server, so it needs two.
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 2
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: !Ref VolumeSize
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - {Key: Name, Value: !Ref "AWS::StackName"}
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          exec > >(tee -a /var/log/cloudforge-bootstrap.log) 2>&1
+          signal() {
+            curl -sS --retry 5 -X PUT -H 'Content-Type:' --data-binary \
+              "{\"Status\":\"$1\",\"UniqueId\":\"host\",\"Data\":\"\",\"Reason\":\"$2\"}" '${Ready}'
+          }
+          fail() { signal FAILURE "See /var/log/cloudforge-bootstrap.log on the server"; exit 1; }
+          for attempt in 1 2 3 4 5; do
+            apt-get update -q && apt-get install -y -q git && break
+            sleep 15
+          done
+          git clone --branch '${RepositoryRef}' '${RepositoryUrl}' /opt/cloudforge || fail
+          options=(--expect-ip '${Address}' --template-bucket '${TemplateBucket}' --backup-bucket '${BackupBucket}')
+          [ -z '${DomainName}' ] || options+=(--domain '${DomainName}')
+          [ -z '${CertificateEmail}' ] || options+=(--email '${CertificateEmail}')
+          bash /opt/cloudforge/scripts/aws/bootstrap.sh "${!options[@]}" || fail
+          signal SUCCESS "CloudForge is running"
+
+Outputs:
+  PublicIp:
+    Description: Fixed address. Point your domain's A record here.
+    Value: !Ref Address
+  InstanceId:
+    Description: "Open a terminal with: aws ssm start-session --target <this id>"
+    Value: !Ref Host
+  BackupBucketName:
+    Description: Nightly backups. Copy an old host's backup here before restore.sh.
+    Value: !Ref BackupBucket
+  TemplateBucketName:
+    Description: Public bucket that holds the customer role template.
+    Value: !Ref TemplateBucket

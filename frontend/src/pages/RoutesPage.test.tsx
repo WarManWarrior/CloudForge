@@ -59,12 +59,6 @@ const intelligence = {
   },
 };
 
-const gates = {
-  gate_a: null,
-  gate_b: null,
-  gate_c: null,
-  evidence_hashes: {},
-};
 
 function renderRoutes(handler: (input: RequestInfo | URL) => Response | Promise<Response>) {
   installFetch(handler);
@@ -83,7 +77,6 @@ describe("Route intelligence", () => {
       if (path === "/api/projects/p-1") return jsonResponse(project);
       if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
       if (path === "/api/runs/run-1/intelligence") return jsonResponse(intelligence);
-      if (path === "/api/gates/summary") return jsonResponse(gates);
       return jsonResponse({}, 404);
     });
     expect(await screen.findByRole("heading", { name: "Routes" })).toBeInTheDocument();
@@ -102,7 +95,6 @@ describe("Route intelligence", () => {
       const path = String(input);
       if (path === "/api/projects/p-1") return jsonResponse(project);
       if (path === "/api/projects/p-1/runs") return jsonResponse([]);
-      if (path === "/api/gates/summary") return jsonResponse(gates);
       return jsonResponse({}, 404);
     });
     expect(await screen.findByText("No pipeline run yet")).toBeInTheDocument();
@@ -113,7 +105,6 @@ describe("Route intelligence", () => {
       const path = String(input);
       if (path === "/api/projects/p-1") return jsonResponse(project);
       if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
-      if (path === "/api/gates/summary") return jsonResponse(gates);
       if (path === "/api/runs/run-1/intelligence") return jsonResponse({ detail: "No report" }, 404);
       return jsonResponse({}, 404);
     });
@@ -137,7 +128,6 @@ describe("Route intelligence", () => {
       const path = String(input);
       if (path === "/api/projects/p-1") return jsonResponse(project);
       if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
-      if (path === "/api/gates/summary") return jsonResponse(gates);
       if (path === "/api/runs/run-1/intelligence") return jsonResponse(fallbackIntelligence);
       return jsonResponse({}, 404);
     });
@@ -147,6 +137,30 @@ describe("Route intelligence", () => {
       /ModuleNotFoundError: No module named 'cloudforge'/,
     );
     expect(screen.queryByRole("columnheader", { name: "CPU, measured" })).not.toBeInTheDocument();
+  });
+
+  it("says which starting point each measurement used", async () => {
+    renderRoutes(async (input) => {
+      const path = String(input);
+      if (path === "/api/projects/p-1") return jsonResponse(project);
+      if (path === "/api/projects/p-1/runs") return jsonResponse([run]);
+      if (path === "/api/runs/run-1/intelligence") return jsonResponse({
+        ...intelligence,
+        calibration: {
+          ...intelligence.calibration,
+          available: true,
+          source: "stage3b_residual_ridge",
+          fallback_memory: true,
+          cpu_prior_reason: "held-out error 0.04 with code estimates, 0.11 with equal weights",
+          memory_prior_reason: "held-out error 0.09 with code estimates, 0.06 with equal weights",
+        },
+      });
+      return jsonResponse({}, 404);
+    });
+    const cpu = (await screen.findByText("Code estimates")).closest("div");
+    expect(cpu).toHaveTextContent("CPU");
+    expect(cpu).toHaveTextContent("Held-out error 0.04 with code estimates, 0.11 with equal weights.");
+    expect(screen.getByText("Equal weights").closest("div")).toHaveTextContent("Memory");
   });
 
   it("reports a failed run list instead of claiming there are no runs", async () => {

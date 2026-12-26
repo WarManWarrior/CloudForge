@@ -326,6 +326,8 @@ class CalibrationSummaryOut(BaseModel):
     delta_t_boot_seconds: float | None = None
     fallback_cpu: bool = False
     fallback_memory: bool = False
+    cpu_prior_reason: str | None = None
+    memory_prior_reason: str | None = None
 
 
 class RouteIntelligenceOut(BaseModel):

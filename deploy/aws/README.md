@@ -3,8 +3,111 @@
 Production topology: an unprivileged Nginx container serving the built SPA and
 proxying same-origin `/api`, the API container (one Uvicorn worker by design),
 the sandbox runner container, and a read-only `docker-socket-proxy` sidecar. The
-API talks to AWS using the **EC2 instance profile** — there are no static access
-keys anywhere. Use **IMDSv2 with hop limit 2** and an **encrypted EBS** volume.
+API talks to AWS using the **EC2 instance profile**, so there are no static
+access keys anywhere.
+
+Nothing in the repository is tied to one AWS account. Everything specific to a
+host lives in `deploy/aws/.env` and the Docker volumes, and the scripts below
+create, save and restore both.
+
+## Set up a new host
+
+Sign in to the AWS account that will run CloudForge, open **CloudShell** in the
+region you want, and run:
+
+```bash
+git clone https://github.com/WarManWarrior/CloudForge.git && cd CloudForge
+./scripts/aws/launch-host.sh
+```
+
+It deploys [`host.yaml`](host.yaml): a small network, one Ubuntu 24.04 server
+with an encrypted disk and a fixed IP address, the permissions CloudForge needs,
+a public bucket for the customer role template, and a private bucket for
+backups. The server then runs [`bootstrap.sh`](../../scripts/aws/bootstrap.sh),
+which generates the secrets, gets a TLS certificate and starts the stack. It
+takes about 20 minutes, and the server, disk and IP address cost money for as
+long as they exist.
+
+With no options the address is `https://<ip-with-dashes>.sslip.io`. To change
+the defaults, pass parameters from `host.yaml`:
+
+```bash
+./scripts/aws/launch-host.sh DomainName=forge.example.com InstanceType=t3.xlarge
+```
+
+A custom domain needs an A record for the printed `PublicIp`. Until it exists
+the server uses a temporary self-signed certificate; run `bootstrap.sh` again
+afterwards to get a real one.
+
+`m7i-flex.large` is the default because it has the 8 GiB of memory the build
+sandbox needs and is available on the AWS Free Plan. On a paid account,
+`t3.large` also works.
+
+Open a terminal on the server with Session Manager, no SSH key needed, then
+create the first operator account ([section 4](#4-seed-the-first-operator-admin)):
+
+```bash
+aws ssm start-session --target <InstanceId>
+```
+
+If the stack reports a failure, read `/var/log/cloudforge-bootstrap.log` on the
+server, fix the cause, and run `sudo /opt/cloudforge/scripts/aws/bootstrap.sh`
+again with the options shown in the log. It never replaces existing secrets.
+
+**On a server you already have** (any provider, Ubuntu 24.04, x86_64, 8 GiB):
+clone the repository and run the same script. Outside AWS, live deployments need
+AWS credentials from another source, so use the instance profile where you can.
+
+```bash
+sudo ./scripts/aws/bootstrap.sh --domain forge.example.com --template-bucket <bucket>
+```
+
+## Update a host
+
+```bash
+sudo ./scripts/aws/update.sh
+```
+
+It backs up, pulls the newest code, rebuilds, and restarts. Don't update by
+changing the CloudFormation stack: a new `ImageId` replaces the server.
+
+## Move to another AWS account or server
+
+1. On the old host, make a backup and stop CloudForge, so two hosts never scale
+   the same services:
+
+   ```bash
+   sudo ./scripts/aws/backup.sh
+   docker compose -f deploy/aws/docker-compose.aws.yml stop
+   ```
+
+   A host too old to have `backup.sh` needs `git pull` first.
+2. In the new account, set up a host as above.
+3. Copy the archive from `/var/backups/cloudforge/` to the new host. It holds
+   your secrets and Terraform state, so use `scp` or the new stack's private
+   backup bucket, never a public link.
+4. On the new host, load it:
+
+   ```bash
+   sudo ./scripts/aws/restore.sh /path/to/cloudforge-<time>.tar.gz
+   # or: sudo ./scripts/aws/restore.sh s3://<BackupBucketName>/cloudforge-<time>.tar.gz
+   ```
+
+   Users, projects, runs, deployments and secrets move over. The new host keeps
+   its own domain, certificate and buckets.
+5. If the new host is in a different AWS account, every connected account still
+   trusts the old one. `restore.sh` lists them. In each, open CloudFormation,
+   update the CloudForge stack with its current template, and change
+   `CloudForgeAccountId` to the new account. Keep the `ExternalId`. Then choose
+   **Re-verify** on the AWS accounts page.
+6. Check the new site, then delete the old host.
+
+This moves CloudForge itself. Apps it deployed keep running in the AWS accounts
+they were deployed to. If one of those is the account you are leaving, connect
+the new account, deploy the project there, and destroy the old deployment before
+the old account closes.
+
+The rest of this document explains what the scripts do, for setting up by hand.
 
 ## 1. EC2 instance profile
 
@@ -27,8 +130,9 @@ needs exactly that permission:
 2. Attach that role to the EC2 instance as its **instance profile**.
 3. Do not create `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` entries in `.env`.
 4. Set instance metadata to **IMDSv2 required, hop limit 2** so the API container
-   can reach metadata for host-account detection and `sts:AssumeRole`; the host
-   `DOCKER-USER` guard still blocks metadata from untrusted build containers.
+   can reach metadata for host-account detection and `sts:AssumeRole`. Then run
+   `sudo sh scripts/aws/docker-user-guard.sh apply`: it blocks metadata from every
+   container network except the API's own (`cloudforge-api-egress`).
 5. Launch the instance with an **encrypted EBS** volume so the SQLite DB and
    `cloudforge-deployments` Terraform state are encrypted at rest.
 
@@ -46,17 +150,24 @@ CloudForge enforces this: only HTTPS S3 URLs
 `https://s3.<region>.amazonaws.com/<bucket>/...`) generate a Quick-Create link.
 A non-S3 value disables the link and fails production startup validation.
 
+Bucket names are unique across all of AWS, so choose your own. Allow public
+reads of this one object with a bucket policy; new buckets have ACLs disabled.
+
 ```bash
-aws s3 mb s3://cloudforge-templates --region ap-south-1
-aws s3 cp deploy/aws/cloudforge-byo-aws-role.yaml \
-  s3://cloudforge-templates/cloudforge-byo-aws-role.yaml --region ap-south-1 \
-  --acl public-read
+BUCKET=<your-bucket> REGION=<your-region>
+aws s3 mb "s3://$BUCKET" --region "$REGION"
+aws s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=false,RestrictPublicBuckets=false
+aws s3api put-bucket-policy --bucket "$BUCKET" --policy "{\"Version\":\"2012-10-17\",\"Statement\":[{
+  \"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3:GetObject\",
+  \"Resource\":\"arn:aws:s3:::$BUCKET/cloudforge-byo-aws-role.yaml\"}]}"
+aws s3 cp deploy/aws/cloudforge-byo-aws-role.yaml "s3://$BUCKET/" --region "$REGION"
 ```
 
 Set the matching public HTTPS URL in `.env`:
 
 ```bash
-CLOUDFORGE_CFN_TEMPLATE_URL=https://cloudforge-templates.s3.ap-south-1.amazonaws.com/cloudforge-byo-aws-role.yaml
+CLOUDFORGE_CFN_TEMPLATE_URL=https://<your-bucket>.s3.<your-region>.amazonaws.com/cloudforge-byo-aws-role.yaml
 ```
 
 Accounts connected before the `EcsActionsWithoutResourceScope` statement was
@@ -129,8 +240,9 @@ egress network; it is never bound to a host port. Uvicorn stays at one worker so
 SQLite WAL writes and the in-process `EcsAutoscalerManager` are never duplicated.
 
 Networks: `cloudforge-edge` (Nginx published ports only), `cloudforge` (internal
-service network), `cloudforge-egress` (STS/ECR/CloudWatch), and
-`cloudforge-build` (ephemeral rootless builders; the API never joins it).
+service network), `cloudforge-api-egress` (the API's route to STS, ECR and
+CloudWatch, and the only network that can reach instance metadata),
+`cloudforge-egress` (the runner), and `cloudforge-build` (ephemeral rootless builders; the API never joins it).
 
 Live deploys run `docker build`/`docker push` from the API container through a
 restricted `docker-socket-proxy` sidecar (`CONTAINERS`, `IMAGES`, `BUILD`,
@@ -155,27 +267,15 @@ cannot self-register.
 
 ## 5. Backups
 
-SQLite (consistent snapshot via the Python backup API):
+`bootstrap.sh` schedules [`backup.sh`](../../scripts/aws/backup.sh) every night.
+Each archive holds a consistent copy of the database, the Terraform state, the
+generated artifacts and `.env`. The newest seven stay in
+`/var/backups/cloudforge`; with `CLOUDFORGE_BACKUP_BUCKET` set, each one is also
+uploaded, and the stack's bucket deletes them after 30 days. Archives contain
+secrets and deployment environment values, so keep them private.
 
-```bash
-docker compose -f deploy/aws/docker-compose.aws.yml exec api python -c \
-  "import sqlite3; s=sqlite3.connect('/var/lib/cloudforge/data/cloudforge.db'); d=sqlite3.connect('/tmp/cloudforge-backup.db'); s.backup(d); d.close(); s.close()"
-docker compose -f deploy/aws/docker-compose.aws.yml cp \
-  api:/tmp/cloudforge-backup.db ./cloudforge-backup.db
-```
-
-Terraform state (the deployment volume):
-
-```bash
-docker run --rm \
-  -v "$(docker volume ls -q | grep cloudforge-deployments)":/data:ro \
-  -v "$PWD":/backup alpine \
-  tar czf /backup/cloudforge-deployments.tgz -C /data .
-```
-
-Restore by stopping the stack, extracting the archives back into the volumes,
-and running compose up again. Treat the Terraform state archive as sensitive: it
-can contain deployment environment values.
+[`restore.sh`](../../scripts/aws/restore.sh) saves the host's current data before
+it replaces anything.
 
 ## Verification
 

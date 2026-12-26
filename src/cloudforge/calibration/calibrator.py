@@ -44,6 +44,82 @@ def _solve_residual_ridge(
     return w_cal, r2
 
 
+def _held_out_error(
+    x_mat: np.ndarray,
+    y_vec: np.ndarray,
+    w_prior: np.ndarray,
+    ridge_lambda: float,
+    epsilon: float,
+) -> float:
+    """Root mean square error when each window is predicted from the other windows."""
+
+    errors: list[float] = []
+    for index in range(len(y_vec)):
+        keep = np.arange(len(y_vec)) != index
+        weights, _ = _solve_residual_ridge(
+            x_mat[keep], y_vec[keep], w_prior, ridge_lambda, epsilon
+        )
+        errors.append(float(y_vec[index] - x_mat[index] @ weights))
+    return float(np.sqrt(np.mean(np.square(errors))))
+
+
+def choose_priors(
+    dataset: SandboxCalibrationDataset, routes: list[RouteRecord]
+) -> FallbackPlan:
+    """Pick AST or uniform starting weights from this app's own measurements.
+
+    The Gate A study compares AST scores with a fixed set of benchmark apps. It says
+    nothing about how well they describe the app in front of us, which has just been
+    measured. So each dimension uses the AST weights unless they predict windows left
+    out of the fit worse than equal weights do.
+    """
+
+    defaults = load_defaults().calibration
+    route_by_id = {route.route_id: route for route in routes}
+    known = [route_by_id.get(route_id) for route_id in dataset.route_ids]
+    records = [route for route in known if route is not None and route.prior_kind == "ast"]
+    if len(records) != len(known):
+        reason = "code analysis has no cost estimate for this framework's routes"
+        return FallbackPlan(cpu=True, memory=True, cpu_reason=reason, memory_reason=reason)
+    if len(dataset.y_cpu_cores) < 3:
+        reason = "too few sandbox windows to check the estimates"
+        return FallbackPlan(cpu=True, memory=True, cpu_reason=reason, memory_reason=reason)
+
+    def compare(
+        x_rows: list, y_rows: list, ast: list[float], uniform: float, lam: float, eps: float
+    ) -> tuple[bool, str]:
+        x_mat, y_vec = np.asarray(x_rows, dtype=float), np.asarray(y_rows, dtype=float)
+        ast_error = _held_out_error(x_mat, y_vec, np.asarray(ast, dtype=float), lam, eps)
+        flat_error = _held_out_error(
+            x_mat, y_vec, np.full(len(ast), uniform, dtype=float), lam, eps
+        )
+        return (
+            ast_error > flat_error,
+            f"held-out error {ast_error:.4g} with code estimates, "
+            f"{flat_error:.4g} with equal weights",
+        )
+
+    cpu, cpu_reason = compare(
+        dataset.X_cpu_rates,
+        dataset.y_cpu_cores,
+        [route.w_cpu_static for route in records],
+        defaults.w_cpu_uniform,
+        defaults.ridge_lambda_cpu,
+        defaults.epsilon_cpu,
+    )
+    memory, memory_reason = compare(
+        dataset.X_mem_counts,
+        dataset.y_mem_byte_seconds,
+        [route.w_mem_static for route in records],
+        defaults.w_mem_uniform,
+        defaults.ridge_lambda_mem,
+        defaults.epsilon_mem,
+    )
+    return FallbackPlan(
+        cpu=cpu, memory=memory, cpu_reason=cpu_reason, memory_reason=memory_reason
+    )
+
+
 def derive_c_max_cpu(
     probes: list[CapacityProbePoint],
     throttle_threshold: float | None = None,
@@ -200,6 +276,8 @@ def calibrate_from_sandbox(
         used_fallback_priors=fallback.cpu or fallback.memory,
         used_fallback_cpu=fallback.cpu,
         used_fallback_mem=fallback.memory,
+        cpu_prior_reason=fallback.cpu_reason,
+        mem_prior_reason=fallback.memory_reason,
         ridge_lambda_cpu=ridge_lambda_cpu,
         ridge_lambda_mem=ridge_lambda_mem,
         cpu_r2_diag=cpu_r2,

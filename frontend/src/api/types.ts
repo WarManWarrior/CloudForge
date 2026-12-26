@@ -186,6 +186,9 @@ export interface CalibrationSummary {
   delta_t_boot_seconds: number | null;
   fallback_cpu: boolean;
   fallback_memory: boolean;
+  /** Why CPU and memory started from code estimates or equal weights. */
+  cpu_prior_reason?: string | null;
+  memory_prior_reason?: string | null;
 }
 
 export interface RouteIntelligenceResponse {

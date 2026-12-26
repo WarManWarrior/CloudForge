@@ -76,7 +76,7 @@ export function NewProjectPage() {
     <div className="page-stack narrow-page">
       <PageHeader
         title="Add a project"
-        description="CloudForge supports FastAPI, Flask, and Express backends. It reads your code and doesn't change it."
+        description="CloudForge reads your backend's code and doesn't change it. FastAPI, Flask, and Express get a size for every route."
       />
       <Card>
         <form className="form-stack" onSubmit={submitProject}>

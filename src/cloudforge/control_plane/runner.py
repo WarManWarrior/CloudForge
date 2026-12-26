@@ -309,7 +309,20 @@ def _calibration_summary(calibration: Any | None) -> dict[str, Any]:
         "delta_t_boot_s": calibration.delta_t_boot_seconds,
         "fallback_cpu": calibration.used_fallback_cpu,
         "fallback_memory": calibration.used_fallback_mem,
+        "cpu_prior_reason": calibration.cpu_prior_reason,
+        "memory_prior_reason": calibration.mem_prior_reason,
     }
+
+
+def _prior_detail(priors: Any) -> str:
+    def name(uniform: bool) -> str:
+        return "equal weights" if uniform else "code analysis (AST)"
+
+    return (
+        f"Fitting the measurements. CPU starts from {name(priors.cpu)} "
+        f"({priors.cpu_reason}); memory starts from {name(priors.memory)} "
+        f"({priors.memory_reason})."
+    )
 
 
 def execute_pipeline(settings: Settings, request: RunnerRequest) -> RunnerResult:
@@ -794,7 +807,7 @@ def _run_real_pipeline(
     settings: Settings, repo_path: Path, analysis, phase1, config, request
 ) -> RealPipelineOutcome:
     """Real Stage 3a/3b/2 path; requires Docker/cgroups on the runner host."""
-    from cloudforge.calibration.calibrator import calibrate_from_sandbox
+    from cloudforge.calibration.calibrator import calibrate_from_sandbox, choose_priors
     from cloudforge.sandbox.runner import (
         SandboxBootError,
         run_guarded_docker_command,
@@ -879,20 +892,18 @@ def _run_real_pipeline(
             execution_mode="stage3a_docker_cgroups",
             metric_source="live_k6_prometheus_cgroup",
         )
-        from cloudforge.calibration.benchmark import load_gate_a_fallback
-
-        fallback, _attempt_id = load_gate_a_fallback(Path(settings.evidence_root).parent)
+        priors = choose_priors(dataset, analysis.routes)
         _report_stage(
             settings,
             request,
             stage="stage3b",
             status="started",
-            detail="Fitting residual ridge with the active Gate A fallback plan.",
+            detail=_prior_detail(priors),
             execution_mode="stage3a_docker_cgroups",
             metric_source="live_k6_prometheus_cgroup",
         )
         calibration = calibrate_from_sandbox(
-            dataset, analysis.routes, fallback=fallback
+            dataset, analysis.routes, fallback=priors
         )
         _report_stage(
             settings,

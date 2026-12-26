@@ -104,7 +104,7 @@ export function RunProgress({ runId }: { runId: string }) {
         </span>
       </div>
       <ol className="stage-list">
-        {stages.map((stage, index) => {
+        {stages.map((stage) => {
           const event = [...events].reverse().find((item) => item.stage === stage.key);
           const isCurrent = currentStage === stage.key;
           const done =
@@ -121,7 +121,7 @@ export function RunProgress({ runId }: { runId: string }) {
             >
               <span className="stage-icon" aria-hidden="true">
                 {done ? (
-                  <Check size={15} />
+                  <Check size={18} />
                 ) : isCurrent && !failed ? (
                   <LoaderCircle size={16} className="icon-spin" />
                 ) : (
@@ -132,7 +132,6 @@ export function RunProgress({ runId }: { runId: string }) {
                 <strong>{stage.label}</strong>
                 <small>{event?.detail || stage.detail}</small>
               </span>
-              {index < stages.length - 1 && <span className="stage-connector" aria-hidden="true" />}
             </li>
           );
         })}

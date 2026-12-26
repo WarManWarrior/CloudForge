@@ -54,7 +54,6 @@ export function ConfirmDialog({
       <div className="confirm-card">
         <header className="confirm-head">
           <div>
-            <p className="eyebrow">{destructive ? "Irreversible action" : "Confirm action"}</p>
             <h2 id={titleId}>{title}</h2>
           </div>
           <button

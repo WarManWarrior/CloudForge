@@ -9,8 +9,10 @@ cold-start latency.
 **Status:** Layers 0–4, the FastAPI control plane, the React dashboard, BYO-AWS
 onboarding, live ECS Fargate deployment, predictive autoscaling, and the
 production EC2 Compose stack are implemented and merged on `main` at `a6fe096`.
-Gate A remains a valid statistical **FAIL** with the approved Q-13 CPU/memory
-fallback active; Gate B passed the live k3d runtime smoke; Gate C is a
+Gate A, the benchmark study of AST estimates, remains a valid statistical
+**FAIL**, so the study keeps its Q-13 fallback. A project's own run decides for
+itself: CPU and memory each start from the AST estimates unless that app's
+sandbox measurements fit equal weights better; Gate B passed the live k3d runtime smoke; Gate C is a
 calibrated simulation, not a live 480-run cluster claim; Gate D hardening is
 complete.
 
@@ -60,7 +62,7 @@ complete.
 | Stage 1 — repository intelligence | `src/cloudforge/ast_intel/`: Python/JS/TS route extraction, env keys, static priors, SHA-256 route hashes, AST diffs. |
 | Stage 2 — artifact compiler | `src/cloudforge/compiler/`: two-phase Jinja2 Dockerfile/CI/Kubernetes synthesis, modular Terraform/Helm, OIDC CD workflow, static validators. |
 | Stage 3a — sandbox profiler | `src/cloudforge/sandbox/`: isolated cgroup-v2 runner, k6 probing, boot timing, capacity probes, network-policy specification. |
-| Stage 3b — calibration | `src/cloudforge/calibration/`: prior-centered residual ridge, capacities, fallback handling, Sprint 1 gate. |
+| Stage 3b — calibration | `src/cloudforge/calibration/`: prior-centered residual ridge, per-app choice of AST or equal starting weights, capacities, Sprint 1 gate. |
 | Stage 4 — autoscaling | `src/cloudforge/autoscaler/`, `controller/`, `telemetry/`, `k8s/`: per-route telemetry, admission, Holt forecast, first-binding replicas, online EWMA. |
 | AWS deployment | `src/cloudforge/deploy/`: Terraform compilation/validation, `DeploymentRunner`, ECR image build/push, CloudWatch metrics, ECS replica scaling. |
 | Control plane and dashboard | `src/cloudforge/control_plane/` and `frontend/`: FastAPI, SQLite, auth, projects/runs, evidence, BYO-AWS accounts, deployments, PR delivery, React SPA. |
@@ -99,8 +101,8 @@ image export are streamed as tar streams rather than `docker cp`.
 **Metadata isolation:** EC2 uses **IMDSv2 with hop limit 2** so the API inside
 Docker can reach instance metadata for host-account detection and
 `sts:AssumeRole`. Host `DOCKER-USER` rules drop IMDS and IPv6 link-local traffic
-for every Docker-forwarded packet, so untrusted build containers still cannot
-reach metadata. The host guard is documented in
+from every container network except the API's own bridge, so untrusted build
+containers cannot reach metadata. See
 [`deploy/aws/README.md`](deploy/aws/README.md).
 
 ## Security and verification
@@ -182,11 +184,20 @@ npm run dev
 Open `http://127.0.0.1:5173`; Vite proxies `/api` to the backend on port 8000.
 Production serves the SPA and API from the same Nginx origin.
 
-For production EC2 deployment, start with
-[`deploy/aws/README.md`](deploy/aws/README.md).
-
 ## AWS EC2 deployment
 
+To run CloudForge in any AWS account, open CloudShell there and run:
+
+```bash
+git clone https://github.com/WarManWarrior/CloudForge.git && cd CloudForge
+./scripts/aws/launch-host.sh
+```
+
+[`deploy/aws/README.md`](deploy/aws/README.md) covers updating a host, backups,
+and moving to another account or server.
+
+
+- Host stack: [`deploy/aws/host.yaml`](deploy/aws/host.yaml)
 - Compose stack: [`deploy/aws/docker-compose.aws.yml`](deploy/aws/docker-compose.aws.yml)
 - Deployment runbook: [`deploy/aws/README.md`](deploy/aws/README.md)
 - Host metadata guard: [`scripts/aws/docker-user-guard.sh`](scripts/aws/docker-user-guard.sh)

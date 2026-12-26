@@ -93,12 +93,6 @@ def validate_terraform_validate(
         for directory in candidates:
             if not any(directory.glob("*.tf")):
                 continue
-            if (directory / "backend.tf").exists() and not any(
-                line.strip().startswith("terraform {")
-                for line in (directory / "backend.tf").read_text(encoding="utf-8").splitlines()
-            ):
-                # Commented backend placeholder: init must still be backend-free.
-                pass
             init = _run(
                 [binary, "init", "-backend=false", "-input=false"],
                 cwd=directory,
@@ -127,13 +121,15 @@ def validate_tflint(files: dict[str, str]) -> ValidationResult:
         root = Path(tmp)
         _write_tree(files, root)
         infra = root / "infra"
-        init = _run([binary, "--init", "--chdir", str(infra)], cwd=infra)
+        config_file = infra / "tflint.hcl"
+        config = ["--config", str(config_file)] if config_file.is_file() else []
+        init = _run([binary, "--init", *config], cwd=infra)
         outputs = [f"init:\n{init.stdout}{init.stderr}"]
         if init.returncode != 0:
             return ValidationResult(status="failed", output="\n".join(outputs))
         candidates = sorted({path.parent for path in infra.rglob("*.tf")})
         for directory in candidates:
-            proc = _run([binary, "--chdir", str(directory)], cwd=directory)
+            proc = _run([binary, *config], cwd=directory)
             outputs.append(f"{directory.name}:\n{proc.stdout}{proc.stderr}")
             if proc.returncode != 0:
                 return ValidationResult(status="failed", output="\n".join(outputs))

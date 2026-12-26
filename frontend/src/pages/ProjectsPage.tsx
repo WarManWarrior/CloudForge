@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { frameworkLabel } from "../app/labels";
 import type { Project } from "../api/types";
 import { Button, Card, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
-import { BackingServiceBadges, TierBadge } from "../components/TierBadge";
+import { BackingServiceBadges, tierLabels } from "../components/TierBadge";
 import { getStressProjects, StressDataSwitch, type StressMode } from "../dev/StressData";
 
 const pageSize = 12;
@@ -126,42 +126,43 @@ function ProjectCard({
   project: Project;
 }) {
   const framework = frameworkLabel(project.framework, "Needs selection");
-  const statusTone =
-    project.status === "ready" ? "success" : project.status === "unsupported" ? "warning" : "neutral";
   return (
     <Card className="project-card">
-      <div className="project-card-head">
-        <h2><Link to={`/projects/${project.id}`}>{project.name}</Link></h2>
-        <StatusBadge tone={statusTone}>{project.status.replaceAll("_", " ")}</StatusBadge>
+      <div className="project-card-main">
+        <div className="project-card-head">
+          <h2><Link to={`/projects/${project.id}`}>{project.name}</Link></h2>
+          {project.status !== "ready" && (
+            <StatusBadge tone={project.status === "unsupported" ? "warning" : "neutral"}>
+              {project.status.replaceAll("_", " ")}
+            </StatusBadge>
+          )}
+        </div>
+        <p className="project-repo" title={project.repo_url}>{project.repo_url}</p>
+        {project.status !== "ready" && (project.support_diagnostics?.diagnostic_message || project.compatibility?.reason) && (
+          <p className="compatibility-reason">
+            {project.support_diagnostics?.diagnostic_message ?? project.compatibility?.reason}
+          </p>
+        )}
+        <BackingServiceBadges
+          services={
+            project.support_diagnostics?.backing_services ??
+            project.compatibility?.backing_services
+          }
+        />
+        {project.relaxed_security_context && (
+          <p className="mode-disclosure">
+            Relaxed security context was acknowledged for this project. Artifacts carry a visible warning.
+          </p>
+        )}
       </div>
-      <p className="project-repo" title={project.repo_url}>{project.repo_url}</p>
-      {project.status !== "ready" && (project.support_diagnostics?.diagnostic_message || project.compatibility?.reason) && (
-        <p className="compatibility-reason">
-          {project.support_diagnostics?.diagnostic_message ?? project.compatibility?.reason}
-        </p>
-      )}
-      <BackingServiceBadges
-        services={
-          project.support_diagnostics?.backing_services ??
-          project.compatibility?.backing_services
-        }
-      />
-      {project.relaxed_security_context && (
-        <p className="mode-disclosure">
-          Relaxed security context was acknowledged for this project. Artifacts carry a visible warning.
-        </p>
-      )}
       <div className="project-card-meta">
-        <TierBadge tier={project.support_tier} />
-        <span>{framework} · updated {new Date(project.updated_at).toLocaleDateString()}</span>
+        <strong>{framework}</strong>
+        <span>{tierLabels[project.support_tier ?? "tier1_native"]}</span>
+        <span>Updated {new Date(project.updated_at).toLocaleDateString()}</span>
       </div>
       <div className="project-card-actions">
-        <Link className="button button-secondary button-small" to={`/projects/${project.id}`}>
-          Open <ArrowRight size={14} aria-hidden="true" />
-        </Link>
-        <Link className="button button-ghost button-small" to={`/projects/${project.id}/deploy`}>
-          Deploy
-        </Link>
+        <Link className="button button-secondary button-small" to={`/projects/${project.id}`}>Open</Link>
+        <Link className="button button-ghost button-small" to={`/projects/${project.id}/deploy`}>Deploy</Link>
       </div>
     </Card>
   );

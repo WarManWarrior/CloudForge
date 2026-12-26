@@ -19,11 +19,11 @@ import type { GateSummary, Simulation } from "../api/types";
 import { Card, DataTable, ErrorState, LoadingState, PageHeader, StatusBadge } from "../components/ui";
 
 const tone = {
-  forest: "#0070f3",
-  sage: "#a1a1a1",
-  amber: "#c77700",
-  red: "#ee0000",
-  grid: "#ebebeb",
+  forest: "var(--chart-1)",
+  sage: "var(--chart-quiet)",
+  amber: "var(--chart-2)",
+  red: "var(--danger)",
+  grid: "var(--line)",
 };
 
 export function EvidencePage() {
@@ -59,7 +59,7 @@ export function EvidencePage() {
               <span><small>Active attempt</small><code>{gateA.attempt_id}</code></span>
               <span><small>CPU Spearman ρ</small><strong>{gateA.rho_cpu.toFixed(4)}</strong></span>
               <span><small>p-value</small><strong>{gateA.p_value_cpu.toFixed(5)}</strong></span>
-              <span><small>Fallback</small><strong>CPU + memory</strong></span>
+              <span><small>Fallback in this study</small><strong>CPU + memory</strong></span>
             </div>
             <p className="gate-note">
               To pass, ρ must be at least 0.60 and p must be below 0.05.
@@ -235,7 +235,7 @@ function PlainSummary({ data }: { data: GateSummary }) {
         {gateA && !gateA.passed && (
           <li>
             <strong>The route estimates haven&apos;t passed their accuracy test.</strong> {gateAFailureReason(gateA)}{" "}
-            CloudForge weights every route equally for now.
+            So each pipeline run compares the estimates with that app&apos;s own sandbox measurements before it relies on them.
           </li>
         )}
         {gateB?.passed && (

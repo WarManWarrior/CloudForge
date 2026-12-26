@@ -10,9 +10,9 @@ export const tierLabels: Record<SupportTier, string> = {
 
 const tierTones: Record<
   SupportTier,
-  "success" | "warning" | "simulated" | "danger"
+  "neutral" | "warning" | "simulated" | "danger"
 > = {
-  tier1_native: "success",
+  tier1_native: "neutral",
   tier2_universal: "warning",
   tier3_phase1_only: "simulated",
   phase1_fallback: "danger",

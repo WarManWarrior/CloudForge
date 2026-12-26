@@ -1,25 +1,53 @@
-import { ArrowRight, Check, CloudCog, GitBranch, Rocket } from "lucide-react";
+import { Check, X } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../app/auth";
+import { dollars, monthlyCost } from "../app/cost";
 import { usePageTitle } from "../app/pageTitle";
 import { Brand } from "../components/Brand";
+import { cpuLabel, memoryLabel } from "../components/deploy/sizes";
 
-// The example mirrors a dry run of the bundled FastAPI benchmark: 256 CPU, 512 MiB, one task.
-const exampleReport = `{
-  "status": "passed",
-  "checks": {
-    "terraform_init": "passed",
-    "terraform_validate": "passed",
-    "tflint": "passed",
-    "checkov": "passed"
-  },
-  "structural": {
-    "aws_provider_constraint": true,
-    "no_hardcoded_credentials": true,
-    "no_public_ssh": true,
-    "cloudforge_naming_prefix": true
-  }
-}`;
+// A dry run of the bundled FastAPI benchmark: 256 CPU, 512 MiB, one task.
+const example = monthlyCost(256, 512, 1);
+
+const sizes = [
+  { cpu: 256, memory: 512, name: "Small" },
+  { cpu: 512, memory: 1024, name: "Medium" },
+  { cpu: 1024, memory: 2048, name: "Large" },
+];
+
+const stages = [
+  { title: "Read the code", body: "Finds the framework, every route, the port, and the settings your app expects.", output: "A list of routes" },
+  { title: "Write the files", body: "Makes a first version of the container image, build pipeline, and infrastructure code.", output: "Dockerfile, CI workflow, Terraform" },
+  { title: "Test in a sandbox", body: "Builds the app, starts it away from the internet, and sends it requests.", output: "CPU, memory, and startup time" },
+  { title: "Correct the sizes", body: "Compares what the code suggested with what the test measured.", output: "Final files" },
+  { title: "Plan, then deploy", body: "Shows the resources and cost. You confirm the account and region before anything is created.", output: "A public address on ECS Fargate" },
+];
+
+const exampleRoutes = [
+  { path: "GET /health", estimated: 0.5, measured: 0.7 },
+  { path: "GET /v1/charges", estimated: 9, measured: 12 },
+  { path: "POST /v1/reports", estimated: 54, measured: 41 },
+];
+
+const checks = [
+  { name: "Terraform is valid" },
+  { name: "No AWS keys in the code", failure: "Found an access key in main.tf. Remove it, then create a new plan." },
+  { name: "No SSH open to the internet" },
+  { name: "Names and tags follow the policy" },
+];
+
+const resourceGroups = [
+  { name: "Containers", items: ["ECS cluster", "ECS service", "Task definition"] },
+  { name: "Public address", items: ["Application load balancer", "HTTP listener", "Target group"] },
+  { name: "Network rules", items: ["Load balancer security group", "Container security group", "Four traffic rules between them"] },
+  { name: "Images and logs", items: ["ECR image repository", "CloudWatch log group"] },
+  { name: "Permissions", items: ["Role that starts containers", "Its AWS policy", "Role your app runs as"] },
+];
+
+const hostCommands = `git clone https://github.com/WarManWarrior/CloudForge.git
+cd CloudForge
+./scripts/aws/launch-host.sh`;
 
 export function LandingPage() {
   const { user } = useAuth();
@@ -33,9 +61,10 @@ export function LandingPage() {
       <header className="public-nav">
         <Brand />
         <nav className="public-nav-links" aria-label="Product">
+          <a href="#cost">Cost</a>
           <a href="#how">How it works</a>
           <a href="#checks">Checks</a>
-          <a href="#aws">New to AWS</a>
+          <a href="#aws">AWS access</a>
         </nav>
         <div className="public-nav-actions">
           {user ? (
@@ -51,125 +80,154 @@ export function LandingPage() {
 
       <main id="main-content" tabIndex={-1}>
         <section className="public-hero" aria-labelledby="hero-title">
-          <div className="public-hero-copy">
-            <h1 id="hero-title">Your backend. Your AWS. Checked before it ships.</h1>
+          <div>
+            <h1 id="hero-title">Know the bill before you deploy</h1>
             <p className="public-lede">
-              CloudForge reads your repository, writes the Terraform, and shows you the resources and
-              monthly cost before anything is created in your account.
+              CloudForge turns your backend repository into checked Terraform and runs it in your own AWS
+              account. You see every resource and the monthly cost first.
             </p>
             <div className="public-hero-actions">
-              <Link className="public-button public-button-primary" to={primary}>
-                {primaryLabel} <ArrowRight size={17} aria-hidden="true" />
-              </Link>
-              <a className="public-button public-button-secondary" href="#how">How it works</a>
+              <Link className="public-button public-button-primary button" to={primary}>{primaryLabel}</Link>
+              <a className="public-button public-button-secondary button" href="#cost">Try a cost estimate</a>
             </div>
           </div>
-
-          <div className="product-window" role="group" aria-label="Example deployment plan">
-            <div className="product-chrome">
-              <span>Example plan / <strong>payments-api</strong></span>
-              <span className="badge badge-neutral">Dry run</span>
+          <div className="plan-window" role="group" aria-label="Example deployment plan">
+            <header><strong>payments-api</strong><span>Example plan</span></header>
+            <div className="plan-cost">
+              <strong>{dollars(example.total)}</strong>
+              <span>a month with one small task</span>
             </div>
-            <div className="product-body">
-              <div className="product-pane">
-                <h2>Routes found</h2>
-                <ul className="product-routes">
-                  <li><b>GET</b><span>/health</span></li>
-                  <li><b>GET</b><span>/v1/charges</span></li>
-                  <li><b>POST</b><span>/v1/charges</span></li>
-                  <li><b>POST</b><span>/v1/refunds</span></li>
-                </ul>
-              </div>
-              <div className="product-pane">
-                <h2>Checks passed</h2>
-                <ul className="product-checks">
-                  <li><Check size={16} aria-hidden="true" /> Terraform is valid</li>
-                  <li><Check size={16} aria-hidden="true" /> No AWS keys in the code</li>
-                  <li><Check size={16} aria-hidden="true" /> No SSH open to the internet</li>
-                  <li><Check size={16} aria-hidden="true" /> Names and tags follow the policy</li>
-                </ul>
-              </div>
-              <div className="product-pane">
-                <h2>Estimated cost</h2>
-                <strong className="product-cost">$35.48</strong>
-                <p>a month with one task</p>
-                <dl className="product-facts">
-                  <div><dt>Resources</dt><dd>17</dd></div>
-                  <div><dt>Region</dt><dd>ap-southeast-2</dd></div>
-                </dl>
-              </div>
-            </div>
+            <dl className="plan-facts">
+              <div><dt>Resources to create</dt><dd>17</dd></div>
+              <div><dt>Checks</dt><dd className="is-ok">All passed</dd></div>
+              <div><dt>Runs on</dt><dd>ECS Fargate, us-east-1</dd></div>
+              <div><dt>Created so far</dt><dd>Nothing</dd></div>
+            </dl>
           </div>
         </section>
+
+        <CostDemo />
 
         <section className="public-section" id="how">
-          <div className="public-section-head">
-            <h2>From repository to your account in three steps</h2>
-            <p>Every step leaves something you can read. Nothing reaches AWS until the checks have passed.</p>
-          </div>
-          <ol className="step-grid">
-            <li className="step-card">
-              <CloudCog size={22} strokeWidth={1.6} aria-hidden="true" />
-              <h3>Connect AWS</h3>
-              <p>One CloudFormation stack creates a role limited to deployments. You never share an access key, and deleting the stack ends access.</p>
-            </li>
-            <li className="step-card">
-              <GitBranch size={22} strokeWidth={1.6} aria-hidden="true" />
-              <h3>Add your repository</h3>
-              <p>CloudForge finds the routes, port, and health check in a FastAPI, Flask, or Express backend. Your code isn&apos;t changed.</p>
-            </li>
-            <li className="step-card">
-              <Rocket size={22} strokeWidth={1.6} aria-hidden="true" />
-              <h3>Review, then deploy</h3>
-              <p>Do a dry run first. When the plan looks right, your backend runs on ECS Fargate behind a public load balancer.</p>
-            </li>
+          <h2>From repository to your account</h2>
+          <p>Every step leaves something you can read, and your code isn&apos;t changed.</p>
+          <ol className="flow-list">
+            {stages.map((stage) => (
+              <li key={stage.title}>
+                <h3>{stage.title}</h3>
+                <p>{stage.body}</p>
+                <code>{stage.output}</code>
+              </li>
+            ))}
           </ol>
         </section>
 
-        <section className="public-section public-split" id="checks">
-          <div className="split-copy">
-            <h2>A failed check stops the deployment</h2>
+        <div className="section-raised">
+          <section className="public-section sizing">
+            <figure className="scaling-figure" aria-label="Example of estimated and measured CPU time for three routes">
+              <ul className="route-bars">
+                {exampleRoutes.map((route) => (
+                  <li key={route.path}>
+                    <code>{route.path}</code>
+                    <RouteBar label="From code" value={route.estimated} />
+                    <RouteBar label="Measured" value={route.measured} measured />
+                  </li>
+                ))}
+              </ul>
+              <figcaption>Example numbers: CPU milliseconds per request.</figcaption>
+            </figure>
+            <div>
+              <h2>Every route gets its own size</h2>
+              <p>
+                A health check and a report don&apos;t cost the same. CloudForge estimates each route from its
+                code, then corrects the estimate with what it measures in the sandbox.
+              </p>
+              <p className="fine">
+                If your app can&apos;t start in the sandbox, you get the estimates and the startup log, clearly
+                marked as not measured.
+              </p>
+            </div>
+          </section>
+        </div>
+
+        <CheckReport />
+
+        <div className="section-raised">
+          <section className="public-section">
+            <h2>17 resources, all in your account</h2>
+            <p>This is everything a deployment creates. Destroy removes them again.</p>
+            <div className="resource-groups">
+              {resourceGroups.map((group) => (
+                <section key={group.name}>
+                  <h3>{group.name}</h3>
+                  <ul>{group.items.map((item) => <li key={item}>{item}</li>)}</ul>
+                </section>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        <section className="public-section public-split">
+          <div>
+            <h2>Adds tasks before you need them</h2>
             <p>
-              The same report comes with every deployment, so you can see what was checked and what wasn&apos;t.
-              A tool that isn&apos;t installed is reported as unavailable, never as a pass.
+              A new container takes time to start. CloudForge follows the trend in your traffic and asks for
+              the next task early, within the limits you set. You can pause it at any time.
             </p>
-            <ul className="gate-list">
-              <li><Check size={16} aria-hidden="true" /> The AWS provider version is pinned</li>
-              <li><Check size={16} aria-hidden="true" /> CPU and memory are a combination Fargate accepts</li>
-              <li><Check size={16} aria-hidden="true" /> Cost is estimated for the most tasks autoscaling can start</li>
-              <li><Check size={16} aria-hidden="true" /> You confirm the account and region before a live deployment</li>
-            </ul>
           </div>
-          <div className="report-card">
-            <header>Example validation report</header>
-            <pre tabIndex={0}><code>{exampleReport}</code></pre>
-          </div>
+          <ScalingFigure />
         </section>
 
-        <section className="public-section public-split" id="aws">
-          <ol className="setup-list">
-            <li><strong>Create an AWS account</strong><span>New accounts can start on the AWS Free Plan with starter credits.</span></li>
-            <li><strong>Protect it</strong><span>Turn on multi-factor sign-in for the root user and set a budget alert.</span></li>
-            <li><strong>Launch the CloudForge role</strong><span>The stack opens with its settings already filled in.</span></li>
-            <li><strong>Verify, or remove it</strong><span>Test the connection now, and delete the stack whenever you&apos;re done.</span></li>
-          </ol>
-          <div className="split-copy">
-            <h2>New to AWS? Start here.</h2>
-            <p>
-              The setup guide takes you from no account to a verified connection. You stay the owner of
-              everything CloudForge creates, and AWS bills you directly.
-            </p>
-            <Link className="public-button public-button-secondary" to={user ? "/aws" : "/signup"}>
-              {user ? "Open the setup guide" : "Sign up to open the guide"}
-            </Link>
-          </div>
+        <div className="section-raised">
+          <section className="public-section public-split" id="aws">
+            <div>
+              <h2>You keep the keys</h2>
+              <p>
+                CloudForge never asks for an AWS access key. It uses one role that you create, and AWS bills
+                you directly.
+              </p>
+              <Link className="public-button public-button-secondary button" to={user ? "/aws" : "/signup"}>
+                {user ? "Open the AWS guide" : "Sign up for the AWS guide"}
+              </Link>
+            </div>
+            <ol className="setup-list">
+              <li><strong>Create an AWS account</strong><span>Or use one you have. The guide covers both.</span></li>
+              <li><strong>Protect it</strong><span>Turn on multi-factor sign-in for the root user and set a budget alert.</span></li>
+              <li><strong>Launch the CloudForge role</strong><span>The stack opens in AWS with its settings filled in.</span></li>
+              <li><strong>Remove it when you like</strong><span>Delete the stack and CloudForge loses access.</span></li>
+            </ol>
+          </section>
+        </div>
+
+        <section className="public-section">
+          <h2>Works with what you have</h2>
+          <p className="framework-list">
+            FastAPI, Flask, Express, <span>Django, Spring Boot, Go, Next.js, or your own Dockerfile.</span>
+          </p>
+          <p className="fine">
+            CloudForge estimates each route&apos;s size for FastAPI, Flask, and Express. The others get
+            container-level sizing.
+          </p>
         </section>
 
-        <section className="public-final">
-          <h2>See the plan before you pay for it</h2>
-          <Link className="public-button public-button-primary" to={primary}>
-            {primaryLabel} <ArrowRight size={17} aria-hidden="true" />
-          </Link>
+        <div className="section-raised">
+          <section className="public-section public-split">
+            <div>
+              <h2>Host it yourself</h2>
+              <p>
+                CloudForge runs on one server. Open AWS CloudShell in any account and run three commands.
+              </p>
+              <p className="fine">The server costs money for as long as it runs.</p>
+            </div>
+            <pre className="shell-block" tabIndex={0} aria-label="Commands to host CloudForge"><code>{hostCommands}</code></pre>
+          </section>
+        </div>
+
+        <section className="public-band">
+          <div>
+            <h2>See the plan before you pay</h2>
+            <Link className="public-button button" to={primary}>{primaryLabel}</Link>
+          </div>
         </section>
       </main>
 
@@ -178,5 +236,132 @@ export function LandingPage() {
         <p>You pay AWS directly for the resources you deploy.</p>
       </footer>
     </div>
+  );
+}
+
+function CostDemo() {
+  const [size, setSize] = useState(sizes[0]);
+  const [tasks, setTasks] = useState(1);
+  const cost = monthlyCost(size.cpu, size.memory, tasks);
+  const lines = [
+    { label: "Containers", value: cost.containers },
+    { label: "Load balancer", value: cost.loadBalancer },
+    { label: "Public IP addresses", value: cost.publicIps },
+    { label: "Images and logs", value: cost.imagesAndLogs },
+  ];
+  return (
+    <div className="section-raised">
+      <section className="public-section" id="cost">
+        <h2>Change the size. Watch the bill.</h2>
+        <p>The same formula prices every dry run.</p>
+        <div className="cost-demo">
+          <div className="cost-controls">
+            <fieldset>
+              <legend>Size of one task</legend>
+              <div className="size-options">
+                {sizes.map((item) => (
+                  <label className="size-option" key={item.name}>
+                    <input type="radio" name="task-size" checked={item === size} onChange={() => setSize(item)} />
+                    <span>{item.name}</span>
+                    {cpuLabel(item.cpu)}, {memoryLabel(item.memory)}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <label className="task-control">
+              <span>Tasks running <strong>{tasks}</strong></span>
+              <input
+                type="range"
+                min={1}
+                max={10}
+                value={tasks}
+                aria-label="Tasks running"
+                onChange={(event) => setTasks(Number(event.target.value))}
+              />
+            </label>
+          </div>
+          <div className="cost-result">
+            <output aria-live="polite">{dollars(cost.total)}</output>
+            <p>a month, running all day</p>
+            <dl className="cost-lines">
+              {lines.map((line) => (
+                <div className="cost-line" key={line.label}>
+                  <dt>{line.label}</dt>
+                  <dd>{dollars(line.value)}</dd>
+                  <i aria-hidden="true"><b style={{ width: `${(line.value / cost.total) * 100}%` }} /></i>
+                </div>
+              ))}
+            </dl>
+            <p className="fine">
+              An estimate from AWS list prices in us-east-1, with light traffic. Data transfer and tax are not
+              included.
+            </p>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function RouteBar({ label, value, measured = false }: { label: string; value: number; measured?: boolean }) {
+  return (
+    <span className="route-bar">
+      {label}
+      <i className={measured ? "is-measured" : undefined} style={{ width: `${(value / 54) * 100}%` }} aria-hidden="true" />
+      <b>{value} ms</b>
+    </span>
+  );
+}
+
+function CheckReport() {
+  const [failing, setFailing] = useState(false);
+  return (
+    <section className="public-section public-split" id="checks">
+      <div>
+        <h2>A failed check stops the deployment</h2>
+        <p>
+          The report comes with every plan. If a tool isn&apos;t available, the report says so. It never
+          counts as a pass.
+        </p>
+        <div className="report-switch" role="group" aria-label="Example report">
+          <button type="button" aria-pressed={!failing} onClick={() => setFailing(false)}>Show a pass</button>
+          <button type="button" aria-pressed={failing} onClick={() => setFailing(true)}>Show a failure</button>
+        </div>
+      </div>
+      <div className={failing ? "report report-fail" : "report report-pass"} role="status" aria-label="Example check report">
+        <div className="report-result">
+          {failing ? <X size={24} aria-hidden="true" /> : <Check size={24} aria-hidden="true" />}
+          {failing ? "Stopped. Nothing was created." : "Ready to deploy"}
+        </div>
+        <ul>
+          {checks.map((check) => {
+            const failed = failing && check.failure;
+            return (
+              <li key={check.name} className={failed ? "is-failed" : undefined}>
+                {failed ? <X size={18} aria-hidden="true" /> : <Check size={18} aria-hidden="true" />}
+                <span>{check.name}<span className="sr-only">{failed ? ": failed" : ": passed"}</span></span>
+                {failed ? <small>{check.failure}</small> : null}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+function ScalingFigure() {
+  return (
+    <figure className="scaling-figure">
+      <svg viewBox="0 0 640 300" role="img" aria-label="Traffic rises steadily. The number of tasks steps up shortly before traffic reaches the limit of the tasks already running.">
+        <path d="M0 264H640" stroke="var(--line-strong)" />
+        <path d="M0 204H170V144H330V84H640" fill="none" stroke="var(--accent)" strokeWidth="4" />
+        <path d="M0 250C120 246 170 222 240 196S360 128 440 112S580 108 640 110" fill="none" stroke="var(--chart-1)" strokeWidth="3" />
+        <text x="640" y="68" textAnchor="end">Capacity of running tasks</text>
+        <text x="640" y="140" textAnchor="end">Traffic</text>
+        <text x="0" y="290">Time</text>
+      </svg>
+      <figcaption>An illustration, not measured data.</figcaption>
+    </figure>
   );
 }

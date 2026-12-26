@@ -11,7 +11,7 @@ import {
 } from "recharts";
 import type { DeploymentScalingEvent } from "../../api/types";
 
-const ink = { grid: "#ebebeb", muted: "#666666", tasks: "#0761d1", cpu: "#0761d1", memory: "#eb6834" };
+const ink = { grid: "var(--line)", muted: "var(--muted)", tasks: "var(--chart-1)", cpu: "var(--chart-1)", memory: "var(--chart-2)" };
 const axisText = { fill: ink.muted, fontSize: 12 };
 const margin = { top: 16, right: 16, bottom: 0, left: 0 };
 
