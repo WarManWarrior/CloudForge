@@ -30,11 +30,21 @@ case "${1:-}" in
 esac
 
 # Pull as the checkout's owner, so root does not take over files under .git.
-repo_git() { runuser -u "$(stat -c %U "$REPO_ROOT")" -- git -C "$REPO_ROOT" "$@"; }
+owner="$(stat -c %U "$REPO_ROOT")"
+repo_git() { runuser -u "$owner" -- git -C "$REPO_ROOT" "$@"; }
+
+# Older versions of this script pulled as root. Give back what they left behind,
+# but only what Git tracks: .env and the certificates stay with root.
+reclaim_checkout() {
+    chown -R --from=root "$owner" "$REPO_ROOT/.git"
+    repo_git ls-tree -r -t -z --name-only HEAD \
+        | (cd "$REPO_ROOT" && xargs -0 chown -h --from=root "$owner" -- 2>/dev/null) || true
+}
 
 install -d "$(dirname "$STATE_FILE")"
 exec 9> "$STATE_FILE.lock"
 flock 9
+reclaim_checkout
 
 if [ -n "$target" ]; then
     repo_git fetch -q origin main

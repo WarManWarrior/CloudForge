@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FAKES = {
     "id": "echo 0",
     "curl": "echo test-region",
+    "chown": 'printf "%s\\n" "$*" >> "$FAKE_LOG.chown"',
     "runuser": 'shift 3; exec "$@"',
     "aws": (
         '[ -s "$FAKE_RELEASE" ] && exec cat "$FAKE_RELEASE"\n'
@@ -106,6 +107,18 @@ def test_released_commit_is_installed_once(host: Host) -> None:
     for commit in (second, host.first):
         assert host.update(commit).returncode == 0
         assert host.steps() == []
+
+
+def test_files_an_older_root_update_left_are_given_back(host: Host) -> None:
+    secret = host.checkout / "deploy" / "aws" / ".env"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("KEY=value\n", encoding="utf-8")
+    assert host.update(host.first).returncode == 0
+    calls = Path(f"{host.log}.chown").read_text(encoding="utf-8")
+    assert f"{host.checkout}/.git" in calls
+    assert {"scripts/aws", "scripts/aws/lib.sh"} <= set(calls.split())
+    assert ".env" not in calls
+    assert all("--from=root" in line for line in calls.splitlines())
 
 
 def test_nothing_happens_before_the_first_release(host: Host) -> None:
