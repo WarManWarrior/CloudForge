@@ -9,7 +9,8 @@ require_root
 
 "$BASH" "$REPO_ROOT/scripts/aws/backup.sh"
 log "Pulling the newest code"
-git -c safe.directory="$REPO_ROOT" -C "$REPO_ROOT" pull --ff-only
+# Pull as the checkout's owner, so root does not take over files under .git.
+runuser -u "$(stat -c %U "$REPO_ROOT")" -- git -C "$REPO_ROOT" pull --ff-only
 bucket="$(env_get CLOUDFORGE_CFN_TEMPLATE_URL | sed -n 's#^https://\([^/]*\)\.s3\.[^/]*/.*#\1#p')"
 if [ -n "$(env_get CLOUDFORGE_BACKUP_BUCKET)" ] && [ -n "$bucket" ]; then
     # Hosts made from deploy/aws/host.yaml may write to their own template bucket.

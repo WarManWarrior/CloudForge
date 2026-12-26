@@ -127,8 +127,10 @@ HOOK
 cat > /etc/letsencrypt/renewal-hooks/deploy/cloudforge.sh <<HOOK
 #!/bin/sh
 set -eu
+# certbot sets RENEWED_LINEAGE. Hosts set up by hand use another certificate name.
+live="\${RENEWED_LINEAGE:-/etc/letsencrypt/live/cloudforge}"
 for name in fullchain privkey; do
-    install -o root -g 101 -m 0640 "/etc/letsencrypt/live/cloudforge/\$name.pem" "$CERT_DIR/\$name.pem"
+    install -o root -g 101 -m 0640 "\$live/\$name.pem" "$CERT_DIR/\$name.pem"
 done
 HOOK
 chmod 0755 /etc/letsencrypt/renewal-hooks/{pre,post,deploy}/cloudforge.sh
