@@ -226,6 +226,36 @@ def test_sandbox_boot_crash_captures_logs_before_removal(
     assert logs_index < rm_index
 
 
+def test_host_run_reaches_the_sandbox_by_its_network_address(monkeypatch) -> None:
+    # Docker never publishes ports on an internal network, so asking for one hides
+    # the app behind an address that can't answer.
+    commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        commands.append(list(command))
+        return SimpleNamespace(returncode=0, stdout="172.18.0.2\n", stderr="")
+
+    monkeypatch.setattr(sandbox_runner.subprocess, "run", fake_run)
+    sandbox_runner._start_isolated_container(
+        "img:test", "cf-sbx-1", "cloudforge-sandbox-isolated", 1.0, "512m", {}
+    )
+    assert "-p" not in commands[0]
+    assert commands[0][-1] == "img:test"
+    address = sandbox_runner._container_ip("cf-sbx-1", "cloudforge-sandbox-isolated", {})
+    assert address == "172.18.0.2"
+
+
+def test_exited_sandbox_without_an_address_reports_its_logs(monkeypatch) -> None:
+    def fake_run(command, **kwargs):
+        logs = "fatal boom\n" if command[1] == "logs" else "invalid IP\n"
+        return SimpleNamespace(returncode=0, stdout=logs, stderr="")
+
+    monkeypatch.setattr(sandbox_runner.subprocess, "run", fake_run)
+    with pytest.raises(SandboxBootError) as excinfo:
+        sandbox_runner._container_ip("cf-sbx-1", "cloudforge-sandbox-isolated", {})
+    assert "fatal boom" in excinfo.value.diagnostic
+
+
 def test_compose_pins_sandbox_network_name() -> None:
     compose = yaml.safe_load(
         (REPO_ROOT / "deploy" / "aws" / "docker-compose.aws.yml").read_text(

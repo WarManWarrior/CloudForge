@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import tempfile
 import threading
@@ -48,6 +48,8 @@ _REDACTIONS = (
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
 )
+
+K6_IMAGE = "grafana/k6"
 
 
 class SandboxBootError(RuntimeError):
@@ -171,10 +173,46 @@ def build_image_in_context(
     )
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def _container_ip(container_name: str, network_name: str, env: dict[str, str]) -> str:
+    """Address of a sandbox container on its internal network.
+
+    Docker ignores published ports on an ``--internal`` network, so a runner on
+    the host reaches the container through the bridge address.
+    """
+    proc = subprocess.run(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            f'{{{{(index .NetworkSettings.Networks "{network_name}").IPAddress}}}}',
+            container_name,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    try:
+        return str(ipaddress.IPv4Address(proc.stdout.strip()))
+    except ValueError:
+        # A container that has already exited has no address.
+        raise SandboxBootError(
+            "Sandbox container has no address on the isolated network",
+            container_name=container_name,
+            probe_path="",
+            timeout_seconds=0.0,
+            diagnostic=_capture_container_diagnostic(container_name, env),
+        ) from None
+
+
+def _ensure_k6_image(env: dict[str, str]) -> None:
+    """Pull k6 before measuring, so a download never lands inside a window."""
+    present = subprocess.run(
+        ["docker", "image", "inspect", K6_IMAGE], env=env, capture_output=True
+    )
+    if present.returncode != 0:
+        subprocess.run(
+            ["docker", "pull", K6_IMAGE], env=env, capture_output=True, text=True, check=True
+        )
 
 
 def _http_status(url: str, timeout: float = 1.0) -> int | None:
@@ -218,13 +256,9 @@ def _start_isolated_container(
     image_tag: str,
     container_name: str,
     network_name: str,
-    host_port: int,
-    container_port: int,
     cpus: float,
     memory_limit: str,
     env: dict[str, str],
-    *,
-    publish_port: bool = True,
 ) -> str:
     command = [
         "docker",
@@ -239,10 +273,8 @@ def _start_isolated_container(
         "--security-opt=no-new-privileges:true",
         f"--cpus={cpus}",
         f"--memory={memory_limit}",
+        image_tag,
     ]
-    if publish_port:
-        command.extend(["-p", f"127.0.0.1:{host_port}:{container_port}"])
-    command.append(image_tag)
     proc = subprocess.run(
         command,
         env=env,
@@ -331,7 +363,7 @@ def prepare_sibling_k6_command(
         f"BASELINE_VUS={step.baseline_vus}",
         "-e",
         f"K6_DURATION={int(step.duration_seconds)}s",
-        "grafana/k6",
+        K6_IMAGE,
         "run",
         "--quiet",
         "--summary-export",
@@ -512,6 +544,10 @@ def run_sandbox_profiling(
     env = _docker_env()
     validate_local_docker_context(env)
     isolation_ok = ensure_isolated_docker_network(network_name, env=env)
+    # The Compose runner ships k6. A host run without it uses the k6 image instead.
+    use_sibling_k6 = not use_container_dns and shutil.which("k6") is None
+    if use_sibling_k6:
+        _ensure_k6_image(env)
     payloads = route_payloads or {}
     schedule = generate_orthogonal_schedule(
         [r.route_id for r in routes],
@@ -521,27 +557,19 @@ def run_sandbox_profiling(
     )
 
     # Container 1: Cold-start timer, M_idle, and orthogonal probing (clean M_peak).
-    port = _free_port()
     cname = f"cf-sbx-{uuid.uuid4().hex[:8]}"
     t_create = time.monotonic()
     cid = _start_isolated_container(
         image_tag=image_tag,
         container_name=cname,
         network_name=network_name,
-        host_port=port,
-        container_port=container_port,
         cpus=cpus,
         memory_limit="512m",
         env=env,
-        publish_port=not use_container_dns,
     )
-    base_url = (
-        f"http://{cname}:{container_port}"
-        if use_container_dns
-        else f"http://127.0.0.1:{port}"
-    )
-    use_sibling_k6 = False
     try:
+        host = cname if use_container_dns else _container_ip(cname, network_name, env)
+        base_url = f"http://{host}:{container_port}"
         verify_container_cgroup_v2(cid, env)
         delta_t_boot = _wait_for_probe_url(
             f"{base_url}{probe_path}",
@@ -582,25 +610,20 @@ def run_sandbox_profiling(
     cap_probes: list[CapacityProbePoint] = []
     cap_vus = capacity_vus_levels or [1, 4, 8]
     heavy_route = max(routes, key=lambda r: r.static_cpu_score)
-    cap_port = _free_port()
     cap_cname = f"cf-cap-{uuid.uuid4().hex[:8]}"
     cap_cid = _start_isolated_container(
         image_tag=image_tag,
         container_name=cap_cname,
         network_name=network_name,
-        host_port=cap_port,
-        container_port=container_port,
         cpus=capacity_cfs_quota_cores,
         memory_limit="512m",
         env=env,
-        publish_port=not use_container_dns,
-    )
-    cap_base_url = (
-        f"http://{cap_cname}:{container_port}"
-        if use_container_dns
-        else f"http://127.0.0.1:{cap_port}"
     )
     try:
+        cap_host = (
+            cap_cname if use_container_dns else _container_ip(cap_cname, network_name, env)
+        )
+        cap_base_url = f"http://{cap_host}:{container_port}"
         verify_container_cgroup_v2(cap_cid, env)
         _wait_for_probe_url(
             f"{cap_base_url}{probe_path}",
